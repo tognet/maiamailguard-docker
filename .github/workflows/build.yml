@@ -29,6 +29,10 @@ jobs:
         id: cron
         run: docker build --target maia-cron -t maia-cron:ci .
 
+      - name: Build maia-scan
+        id: scan
+        run: docker build --target maia-scan -t maia-scan:ci .
+
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
 
@@ -37,10 +41,10 @@ jobs:
 
       # Run even if the MariaDB test failed, so one run shows both results.
       - name: Test with PostgreSQL
-        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh postgres
 
       # The compose examples, brought up the way their instructions say.
       - name: Test the examples
-        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/compose.sh

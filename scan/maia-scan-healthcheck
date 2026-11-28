@@ -1,0 +1,12 @@
+#!/bin/sh
+# Container health check for the mail filter: clamd answers on its socket and
+# maiad greets on port 10024.
+exec perl -MIO::Socket::UNIX -MIO::Socket::INET -e '
+    my $clamd = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or exit 1;
+    print $clamd "PING\n";
+    my $pong = <$clamd>;
+    exit 1 unless defined $pong && $pong =~ /PONG/;
+    my $maiad = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 10024, Timeout => 5) or exit 1;
+    my $greeting = <$maiad>;
+    print $maiad "QUIT\r\n";
+    exit(defined $greeting && $greeting =~ /^220/ ? 0 : 1);'

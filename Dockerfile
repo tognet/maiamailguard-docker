@@ -3,13 +3,15 @@
 #   base          Debian, Maia's shared data, start-up helpers
 #   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
 #   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
-#      └─ maia-cron     runs those scripts on a schedule
+#      ├─ maia-cron     runs those scripts on a schedule
+#      └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
 #
 # Build one image by naming its stage:
 #   docker build --target maia-web  -t maia-web  .
 #   docker build --target maia-cron -t maia-cron .
+#   docker build --target maia-scan -t maia-scan .
 #
-# Both work with MariaDB/MySQL and with PostgreSQL (MAIA_DB_TYPE at run time).
+# All work with MariaDB/MySQL and with PostgreSQL (MAIA_DB_TYPE at run time).
 
 ARG DEBIAN_TAG=trixie-slim
 
@@ -233,7 +235,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT ["maia-web-entrypoint"]
 
 # ---------------------------------------------------------------------------
-# perl-base: what the Perl side (maia-cron now, the mail filter later) shares
+# perl-base: what the Perl side (maia-cron and maia-scan) shares
 # ---------------------------------------------------------------------------
 FROM base AS perl-base
 
@@ -329,3 +331,85 @@ RUN set -eux; \
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["maia-cron-entrypoint"]
 CMD ["cron"]
+
+# ---------------------------------------------------------------------------
+# maia-scan: the mail filter (maiad) with ClamAV and SpamAssassin
+# ---------------------------------------------------------------------------
+FROM perl-base AS maia-scan
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# What maiad needs beyond perl-base, following upstream's Debian 13 installer:
+#   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
+#                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
+#                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#   ClamAV         clamd and freshclam
+#   unpackers      for looking inside attachments
+#   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
+# The packages in the second list are helpful but not required; Debian may not
+# carry every one of them, so a missing one is reported and skipped.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libmime-tools-perl libnet-server-perl libarchive-zip-perl \
+        libconvert-tnef-perl libconvert-uulib-perl libunix-syslog-perl \
+        libmail-spf-perl libmail-dkim-perl libnet-cidr-lite-perl \
+        libencode-detect-perl libwww-perl razor \
+        clamav-daemon clamav-freshclam \
+        file bzip2 cpio lzop cabextract \
+        gpg curl; \
+    for optional in libdigest-sha1-perl libip-country-perl liblwp-protocol-https-perl \
+                    arc arj nomarch lhasa pax rpm2cpio unrar-free ripole; do \
+        apt-get install -y --no-install-recommends "$optional" \
+            || echo "maia: optional package $optional is not available; skipped"; \
+    done; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Signatures arrive at run time, into a volume; none ship in the image.
+    rm -rf /var/lib/clamav/*; \
+    install -d -o clamav -g clamav -m 0755 /var/lib/clamav /run/clamav; \
+    # maiad unpacks each message here; clamd reads it through the clamav group.
+    install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
+    install -d -o maia -g maia -m 0755 /var/lib/maia/.razor; \
+    # sa-update verifies rule updates against SpamAssassin's signing key.
+    if [ -f /usr/share/spamassassin/GPG.KEY ]; then \
+        sa-update --import /usr/share/spamassassin/GPG.KEY; \
+    else \
+        echo "maia: SpamAssassin's GPG.KEY was not found; sa-update will not be able to verify updates"; \
+    fi
+
+COPY --from=source /src/linux/maiad /var/lib/maia/maiad
+COPY --from=source /src/linux/cfg_tpl/maiad.conf.tmpl /usr/share/maia/maiad.conf.tmpl
+# Rules that let SpamAssassin score ClamAV's junk-mail signatures (as upstream
+# installs them).
+COPY --from=source /src/files/clamav.cf /src/files/sanesecurity.cf /etc/spamassassin/
+
+COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
+COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
+COPY scan/maia-scan-run scan/maia-scan-healthcheck /usr/local/bin/
+COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
+
+RUN set -eux; \
+    chown root:root /var/lib/maia/maiad; \
+    chmod 0755 /var/lib/maia/maiad /usr/local/sbin/maia-write-maiad-conf \
+               /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
+               /usr/local/bin/maia-scan-entrypoint; \
+    chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
+               /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
+    perl -c /usr/local/sbin/maia-write-maiad-conf; \
+    # maiad compiles with every module it needs (it runs in taint mode, as upstream ships it).
+    head -n 1 /var/lib/maia/maiad; \
+    perl -T -c /var/lib/maia/maiad; \
+    command -v clamd freshclam sa-update; \
+    clamd --version
+
+# Mail in from your mail server (LMTP).
+EXPOSE 10024
+# Virus signatures, SpamAssassin rule updates, the Razor identity.
+VOLUME ["/var/lib/clamav", "/var/lib/spamassassin"]
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
+    CMD ["maia-scan-healthcheck"]
+
+ENTRYPOINT ["maia-scan-entrypoint"]
+CMD ["scan"]

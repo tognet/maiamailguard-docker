@@ -1,0 +1,164 @@
+#!/bin/bash
+# Runs the mail filter's processes and watches them:
+#
+#   freshclam   keeps the virus signatures current
+#   clamd       scans for viruses
+#   maiad       the filter itself: takes mail on port 10024 (LMTP), asks clamd
+#               and SpamAssassin, quarantines in the Maia database, and hands
+#               the rest back to the mail server
+#
+# If any of them stops, everything is stopped and the container exits, so that
+# Docker's restart policy brings the whole set back. While the filter is away
+# the mail server keeps the mail in its queue.
+#
+#   MAIA_CLAMAV_UPDATE=0   do not run freshclam (signatures come from elsewhere)
+#   MAIA_SA_UPDATE=0       do not fetch SpamAssassin rule updates
+#   MAIA_SA_UPDATE_HOURS   hours between rule update checks (default 24)
+set -u
+
+log() { echo "maia-scan: $*" >&2; }
+
+maiad_pid_file=/run/maia/maiad.supervised.pid
+reload_flag=/run/maia/reload-maiad
+pids=()
+
+stop_maiad() {
+    if [ -s "$maiad_pid_file" ]; then
+        kill -TERM "$(cat "$maiad_pid_file")" 2>/dev/null || true
+    fi
+}
+
+shutdown() {
+    trap '' TERM INT
+    rm -f "$reload_flag"
+    stop_maiad
+    # Give maiad a moment to finish the message it is working on.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if [ -s "$maiad_pid_file" ] && kill -0 "$(cat "$maiad_pid_file")" 2>/dev/null; then sleep 1; else break; fi
+    done
+    if [ "${#pids[@]}" -gt 0 ]; then
+        kill -TERM "${pids[@]}" 2>/dev/null || true
+    fi
+    wait
+    exit "$1"
+}
+trap 'log "stopping"; shutdown 0' TERM INT
+
+clamd_answers() {
+    perl -MIO::Socket::UNIX -e '
+        my $s = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or exit 1;
+        print $s "PING\n";
+        my $reply = <$s>;
+        exit(defined $reply && $reply =~ /PONG/ ? 0 : 1);' 2>/dev/null
+}
+
+have_signatures() {
+    ls /var/lib/clamav/*.cvd /var/lib/clamav/*.cld /var/lib/clamav/*.hdb /var/lib/clamav/*.ndb \
+       /var/lib/clamav/*.ldb /var/lib/clamav/*.hsb >/dev/null 2>&1
+}
+
+# --- virus signatures ------------------------------------------------------------
+if [ "${MAIA_CLAMAV_UPDATE:-1}" = "1" ]; then
+    if ! have_signatures; then
+        log "no virus signatures yet: downloading them (a few hundred megabytes, this takes a while)"
+        if ! freshclam --stdout; then
+            log "the first signature download failed; clamd cannot start without signatures."
+            log "Waiting a minute before giving up, so restarts do not hammer the download servers."
+            sleep 60
+            exit 1
+        fi
+    fi
+    freshclam --daemon --foreground --stdout &
+    pids+=($!)
+elif ! have_signatures; then
+    log "there are no virus signatures in /var/lib/clamav and MAIA_CLAMAV_UPDATE=0 keeps freshclam off."
+    log "Put signature files into that volume, or remove MAIA_CLAMAV_UPDATE."
+    exit 1
+fi
+
+# --- clamd ---------------------------------------------------------------------------
+rm -f /run/clamav/clamd.ctl
+clamd --config-file=/etc/clamav/clamd.conf &
+clamd_pid=$!
+pids+=("$clamd_pid")
+log "waiting for clamd to load the virus signatures"
+waited=0
+until clamd_answers; do
+    if ! kill -0 "$clamd_pid" 2>/dev/null; then
+        log "clamd stopped while starting; see its messages above"
+        shutdown 1
+    fi
+    waited=$((waited + 2))
+    if [ "$waited" -ge "${MAIA_CLAMD_START_TIMEOUT:-600}" ]; then
+        log "clamd did not come up within ${MAIA_CLAMD_START_TIMEOUT:-600} seconds"
+        shutdown 1
+    fi
+    sleep 2
+done
+log "clamd is ready"
+
+# --- SpamAssassin rules ------------------------------------------------------------
+# sa-update: 0 = new rules installed, 1 = nothing new, anything else = a problem.
+update_rules() {
+    local status=0
+    sa-update || status=$?
+    case "$status" in
+        0)
+            log "SpamAssassin rules updated"
+            # Rule names and descriptions for the web interface.
+            setpriv --reuid=maia --regid=maia --init-groups \
+                env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+                /var/lib/maia/scripts/load-sa-rules.pl \
+                || log "load-sa-rules.pl failed; the rules are in use all the same"
+            return 0
+            ;;
+        1) return 1 ;;
+        *)
+            log "sa-update could not check for new rules (status $status); keeping the current ones"
+            return 1
+            ;;
+    esac
+}
+
+if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
+    log "checking for SpamAssassin rule updates"
+    update_rules || true
+    (
+        hours=${MAIA_SA_UPDATE_HOURS:-24}
+        while sleep "$((hours * 3600))"; do
+            if update_rules; then
+                # maiad loads the rules when it starts: start it afresh.
+                touch "$reload_flag"
+                stop_maiad
+            fi
+        done
+    ) &
+    pids+=($!)
+fi
+
+# --- maiad ---------------------------------------------------------------------------
+# Restarted in place only when new rules have arrived; any other exit ends the
+# container.
+(
+    while :; do
+        rm -f /run/maia/maiad.pid
+        /var/lib/maia/maiad foreground &
+        echo "$!" >"$maiad_pid_file"
+        status=0
+        wait "$!" || status=$?
+        if [ -e "$reload_flag" ]; then
+            rm -f "$reload_flag"
+            echo "maia-scan: starting maiad again with the new SpamAssassin rules" >&2
+            continue
+        fi
+        exit "$status"
+    done
+) &
+pids+=($!)
+log "maiad started"
+
+# --- watch -----------------------------------------------------------------------------
+status=0
+wait -n "${pids[@]}" || status=$?
+log "one of the filter's processes stopped (status $status); stopping the rest"
+shutdown 1
