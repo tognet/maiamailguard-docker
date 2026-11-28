@@ -347,7 +347,9 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   unpackers      for looking inside attachments
 #   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
 # The packages in the second list are helpful but not required; Debian may not
-# carry every one of them, so a missing one is reported and skipped.
+# carry every one of them, so a missing one is reported and skipped. (Three
+# that upstream's installer names are not in Debian 13 at all: Digest::SHA1,
+# IP::Country and ripole.)
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -357,9 +359,9 @@ RUN set -eux; \
         libencode-detect-perl libwww-perl razor \
         clamav-daemon clamav-freshclam \
         file bzip2 cpio lzop cabextract \
-        gpg curl; \
-    for optional in libdigest-sha1-perl libip-country-perl liblwp-protocol-https-perl \
-                    arc arj nomarch lhasa pax rpm2cpio unrar-free ripole; do \
+        gpg gpg-agent curl; \
+    for optional in liblwp-protocol-https-perl \
+                    arc arj nomarch lhasa pax rpm2cpio unrar-free; do \
         apt-get install -y --no-install-recommends "$optional" \
             || echo "maia: optional package $optional is not available; skipped"; \
     done; \
@@ -373,6 +375,7 @@ RUN set -eux; \
     # sa-update verifies rule updates against SpamAssassin's signing key.
     if [ -f /usr/share/spamassassin/GPG.KEY ]; then \
         sa-update --import /usr/share/spamassassin/GPG.KEY; \
+        gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true; \
     else \
         echo "maia: SpamAssassin's GPG.KEY was not found; sa-update will not be able to verify updates"; \
     fi
