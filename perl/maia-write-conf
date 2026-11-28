@@ -40,8 +40,9 @@ my $db_pass = $db->{password};
 # The mail templates append "/rescue.php" and the like, so no trailing slash.
 my $base_url = env_value('MAIA_BASE_URL');
 $base_url =~ s{/+\z}{} if defined $base_url;
+# (The mail filter writes no such mail; its entrypoint passes --filter.)
 warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
-    unless defined $base_url;
+    unless defined $base_url || grep { $_ eq '--filter' } @ARGV;
 
 my %set = (
     dsn                    => perl_quote($dsn),

@@ -53,8 +53,14 @@ clamd_answers() {
 }
 
 have_signatures() {
-    ls /var/lib/clamav/*.cvd /var/lib/clamav/*.cld /var/lib/clamav/*.hdb /var/lib/clamav/*.ndb \
-       /var/lib/clamav/*.ldb /var/lib/clamav/*.hsb >/dev/null 2>&1
+    local file
+    for file in /var/lib/clamav/*.cvd /var/lib/clamav/*.cld /var/lib/clamav/*.hdb \
+                /var/lib/clamav/*.hsb /var/lib/clamav/*.ndb /var/lib/clamav/*.ldb; do
+        if [ -e "$file" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # --- virus signatures ------------------------------------------------------------

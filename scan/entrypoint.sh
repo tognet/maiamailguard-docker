@@ -25,7 +25,7 @@ chown clamav:clamav /var/lib/clamav
 
 # maia.conf and SpamAssassin's Bayes settings (shared with maia-cron), then
 # maiad.conf.
-maia-write-conf
+maia-write-conf --filter
 maia-write-maiad-conf
 
 # Your own SpamAssassin settings, if mounted; they are read after the generated
