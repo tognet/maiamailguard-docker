@@ -48,7 +48,7 @@ else
     exit 1
 fi
 docker compose logs --no-color maia-database | grep -e 'maia-database:' -e 'maia-db-init:' | sed 's/^/     /'
-if docker compose logs --no-color maia-database | grep -q 'schema loaded'; then
+if grep -q 'schema loaded' <<<"$(docker compose logs --no-color maia-database)"; then
     ok "maia-database loaded the schema into its empty volume"
 else
     fail "maia-database did not report loading the schema"
@@ -66,7 +66,7 @@ for attempt in $(seq 1 30); do
     fi
     sleep 1
 done
-if curl -fsS "$base/maia/login.php" | grep -q 'id="loginform"'; then
+if grep -q 'id="loginform"' <<<"$(curl -fsS "$base/maia/login.php")"; then
     ok "the login page is served at $base/maia/"
 else
     fail "no login page at $base/maia/login.php"
@@ -90,7 +90,7 @@ fi
 # in place, leave it alone, and still know the administrator.
 docker compose down >/dev/null 2>&1
 if docker compose up --detach --no-build maia-web maia-cron >/dev/null 2>&1 \
-        && docker compose logs --no-color maia-database | grep -q 'nothing to do' \
+        && grep -q 'nothing to do' <<<"$(docker compose logs --no-color maia-database)" \
         && [ "$(docker compose exec -T maia-database mariadb --batch --skip-column-names maia \
                 -e "SELECT COUNT(*) FROM maia_users WHERE user_level = 'S'")" = 1 ]; then
     ok "down and up again keeps the database"

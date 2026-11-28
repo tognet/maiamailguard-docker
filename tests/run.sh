@@ -195,7 +195,7 @@ if [ "$kind" = maia-database ]; then
     marker="SELECT COUNT(*) FROM maia_languages WHERE abbreviation = 'zz';"
     docker restart "$db" >/dev/null
     if wait_for_db && [ "$(echo "$marker" | sql | tr -d '[:space:]')" = 1 ] \
-            && docker logs "$db" 2>&1 | grep -q 'nothing to do'; then
+            && grep -q 'nothing to do' <<<"$(docker logs "$db" 2>&1)"; then
         ok "a restart keeps the data and changes nothing"
     else
         fail "after a restart the database is not as it was"
@@ -579,7 +579,7 @@ SQL
     restarted=0
     for attempt in $(seq 1 30); do
         sleep 2
-        if docker logs "$scan" 2>&1 | grep -q 'starting maiad again' \
+        if grep -q 'starting maiad again' <<<"$(docker logs "$scan" 2>&1)" \
                 && docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
             restarted=1
             break
@@ -627,7 +627,7 @@ if [ "$kind" = maia-database ]; then
     done
     if [ "$(docker inspect -f '{{.State.Running}}' "$db")" = "true" ]; then
         fail "maia-database started with a table missing"
-    elif docker logs "$db" 2>&1 | grep -q 'missing: bayes_seen'; then
+    elif grep -q 'missing: bayes_seen' <<<"$(docker logs "$db" 2>&1)"; then
         ok "maia-database refuses to start and names the missing table"
     else
         fail "maia-database stopped, but not with the expected explanation:"
