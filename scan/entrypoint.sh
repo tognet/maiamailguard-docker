@@ -18,7 +18,7 @@ fi
 # Directories maiad and clamd use. /var/lib/maia/tmp is where maiad unpacks
 # each message; clamd reads the files there through the clamav group (as in
 # upstream's installer).
-install -d -o maia -g maia -m 0755 /run/maia /run/lock/maia /var/lib/maia/.spamassassin /var/lib/maia/.razor
+install -d -o maia -g maia -m 0755 /run/maia /run/lock/maia /var/log/maia /var/lib/maia/.spamassassin /var/lib/maia/.razor
 install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp
 install -d -o clamav -g clamav -m 0755 /run/clamav /var/lib/clamav
 chown clamav:clamav /var/lib/clamav
