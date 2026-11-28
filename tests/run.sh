@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# tests/run.sh mariadb|postgres
+# tests/run.sh maia-database|mariadb|postgres
 #
-# End-to-end check of the maia-web and maia-cron images against a real, freshly
+#   maia-database  the project's own database container, which sets itself up
+#   mariadb        a stock MariaDB server, set up with maia-db-init
+#   postgres       a stock PostgreSQL server, set up with maia-db-init
+#
+# End-to-end check of the images against a real, freshly
 # created database: first-time setup with maia-db-init, the web interface on
 # two URL paths, a new administrator who then logs in, the maintenance scripts,
 # one message taught to SpamAssassin and looked up in the database, and
@@ -11,10 +15,11 @@
 # CRON_IMAGE and SCAN_IMAGE (defaults: maia-web:ci, maia-cron:ci, maia-scan:ci).
 set -euo pipefail
 
-kind=${1:?usage: tests/run.sh mariadb|postgres}
+kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres}
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
+DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
@@ -26,6 +31,7 @@ db=maia-test-$kind-db
 web=maia-test-$kind-web
 sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
+db_volume=maia-test-$kind-data
 pass=maia-test-password
 bayes_user=testscan
 failures=0
@@ -40,6 +46,7 @@ signatures=""
 cleanup() {
     docker rm -f "$web" "$db" "$sink" "$scan" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
+    docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     # clamd's own user ends up owning this directory; a container removes it.
@@ -89,6 +96,22 @@ sink_saw() {
 
 # --- database ----------------------------------------------------------------
 case "$kind" in
+    maia-database)
+        db_type=mysql
+        table_count="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'maia';"
+        # A new container on the named volume, with the given password. The
+        # starting values go to the database container itself.
+        start_database() {
+            docker run -d --name "$db" --network "$net" -v "$db_volume:/var/lib/mysql" \
+                -e MAIA_DB_PASSWORD="$1" \
+                -e MAIA_ADMIN_EMAIL="maia@example.org" -e MAIA_BASE_URL="https://mail.example.org/mail/" \
+                -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
+                "$DATABASE_IMAGE" >/dev/null
+        }
+        start_database "$pass"
+        # Inside the container root needs no password.
+        sql() { docker exec -i "$db" mariadb --batch --skip-column-names maia; }
+        ;;
     mariadb)
         db_type=mysql
         schema=maia-mysql.sql
@@ -110,7 +133,7 @@ case "$kind" in
         sql() { docker exec -i -e PGPASSWORD="$pass" "$db" psql -X -q -t -A -F ' ' -v ON_ERROR_STOP=1 -h 127.0.0.1 -U maia -d maia; }
         ;;
     *)
-        echo "usage: tests/run.sh mariadb|postgres" >&2
+        echo "usage: tests/run.sh maia-database|mariadb|postgres" >&2
         exit 2
         ;;
 esac
@@ -130,9 +153,32 @@ cron() {
 }
 
 # --- first-time setup ----------------------------------------------------------
-# The database server was started a moment ago: maia-db-init has to wait for it.
-note "first-time setup (maia-db-init) on an empty $kind database"
-if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
+# db_healthy: has the maia-database container finished setting itself up?
+db_healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$db" 2>/dev/null)" = "healthy" ]; }
+wait_for_db() {
+    for attempt in $(seq 1 90); do
+        if db_healthy; then return 0; fi
+        if [ "$(docker inspect -f '{{.State.Running}}' "$db" 2>/dev/null)" != "true" ]; then return 1; fi
+        sleep 2
+    done
+    return 1
+}
+
+if [ "$kind" = maia-database ]; then
+    note "first start of maia-database on an empty volume"
+    if wait_for_db; then
+        ok "maia-database set itself up and reports healthy"
+    else
+        fail "maia-database did not become healthy"
+        docker logs "$db" 2>&1 | tail -n 40
+        exit 1
+    fi
+    docker logs "$db" 2>&1 | grep -e 'maia-database:' -e 'maia-db-init:' | sed 's/^/     /'
+else
+    # The database server was started a moment ago: maia-db-init has to wait for it.
+    note "first-time setup (maia-db-init) on an empty $kind database"
+    if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
+fi
 
 tables=$(echo "$table_count" | sql | tr -d '[:space:]')
 if [ "${tables:-0}" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fail "schema: only ${tables:-0} tables"; fi
@@ -142,14 +188,50 @@ row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM 
 want="maia@example.org https://mail.example.org/mail/login.php smtp.test 2525"
 if [ "$row" = "$want" ]; then ok "starting values were written"; else fail "starting values: got '$row'"; fi
 
-rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
-if [ "${rules:-0}" -gt 0 ]; then ok "SpamAssassin rule names loaded ($rules)"; else fail "no SpamAssassin rule names were loaded"; fi
+if [ "$kind" = maia-database ]; then
+    # Rule names come from the mail filter here; that is checked further down.
+    # A restart must find the schema in place and leave it alone.
+    echo "INSERT INTO maia_languages (language_name, abbreviation, installed) VALUES ('Test marker', 'zz', 'N');" | sql
+    marker="SELECT COUNT(*) FROM maia_languages WHERE abbreviation = 'zz';"
+    docker restart "$db" >/dev/null
+    if wait_for_db && [ "$(echo "$marker" | sql | tr -d '[:space:]')" = 1 ] \
+            && docker logs "$db" 2>&1 | grep -q 'nothing to do'; then
+        ok "a restart keeps the data and changes nothing"
+    else
+        fail "after a restart the database is not as it was"
+        docker logs "$db" 2>&1 | tail -n 20
+    fi
 
-if again=$(cron maia-db-init </dev/null 2>&1) && grep -q 'nothing to do' <<<"$again"; then
-    ok "a second maia-db-init changes nothing"
+    # A new container on the same volume, as after an update of the image, with
+    # a different password: the data stays and the account takes the new password.
+    login() { docker exec -e MYSQL_PWD="$1" "$db" mariadb --protocol=tcp --skip-ssl-verify-server-cert -h 127.0.0.1 -u maia maia -e 'SELECT 1' >/dev/null 2>&1; }
+    docker rm -f "$db" >/dev/null
+    start_database "$pass-changed"
+    if wait_for_db && [ "$(echo "$marker" | sql | tr -d '[:space:]')" = 1 ]; then
+        ok "a new container on the same volume keeps the data"
+    else
+        fail "a new container on the same volume lost the data"
+        docker logs "$db" 2>&1 | tail -n 20
+    fi
+    if login "$pass-changed" && ! login "$pass"; then
+        ok "the account takes a changed MAIA_DB_PASSWORD"
+    else
+        fail "the account did not take the changed password"
+    fi
+    docker rm -f "$db" >/dev/null
+    start_database "$pass"
+    wait_for_db || fail "maia-database did not come back with the original password"
+    echo "DELETE FROM maia_languages WHERE abbreviation = 'zz';" | sql
 else
-    fail "a second maia-db-init should report nothing to do"
-    echo "$again" | tail -n 5
+    rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
+    if [ "${rules:-0}" -gt 0 ]; then ok "SpamAssassin rule names loaded ($rules)"; else fail "no SpamAssassin rule names were loaded"; fi
+
+    if again=$(cron maia-db-init </dev/null 2>&1) && grep -q 'nothing to do' <<<"$again"; then
+        ok "a second maia-db-init changes nothing"
+    else
+        fail "a second maia-db-init should report nothing to do"
+        echo "$again" | tail -n 5
+    fi
 fi
 
 # --- maia-web ------------------------------------------------------------------
@@ -481,6 +563,13 @@ SQL
     fi
     if sink_subject "Maia EICAR test"; then fail "the EICAR message was delivered"; else ok "the EICAR message was not delivered"; fi
 
+    rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
+    if [ "${rules:-0}" -gt 0 ]; then
+        ok "the filter's SpamAssassin rule names are in the database ($rules)"
+    else
+        fail "the filter loaded no SpamAssassin rule names"
+    fi
+
     echo "quarantine now holds (subject, type):"
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
 
@@ -527,9 +616,24 @@ fi
 # --- a damaged database is left alone ----------------------------------------------
 # Last, because it breaks the database: with one table gone, maia-db-init must
 # refuse to do anything.
-note "maia-db-init on a database that holds only part of the schema"
+note "a database that holds only part of the schema"
 echo "DROP TABLE bayes_seen;" | sql
-if partial=$(cron maia-db-init </dev/null 2>&1); then
+if [ "$kind" = maia-database ]; then
+    # The container must refuse to start, and say why.
+    docker restart "$db" >/dev/null 2>&1 || true
+    for attempt in $(seq 1 60); do
+        if [ "$(docker inspect -f '{{.State.Running}}' "$db" 2>/dev/null)" != "true" ] || db_healthy; then break; fi
+        sleep 2
+    done
+    if [ "$(docker inspect -f '{{.State.Running}}' "$db")" = "true" ]; then
+        fail "maia-database started with a table missing"
+    elif docker logs "$db" 2>&1 | grep -q 'missing: bayes_seen'; then
+        ok "maia-database refuses to start and names the missing table"
+    else
+        fail "maia-database stopped, but not with the expected explanation:"
+        docker logs "$db" 2>&1 | tail -n 8
+    fi
+elif partial=$(cron maia-db-init </dev/null 2>&1); then
     fail "maia-db-init should refuse a database with a table missing"
 elif grep -q 'missing: bayes_seen' <<<"$partial"; then
     ok "maia-db-init refuses and names the missing table"

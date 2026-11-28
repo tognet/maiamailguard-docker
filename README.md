@@ -4,7 +4,7 @@ Container images for [Maia Mailguard 1.05](https://github.com/einheit/maia_mailg
 the actively maintained einheit fork: a spam and virus quarantine with a web
 interface that sits beside your mail server.
 
-**Status: work in progress.** The three images build from this repository and
+**Status: work in progress.** The four images build from this repository and
 pass its tests; nothing is published to a registry yet, and the mail filter
 has not yet carried real mail.
 
@@ -14,13 +14,15 @@ All images are stages of one `Dockerfile` and share a base layer.
 
 | Image | What it runs | State |
 |---|---|---|
+| `maia-database` | MariaDB 11.8, which loads Maia's schema into an empty volume by itself | builds, tested |
 | `maia-web` | The web interface: Apache and PHP 8.6 | builds, tested |
 | `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail | builds, tested |
 | `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin | builds, tested |
 
-The database is not part of any image. Use MariaDB (the `mariadb:11.8` image
-is the tested one) or PostgreSQL, in a container or on a server you already run.
-Your mail server and DNS resolver also stay outside.
+`maia-database` is for those who do not already run a database server. The
+other three also work with a MariaDB, MySQL or PostgreSQL server of your own;
+`maia-database` is then left out. Your mail server and DNS resolver stay
+outside in every case.
 
 ```
                     port 10024 (LMTP)
@@ -34,10 +36,9 @@ Your mail server and DNS resolver also stay outside.
 
 ## Quick start
 
-Everything on one host, with a MariaDB container:
+Everything on one host, from [`compose.yaml`](compose.yaml):
 
 ```sh
-cd examples/mariadb
 cp .env.example .env        # then edit .env
 docker compose build
 docker compose up -d
@@ -48,16 +49,21 @@ The last command prints the administrator's password. The web interface is
 then at `http://localhost:8080/maia/`, reachable from that host only; put a
 reverse proxy with TLS in front of it.
 
+The first start takes a few minutes: the database sets itself up, and the mail
+filter downloads ClamAV's signatures. To run without the mail filter on this
+host, `docker compose up -d maia-web maia-cron`.
+
 [`examples/existing-database`](examples/existing-database) is the same without
-a database container, for a MariaDB, MySQL or PostgreSQL server you already
+the database container, for a MariaDB, MySQL or PostgreSQL server you already
 run.
 
 ## Building
 
 ```sh
-docker build --target maia-web  -t maia-web  .
-docker build --target maia-cron -t maia-cron .
-docker build --target maia-scan -t maia-scan .
+docker build --target maia-database -t maia-database .
+docker build --target maia-web      -t maia-web      .
+docker build --target maia-cron     -t maia-cron     .
+docker build --target maia-scan     -t maia-scan     .
 ```
 
 Build arguments:
@@ -74,7 +80,7 @@ Build arguments:
 Every setting is an environment variable. All images read the database
 settings; the rest belong to the image named.
 
-### Database (all images)
+### Database (maia-web, maia-cron, maia-scan)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -87,9 +93,42 @@ settings; the rest belong to the image named.
 | `MAIA_DB_SSLMODE` | | PostgreSQL only: `require`, `verify-full`, ... |
 | `TZ` | `UTC` | Time zone |
 
-### First-time setup
+### maia-database
 
-`maia-db-init`, in the maia-cron image, prepares a new database:
+MariaDB 11.8 from Debian 13, on the same base as the other images. At every
+start, before it accepts connections from other containers, it:
+
+1. creates a MariaDB data directory if the volume is empty;
+2. makes sure the database and the account exist, with the password from
+   `MAIA_DB_PASSWORD`;
+3. runs `maia-db-init` (below) on its own database.
+
+It reports healthy once the schema is in place; in `compose.yaml` the other
+containers wait for that. If the database holds only part of Maia's tables,
+the container says which are missing and stops.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_DB_PASSWORD` | (required) | Password of the Maia account; or `MAIA_DB_PASSWORD_FILE`. Changing it and restarting changes the account's password |
+| `MAIA_DB_NAME`, `MAIA_DB_USER` | `maia`, `maia` | |
+| `MAIA_DB_MAX_PACKET` | `64M` | MariaDB's `max_allowed_packet`: the largest message Maia can keep in quarantine |
+| `MAIA_ADMIN_EMAIL`, `MAIA_BASE_URL`, `MAIA_REINJECT_HOST`, `MAIA_REINJECT_PORT` | | Starting values, see below |
+
+- **Data** lives in the volume at `/var/lib/mysql`.
+- **Administration.** There is no root password: MariaDB's root account works
+  only from inside the container. `docker compose exec maia-database mariadb`
+  opens a session; `docker compose exec maia-database mariadb-dump maia >
+  maia.sql` makes a backup.
+- **More settings** go into a file mounted into `/etc/mysql/mariadb.conf.d/`,
+  or after the image name as `mariadbd` options.
+- **SpamAssassin's rule names** are not loaded by this container; the mail
+  filter puts them into the database each time it starts.
+
+### First-time setup of a database server of your own
+
+`maia-db-init`, in the maia-cron image, prepares a database on a server you
+run yourself (MariaDB, MySQL or PostgreSQL). `maia-database` runs the same
+tool on itself.
 
 ```sh
 docker compose run --rm maia-cron maia-db-init
@@ -102,9 +141,6 @@ docker compose run --rm maia-cron maia-db-init
 - **Only some of them are there:** it stops, says which are missing, and
   changes nothing.
 
-It is safe to run at every start; the MariaDB example does that with a
-`maia-init` service.
-
 Starting values are written only when the schema is loaded. They can be
 changed later under System Configuration in the web interface.
 
@@ -113,6 +149,8 @@ changed later under System Configuration in the web interface.
 | `MAIA_ADMIN_EMAIL` | Address Maia sends its own mail from |
 | `MAIA_BASE_URL` | The login page under it becomes the link in reminder and new-account mail |
 | `MAIA_REINJECT_HOST`, `MAIA_REINJECT_PORT` | Your mail server's listener that accepts mail without filtering it again (port 10025 in upstream's Postfix setup). Maia sends its mail and hands back rescued mail through it |
+
+### The first administrator
 
 `maia-create-admin`, in the maia-web image, creates the first administrator
 and prints the password once:
@@ -344,14 +382,16 @@ connections reach Postfix from the container's address;
 
 ## Tests
 
-`tests/run.sh mariadb` and `tests/run.sh postgres` start a fresh database, run
-the first-time setup, and exercise both images against it, including a login
+`tests/run.sh` takes `maia-database`, `mariadb` or `postgres`: the project's own
+database container, or a stock server set up with `maia-db-init`. It starts a
+fresh database and exercises the images against it, including a login
 by a newly created administrator, mail sent over STARTTLS and SSL to a test
 mail server, and three messages through the filter: a clean one that must come
 out the other side, the GTUBE spam test and the EICAR virus test, which must
-end up in the quarantine. `tests/compose.sh` brings up the MariaDB
-example as its instructions say. GitHub Actions runs all three on every pull
-request.
+end up in the quarantine. For `maia-database` it also
+checks a restart, a replacement container on the same volume, and a changed
+password. `tests/compose.sh` brings up `compose.yaml` as its instructions say.
+GitHub Actions runs all of it on every pull request.
 
 In those tests the filter is kept off the Internet: `clamd` gets one hand-made
 signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`

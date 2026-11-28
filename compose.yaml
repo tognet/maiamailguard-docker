@@ -1,16 +1,20 @@
-# Maia Mailguard on one host, with its own MariaDB.
+# Maia Mailguard, complete: database, web interface, maintenance scripts and
+# mail filter on one host.
 #
 #   cp .env.example .env      and edit .env
 #   docker compose build
 #   docker compose up -d
 #   docker compose exec maia-web maia-create-admin you@example.org
 #
-# To run the web interface and the maintenance scripts without the mail filter
-# (it lives on another host, say), name the services:
-#   docker compose up -d maia-web maia-cron
-#
 # The web interface is then at http://localhost:8080/maia/ on this host. Put a
 # reverse proxy with TLS in front of it before anyone else uses it.
+#
+# The first start takes a few minutes: the database sets itself up, and the
+# mail filter downloads ClamAV's signatures.
+#
+# Parts can run elsewhere. To leave the mail filter out here, name the rest:
+#   docker compose up -d maia-web maia-cron
+# For a database server you already run, see examples/existing-database.
 #
 # The images are built from this repository for now (the "build" sections);
 # once images are published, those sections go away.
@@ -33,53 +37,33 @@ x-maia-environment: &maia-environment
   MAIA_SMTP_PASSWORD: ${MAIA_SMTP_PASSWORD:-}
   TZ: ${TZ:-UTC}
 
-x-maia-cron-build: &maia-cron-build
-  context: ../..
-  target: maia-cron
-
 services:
+  # MariaDB, prepared for Maia. On an empty volume it loads Maia's schema and
+  # the starting values below; a volume that already holds a database is left
+  # as it is. It reports healthy once the schema is in place, and the other
+  # containers wait for that.
   maia-database:
-    image: mariadb:11.8
+    image: ${MAIA_DATABASE_IMAGE:-maia-database}
+    build:
+      context: .
+      target: maia-database
     restart: unless-stopped
-    # The largest message Maia can keep in quarantine. MariaDB's own default
-    # is 16M.
-    command: ["--max-allowed-packet=64M"]
+    stop_grace_period: 1m
     environment:
-      MARIADB_DATABASE: maia
-      MARIADB_USER: maia
-      MARIADB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
-      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
+      # Starting values, used only when the schema is first loaded.
+      MAIA_ADMIN_EMAIL: ${MAIA_ADMIN_EMAIL:-}
+      MAIA_BASE_URL: ${MAIA_BASE_URL:?Set MAIA_BASE_URL in .env}
+      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-}
+      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
       TZ: ${TZ:-UTC}
     volumes:
       - maia-database:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      start_period: 30s
-      interval: 10s
-      timeout: 5s
-      retries: 6
-
-  # Runs once at every "up": loads Maia's schema if the database is empty,
-  # otherwise changes nothing, then exits.
-  maia-init:
-    image: ${MAIA_CRON_IMAGE:-maia-cron}
-    build: *maia-cron-build
-    command: ["maia-db-init"]
-    restart: "no"
-    environment:
-      <<: *maia-environment
-      # Starting values, used only when the schema is first loaded.
-      MAIA_ADMIN_EMAIL: ${MAIA_ADMIN_EMAIL:-}
-      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-}
-      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
-    depends_on:
-      maia-database:
-        condition: service_healthy
 
   maia-web:
     image: ${MAIA_WEB_IMAGE:-maia-web}
     build:
-      context: ../..
+      context: .
       target: maia-web
     restart: unless-stopped
     environment:
@@ -88,18 +72,20 @@ services:
       # Reachable from this host only.
       - "127.0.0.1:8080:80"
     depends_on:
-      maia-init:
-        condition: service_completed_successfully
+      maia-database:
+        condition: service_healthy
 
   maia-cron:
     image: ${MAIA_CRON_IMAGE:-maia-cron}
-    build: *maia-cron-build
+    build:
+      context: .
+      target: maia-cron
     restart: unless-stopped
     environment:
       <<: *maia-environment
     depends_on:
-      maia-init:
-        condition: service_completed_successfully
+      maia-database:
+        condition: service_healthy
 
   # The mail filter. Your mail server hands mail to port 10024 and gets the
   # filtered mail back on its own re-injection listener; the README has the
@@ -109,7 +95,7 @@ services:
   maia-scan:
     image: ${MAIA_SCAN_IMAGE:-maia-scan}
     build:
-      context: ../..
+      context: .
       target: maia-scan
     restart: unless-stopped
     environment:
@@ -129,8 +115,8 @@ services:
       - maia-spamassassin:/var/lib/spamassassin
       - maia-razor:/var/lib/maia/.razor
     depends_on:
-      maia-init:
-        condition: service_completed_successfully
+      maia-database:
+        condition: service_healthy
 
 volumes:
   maia-database:

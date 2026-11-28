@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # tests/compose.sh
 #
-# Brings up examples/mariadb the way its instructions say, with the images
-# named by WEB_IMAGE and CRON_IMAGE (defaults: maia-web:ci, maia-cron:ci), and
-# checks that the result is a working installation. Also checks that the
-# other example is a valid Compose file.
+# Brings up the standard compose.yaml the way its instructions say, with the
+# images named by DATABASE_IMAGE, WEB_IMAGE, CRON_IMAGE and SCAN_IMAGE (defaults:
+# maia-database:ci and so on), and checks that the result is a working
+# installation. Also checks that examples/existing-database is a valid Compose
+# file.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 export MAIA_WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 export MAIA_CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
+export MAIA_DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 failures=0
 
 note() { printf '\n=== %s\n' "$*"; }
@@ -23,19 +25,19 @@ cp maia.env.example maia.env
 if docker compose config --quiet; then ok "the Compose file is valid"; else fail "the Compose file is not valid"; fi
 rm -f maia.env
 
-# --- examples/mariadb: a complete installation ----------------------------------
-note "examples/mariadb"
-cd "$root/examples/mariadb"
+# --- compose.yaml: a complete installation ---------------------------------------
+note "compose.yaml"
+cd "$root"
 cp .env.example .env
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$root/examples/mariadb/.env"
+    rm -f "$root/.env"
 }
 trap cleanup EXIT
 
-# "up" waits for the database to be healthy and for maia-init to finish. The
-# mail filter is left out here: its first start downloads ClamAV's signatures,
-# and tests/run.sh already exercises it.
+# "up" waits for the database container to set itself up and report healthy.
+# The mail filter is left out here: its first start downloads ClamAV's
+# signatures, and tests/run.sh already exercises it.
 export MAIA_SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
 if docker compose config --quiet; then ok "the Compose file is valid"; else fail "the Compose file is not valid"; fi
 if docker compose up --detach --no-build maia-web maia-cron; then
@@ -45,11 +47,11 @@ else
     docker compose logs --no-color | tail -n 60
     exit 1
 fi
-docker compose logs --no-color maia-init | sed 's/^/     /'
-if docker compose logs --no-color maia-init | grep -q 'schema loaded'; then
-    ok "maia-init loaded the schema"
+docker compose logs --no-color maia-database | grep -e 'maia-database:' -e 'maia-db-init:' | sed 's/^/     /'
+if docker compose logs --no-color maia-database | grep -q 'schema loaded'; then
+    ok "maia-database loaded the schema into its empty volume"
 else
-    fail "maia-init did not report loading the schema"
+    fail "maia-database did not report loading the schema"
 fi
 
 base=http://127.0.0.1:8080
@@ -84,13 +86,17 @@ else
     fail "stats-snapshot.pl failed in maia-cron"
 fi
 
-# A restart must find the schema in place and leave it alone.
+# Taking everything down and up again (the volume stays) must find the schema
+# in place, leave it alone, and still know the administrator.
+docker compose down >/dev/null 2>&1
 if docker compose up --detach --no-build maia-web maia-cron >/dev/null 2>&1 \
-        && docker compose logs --no-color maia-init | grep -q 'nothing to do'; then
-    ok "a second 'up' leaves the database alone"
+        && docker compose logs --no-color maia-database | grep -q 'nothing to do' \
+        && [ "$(docker compose exec -T maia-database mariadb --batch --skip-column-names maia \
+                -e "SELECT COUNT(*) FROM maia_users WHERE user_level = 'S'")" = 1 ]; then
+    ok "down and up again keeps the database"
 else
-    fail "a second 'up' should report nothing to do"
-    docker compose logs --no-color maia-init | tail -n 10
+    fail "after down and up the database is not as it was"
+    docker compose logs --no-color maia-database | tail -n 15
 fi
 
 docker compose ps --all

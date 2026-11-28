@@ -104,6 +104,14 @@ done
 log "clamd is ready"
 
 # --- SpamAssassin rules ------------------------------------------------------------
+# Rule names and descriptions, copied into the database for the web interface.
+load_rule_names() {
+    setpriv --reuid=maia --regid=maia --init-groups \
+        env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+        /var/lib/maia/scripts/load-sa-rules.pl \
+        || log "load-sa-rules.pl failed; the rules are in use all the same"
+}
+
 # sa-update: 0 = new rules installed, 1 = nothing new, anything else = a problem.
 update_rules() {
     local status=0
@@ -111,11 +119,6 @@ update_rules() {
     case "$status" in
         0)
             log "SpamAssassin rules updated"
-            # Rule names and descriptions for the web interface.
-            setpriv --reuid=maia --regid=maia --init-groups \
-                env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-                /var/lib/maia/scripts/load-sa-rules.pl \
-                || log "load-sa-rules.pl failed; the rules are in use all the same"
             return 0
             ;;
         1) return 1 ;;
@@ -133,6 +136,7 @@ if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
         hours=${MAIA_SA_UPDATE_HOURS:-24}
         while sleep "$((hours * 3600))"; do
             if update_rules; then
+                load_rule_names
                 # maiad loads the rules when it starts: start it afresh.
                 touch "$reload_flag"
                 stop_maiad
@@ -141,6 +145,10 @@ if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
     ) &
     pids+=($!)
 fi
+
+# This filter's rule names go into the database at every start (it only adds
+# what is new), so a freshly set up database gets them from here.
+load_rule_names
 
 # --- maiad ---------------------------------------------------------------------------
 # Restarted in place only when new rules have arrived; any other exit ends the

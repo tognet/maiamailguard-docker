@@ -70,7 +70,7 @@ sub write_private {
 
 # db_settings(): the database this container uses, as a hash reference:
 #   type      "mysql" (MariaDB, MySQL) or "pgsql" (PostgreSQL)
-#   host port name user password sslmode
+#   host port name user password sslmode socket
 #   dsn       Perl DBI data source name
 # The password may come from MAIA_DB_PASSWORD or from the file named by
 # MAIA_DB_PASSWORD_FILE.
@@ -82,7 +82,11 @@ sub db_settings {
     my $type = $types{ lc env_value('MAIA_DB_TYPE', 'mysql') }
         or die "maia: MAIA_DB_TYPE must be mysql (MariaDB, MySQL) or pgsql (PostgreSQL), not '$ENV{MAIA_DB_TYPE}'\n";
 
-    my $host = env_value('MAIA_DB_HOST');
+    # MAIA_DB_SOCKET: a MariaDB server in this same container, reached through
+    # its socket file (the maia-database image's own first-time setup).
+    my $socket = env_value('MAIA_DB_SOCKET');
+    die "maia: MAIA_DB_SOCKET is only for MariaDB\n" if defined $socket && $type ne 'mysql';
+    my $host = env_value('MAIA_DB_HOST', defined $socket ? 'localhost' : undef);
     die "maia: MAIA_DB_HOST is not set for this container\n" unless defined $host;
     my $name = env_value('MAIA_DB_NAME', 'maia');
     for my $part ($host, $name) {
@@ -99,11 +103,14 @@ sub db_settings {
         user     => env_value('MAIA_DB_USER', 'maia'),
         password => defined $password ? $password : '',
         sslmode  => env_value('MAIA_DB_SSLMODE'),
+        socket   => $socket,
     );
 
     # maiad and Maia's scripts tell the database type from the driver name in
     # the DSN ("mysql" or "Pg"), so those two spellings matter.
-    if ($type eq 'mysql') {
+    if (defined $socket) {
+        $db{dsn} = "DBI:mysql:database=$db{name};mysql_socket=$socket";
+    } elsif ($type eq 'mysql') {
         $db{dsn} = "DBI:mysql:database=$db{name};host=$db{host};port=$db{port}";
     } else {
         $db{dsn} = "DBI:Pg:dbname=$db{name};host=$db{host};port=$db{port}";
