@@ -5,6 +5,10 @@
 #   docker compose up -d
 #   docker compose exec maia-web maia-create-admin you@example.org
 #
+# To run the web interface and the maintenance scripts without the mail filter
+# (it lives on another host, say), name the services:
+#   docker compose up -d maia-web maia-cron
+#
 # The web interface is then at http://localhost:8080/maia/ on this host. Put a
 # reverse proxy with TLS in front of it before anyone else uses it.
 #
@@ -97,5 +101,38 @@ services:
       maia-init:
         condition: service_completed_successfully
 
+  # The mail filter. Your mail server hands mail to port 10024 and gets the
+  # filtered mail back on its own re-injection listener; the README has the
+  # Postfix settings. The first start downloads ClamAV's signatures, which
+  # takes a few minutes; clamd then needs well over 1 GB of memory.
+  maia-scan:
+    image: ${MAIA_SCAN_IMAGE:-maia-scan}
+    build:
+      context: ../..
+      target: maia-scan
+    restart: unless-stopped
+    environment:
+      <<: *maia-environment
+      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:?Set MAIA_REINJECT_HOST in .env}
+      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
+      MAIA_SCAN_ALLOW: ${MAIA_SCAN_ALLOW:-}
+      MAIA_MAIL_DOMAIN: ${MAIA_MAIL_DOMAIN:-}
+    ports:
+      - "${MAIA_SCAN_LISTEN:-127.0.0.1}:10024:10024"
+    # SpamAssassin's blocklist lookups need a DNS resolver of your own; the big
+    # public ones are refused by most blocklists.
+    # dns:
+    #   - 192.0.2.53
+    volumes:
+      - maia-clamav:/var/lib/clamav
+      - maia-spamassassin:/var/lib/spamassassin
+      - maia-razor:/var/lib/maia/.razor
+    depends_on:
+      maia-init:
+        condition: service_completed_successfully
+
 volumes:
   maia-database:
+  maia-clamav:
+  maia-spamassassin:
+  maia-razor:

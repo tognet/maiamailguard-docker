@@ -33,8 +33,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# "up" waits for the database to be healthy and for maia-init to finish.
-if docker compose up --detach --no-build; then
+# "up" waits for the database to be healthy and for maia-init to finish. The
+# mail filter is left out here: its first start downloads ClamAV's signatures,
+# and tests/run.sh already exercises it.
+export MAIA_SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
+if docker compose config --quiet; then ok "the Compose file is valid"; else fail "the Compose file is not valid"; fi
+if docker compose up --detach --no-build maia-web maia-cron; then
     ok "docker compose up"
 else
     fail "docker compose up"
@@ -81,7 +85,7 @@ else
 fi
 
 # A restart must find the schema in place and leave it alone.
-if docker compose up --detach --no-build >/dev/null 2>&1 \
+if docker compose up --detach --no-build maia-web maia-cron >/dev/null 2>&1 \
         && docker compose logs --no-color maia-init | grep -q 'nothing to do'; then
     ok "a second 'up' leaves the database alone"
 else

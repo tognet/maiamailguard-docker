@@ -484,6 +484,24 @@ SQL
     echo "quarantine now holds (subject, type):"
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
 
+    # When new SpamAssassin rules arrive, maiad alone is started again. Ask for
+    # that the way the updater does and see the filter answer again.
+    docker exec "$scan" sh -c 'touch /run/maia/reload-maiad && kill -TERM "$(cat /run/maia/maiad.supervised.pid)"'
+    restarted=0
+    for attempt in $(seq 1 30); do
+        sleep 2
+        if docker logs "$scan" 2>&1 | grep -q 'starting maiad again' \
+                && docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
+            restarted=1
+            break
+        fi
+    done
+    if [ "$restarted" = 1 ] && [ "$(docker inspect -f '{{.State.Running}}' "$scan")" = "true" ]; then
+        ok "maiad starts again in place for new rules; clamd keeps running"
+    else
+        fail "maiad did not come back after a rules reload"
+    fi
+
     # For information only: can this container fetch SpamAssassin rule updates
     # from the Internet? Not counted, since it depends on servers elsewhere.
     update_status=0
@@ -493,6 +511,11 @@ SQL
         1) echo "note - sa-update ran; no newer rules than the image's" ;;
         *) echo "note - sa-update could not fetch rules here (status $update_status)" ;;
     esac
+
+    # "docker stop" must end the container in an orderly way.
+    docker stop --time 30 "$scan" >/dev/null
+    code=$(docker inspect -f '{{.State.ExitCode}}' "$scan")
+    if [ "$code" = 0 ]; then ok "the filter stops cleanly"; else fail "the filter stopped with status $code"; fi
 else
     fail "maia-scan did not come up"
 fi
