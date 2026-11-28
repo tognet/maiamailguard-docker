@@ -103,8 +103,9 @@ services:
 
   # The mail filter. Your mail server hands mail to port 10024 and gets the
   # filtered mail back on its own re-injection listener; the README has the
-  # Postfix settings. The first start downloads ClamAV's signatures, which
-  # takes a few minutes; clamd then needs well over 1 GB of memory.
+  # Postfix settings. The first start downloads ClamAV's signatures; clamd
+  # then needs about 1 GB of memory, and for a moment twice that when it
+  # reloads after an update.
   maia-scan:
     image: ${MAIA_SCAN_IMAGE:-maia-scan}
     build:

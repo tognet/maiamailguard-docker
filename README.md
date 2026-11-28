@@ -273,8 +273,9 @@ What to know before the first start:
 - **First start.** `freshclam` downloads a few hundred megabytes of
   signatures before `clamd` can start. The container reports healthy once
   `clamd` and `maiad` both answer.
-- **Memory.** `clamd` keeps the signatures in memory: plan for well over 1 GB,
-  and more while it reloads after an update.
+- **Memory.** `clamd` keeps the signatures in memory: about 1 GB with today's
+  signatures, and up to twice that for a moment while it reloads after an
+  update.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose), or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
