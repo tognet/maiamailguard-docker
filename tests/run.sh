@@ -127,14 +127,16 @@ for path in mail hosted-mail; do
         fail "/$path/login.php could not be fetched"
         page=""
     fi
+    # The two paths were given different languages: the label of the password
+    # field shows which settings a path used.
     case "$path" in
-        mail) want=en ;;
-        *) want=de ;;
+        mail) want="Password:" ;;
+        *) want="Kennwort:" ;;
     esac
-    if grep -q "name=\"language\" value=\"$want\"" <<<"$page"; then
-        ok "/$path uses its own settings (language $want)"
+    if grep -q "$want" <<<"$page"; then
+        ok "/$path uses its own settings (\"$want\")"
     else
-        fail "/$path should use language $want"
+        fail "/$path should show \"$want\""
     fi
 done
 
@@ -148,9 +150,9 @@ done
 
 if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     text=$(printf '%s\n' "$page" | sed -e 's/<\/tr>/\n/g' | sed -e 's/<[^>]*>/ /g' -e 's/[[:space:]]\+/ /g')
-    if grep -q 'FAILED' <<<"$text"; then
-        fail "admin/configtest.php reports failures:"
-        grep 'FAILED' <<<"$text" | sed 's/^/       /'
+    # The image leaves mcrypt out on purpose (see WITH_MCRYPT in the Dockerfile).
+    if grep 'FAILED' <<<"$text" | grep -v -i 'mcrypt' | sed 's/^/       /' | grep .; then
+        fail "admin/configtest.php reports failures (above)"
     else
         ok "admin/configtest.php reports no failures"
     fi
