@@ -1,0 +1,185 @@
+#!/usr/bin/perl
+# maia-db-init: first-time setup of the Maia database.
+#
+#   - Waits for the database server to accept connections.
+#   - If the database holds none of Maia's tables, loads upstream's schema,
+#     writes a few starting values into Maia's configuration, and loads
+#     SpamAssassin's rule names.
+#   - If it holds all of them, changes nothing.
+#   - If it holds only some, stops with an explanation and changes nothing.
+#
+# Safe to run at every start. Typical use is a run-once service:
+#   docker compose run --rm maia-cron maia-db-init
+#
+# Starting values, written only when the schema is loaded (all optional; they
+# can be changed later under System Configuration in the web interface):
+#   MAIA_ADMIN_EMAIL     address Maia sends its mail from
+#   MAIA_BASE_URL        public URL of the web interface; the login page under
+#                        it becomes the link in reminder and new-account mail
+#   MAIA_REINJECT_HOST   your mail server's listener that accepts mail without
+#   MAIA_REINJECT_PORT   filtering it again (port 10025 in upstream's Postfix
+#                        setup); Maia hands rescued mail back through it
+#
+# MAIA_DB_WAIT is how many seconds to wait for the server (default 120).
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value env_integer db_settings);
+use DBI;
+
+$| = 1;
+
+my $schema_dir = '/usr/share/maia/schema';
+my $db         = db_settings();
+my $is_mysql   = $db->{type} eq 'mysql';
+my $schema     = "$schema_dir/" . ($is_mysql ? 'maia-mysql.sql' : 'maia-pgsql.sql');
+
+sub say_log { print "maia-db-init: @_\n"; }
+
+# --- wait for the server ------------------------------------------------------
+my $wait     = env_integer('MAIA_DB_WAIT', 120);
+my $deadline = time + $wait;
+my $dbh;
+my $told = 0;
+while (1) {
+    $dbh = DBI->connect($db->{dsn}, $db->{user}, $db->{password},
+                        { PrintError => 0, RaiseError => 0, AutoCommit => 1 });
+    last if $dbh;
+    if (time >= $deadline) {
+        die "maia-db-init: could not connect to the database within $wait seconds: $DBI::errstr\n";
+    }
+    say_log("waiting for the database at $db->{host}:$db->{port} ...") unless $told++;
+    sleep 2;
+}
+$dbh->{RaiseError} = 1;
+
+# One run at a time: a second container started at the same moment waits here.
+if ($is_mysql) {
+    $dbh->selectrow_array("SELECT GET_LOCK('maia-db-init', 300)");
+} else {
+    $dbh->do("SELECT pg_advisory_lock(hashtext('maia-db-init'))");
+}
+
+# --- what is there? ----------------------------------------------------------
+sub expected_tables {
+    open(my $fh, '<', $schema) or die "maia-db-init: cannot read $schema: $!\n";
+    my @tables;
+    while (my $line = <$fh>) {
+        push @tables, lc $1 if $line =~ /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"]?(\w+)/i;
+    }
+    close($fh);
+    die "maia-db-init: found no CREATE TABLE statements in $schema\n" unless @tables;
+    return @tables;
+}
+
+sub present_tables {
+    my $rows = $dbh->selectcol_arrayref(
+        $is_mysql
+            ? "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()"
+            : "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = ANY (current_schemas(false))"
+    );
+    return map { lc($_) => 1 } @$rows;
+}
+
+my @expected = expected_tables();
+my %present  = present_tables();
+my @missing  = grep { !$present{$_} } @expected;
+
+if (!@missing) {
+    say_log("the database already holds Maia's tables; nothing to do");
+    exit 0;
+}
+if (@missing < @expected) {
+    die join("\n",
+        "maia-db-init: the database '$db->{name}' holds some of Maia's tables but not all of them.",
+        "  missing: @missing",
+        "Nothing has been changed. Either an earlier first-time setup was interrupted",
+        "(empty the database and start again), or this is the database of an older",
+        "Maia version (it needs upstream's upgrade steps, not a fresh schema).",
+        "");
+}
+
+# --- load the schema ----------------------------------------------------------
+say_log("empty database: loading upstream's schema for "
+      . ($is_mysql ? 'MariaDB/MySQL' : 'PostgreSQL'));
+
+my $status;
+{
+    my @command;
+    local %ENV = %ENV;
+    if ($is_mysql) {
+        $ENV{MYSQL_PWD} = $db->{password};
+        # The command-line client insists on a verified TLS certificate by
+        # default; Maia's own connections do not, so neither does this one.
+        # The schema arrives on standard input, as in upstream's installer
+        # ("mysql maia < maia-mysql.sql"); the client stops at the first error.
+        open(STDIN, '<', $schema) or die "maia-db-init: cannot read $schema: $!\n";
+        @command = ('mariadb', '--protocol=tcp', "--host=$db->{host}", "--port=$db->{port}",
+                    "--user=$db->{user}", '--skip-ssl-verify-server-cert', '--batch',
+                    "--database=$db->{name}");
+    } else {
+        $ENV{PGPASSWORD} = $db->{password};
+        $ENV{PGSSLMODE}  = $db->{sslmode} if defined $db->{sslmode};
+        # One transaction: the schema is loaded completely or not at all.
+        @command = ('psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction',
+                    '-h', $db->{host}, '-p', $db->{port}, '-U', $db->{user},
+                    '-d', $db->{name}, '-f', $schema);
+    }
+    $status = system(@command);
+}
+die "maia-db-init: loading the schema failed; see the messages above\n" if $status != 0;
+
+%present = present_tables();
+@missing = grep { !$present{$_} } @expected;
+die "maia-db-init: the schema was loaded but these tables are missing: @missing\n" if @missing;
+say_log("schema loaded (" . scalar(@expected) . " tables)");
+
+# --- starting values ------------------------------------------------------------
+my %seed;
+
+if (defined(my $admin_email = env_value('MAIA_ADMIN_EMAIL'))) {
+    if ($admin_email =~ /^[^\s\@]+\@[^\s\@]+$/) {
+        $seed{admin_email} = $admin_email;
+    } else {
+        warn "maia-db-init: MAIA_ADMIN_EMAIL ('$admin_email') is not an e-mail address; not used\n";
+    }
+}
+if (defined(my $base_url = env_value('MAIA_BASE_URL'))) {
+    $base_url =~ s{/+\z}{};
+    if ($base_url =~ m{^https?://}i) {
+        $seed{reminder_login_url} = "$base_url/login.php";
+    } else {
+        warn "maia-db-init: MAIA_BASE_URL ('$base_url') does not start with http:// or https://; not used\n";
+    }
+}
+if (defined(my $reinject_host = env_value('MAIA_REINJECT_HOST'))) {
+    $seed{smtp_server} = $reinject_host;
+    $seed{smtp_port}   = env_integer('MAIA_REINJECT_PORT', 10025);
+}
+
+if (%seed) {
+    my @columns = sort keys %seed;
+    $dbh->do("UPDATE maia_config SET " . join(', ', map { "$_ = ?" } @columns) . " WHERE id = 0",
+             undef, @seed{@columns});
+    say_log("starting value: $_ = $seed{$_}") for @columns;
+}
+
+# --- SpamAssassin's rule names --------------------------------------------------
+# Maia shows which rules a message triggered; load-sa-rules.pl copies the rule
+# names and descriptions from this image's SpamAssassin into the database.
+# (Disconnect first: that also releases the lock.)
+$dbh->disconnect;
+
+say_log("loading SpamAssassin's rule names (load-sa-rules.pl)");
+my $rules = system('setpriv', '--reuid=maia', '--regid=maia', '--init-groups',
+                   'env', '-i', 'HOME=/var/lib/maia', 'LANG=C.UTF-8',
+                   'PATH=/usr/local/bin:/usr/bin:/bin',
+                   '/var/lib/maia/scripts/load-sa-rules.pl');
+if ($rules != 0) {
+    warn "maia-db-init: load-sa-rules.pl failed. The database is ready all the same; run\n"
+       . "  maia-cron-run load-sa-rules.pl\n"
+       . "in the maia-cron container once the cause is fixed.\n";
+}
+
+say_log("done");
+exit 0;

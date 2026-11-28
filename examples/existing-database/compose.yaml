@@ -1,0 +1,43 @@
+# Maia Mailguard's web interface and maintenance scripts, with a database
+# server you already run (MariaDB, MySQL or PostgreSQL) that already holds
+# Maia's tables.
+#
+#   cp maia.env.example maia.env      and edit maia.env
+#   docker compose build
+#   docker compose up -d
+#
+# Nothing here touches the schema. For a new, empty database on your own
+# server, run the first-time setup once before "up":
+#   docker compose run --rm maia-cron maia-db-init
+#
+# The images are built from this repository for now (the "build" sections);
+# once images are published, those sections go away.
+
+name: maia
+
+services:
+  maia-web:
+    image: ${MAIA_WEB_IMAGE:-maia-web}
+    build:
+      context: ../..
+      target: maia-web
+    restart: unless-stopped
+    env_file: maia.env
+    ports:
+      # Reachable from this host only; put your reverse proxy in front.
+      - "127.0.0.1:8080:80"
+    # volumes:
+    #   - ./templates:/etc/maia/templates:ro
+    #   - ./config.local.php:/etc/maia/config.local.php:ro
+
+  maia-cron:
+    image: ${MAIA_CRON_IMAGE:-maia-cron}
+    build:
+      context: ../..
+      target: maia-cron
+    restart: unless-stopped
+    env_file: maia.env
+    # volumes:
+    #   - ./templates:/etc/maia/templates:ro
+    #   - ./maia.local.conf:/etc/maia/maia.local.conf:ro
+    #   - ./spamassassin-local.cf:/etc/maia/spamassassin-local.cf:ro

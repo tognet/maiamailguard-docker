@@ -1,0 +1,94 @@
+# Maia Mailguard on one host, with its own MariaDB.
+#
+#   cp .env.example .env      and edit .env
+#   docker compose build
+#   docker compose up -d
+#   docker compose exec maia-web maia-create-admin you@example.org
+#
+# The web interface is then at http://localhost:8080/maia/ on this host. Put a
+# reverse proxy with TLS in front of it before anyone else uses it.
+#
+# The images are built from this repository for now (the "build" sections);
+# once images are published, those sections go away.
+
+name: maia
+
+# Settings every Maia container needs. Other MAIA_* settings from the README
+# can be added to a service's "environment".
+x-maia-environment: &maia-environment
+  MAIA_DB_TYPE: mysql
+  MAIA_DB_HOST: maia-database
+  MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
+  MAIA_BASE_URL: ${MAIA_BASE_URL:?Set MAIA_BASE_URL in .env}
+  TZ: ${TZ:-UTC}
+
+x-maia-cron-build: &maia-cron-build
+  context: ../..
+  target: maia-cron
+
+services:
+  maia-database:
+    image: mariadb:11.8
+    restart: unless-stopped
+    # The largest message Maia can keep in quarantine. MariaDB's own default
+    # is 16M.
+    command: ["--max-allowed-packet=64M"]
+    environment:
+      MARIADB_DATABASE: maia
+      MARIADB_USER: maia
+      MARIADB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - maia-database:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # Runs once at every "up": loads Maia's schema if the database is empty,
+  # otherwise changes nothing, then exits.
+  maia-init:
+    image: ${MAIA_CRON_IMAGE:-maia-cron}
+    build: *maia-cron-build
+    command: ["maia-db-init"]
+    restart: "no"
+    environment:
+      <<: *maia-environment
+      # Starting values, used only when the schema is first loaded.
+      MAIA_ADMIN_EMAIL: ${MAIA_ADMIN_EMAIL:-}
+      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-}
+      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
+    depends_on:
+      maia-database:
+        condition: service_healthy
+
+  maia-web:
+    image: ${MAIA_WEB_IMAGE:-maia-web}
+    build:
+      context: ../..
+      target: maia-web
+    restart: unless-stopped
+    environment:
+      <<: *maia-environment
+    ports:
+      # Reachable from this host only.
+      - "127.0.0.1:8080:80"
+    depends_on:
+      maia-init:
+        condition: service_completed_successfully
+
+  maia-cron:
+    image: ${MAIA_CRON_IMAGE:-maia-cron}
+    build: *maia-cron-build
+    restart: unless-stopped
+    environment:
+      <<: *maia-environment
+    depends_on:
+      maia-init:
+        condition: service_completed_successfully
+
+volumes:
+  maia-database:
