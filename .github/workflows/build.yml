@@ -1,0 +1,41 @@
+name: build
+
+# Builds the images and tests them end to end against MariaDB and PostgreSQL.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build maia-web
+        id: web
+        run: docker build --target maia-web -t maia-web:ci .
+
+      - name: Build maia-cron
+        id: cron
+        run: docker build --target maia-cron -t maia-cron:ci .
+
+      - name: Image sizes
+        run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
+
+      - name: Test with MariaDB
+        run: tests/run.sh mariadb
+
+      # Run even if the MariaDB test failed, so one run shows both results.
+      - name: Test with PostgreSQL
+        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' }}
+        run: tests/run.sh postgres

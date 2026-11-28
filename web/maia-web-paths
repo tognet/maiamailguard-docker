@@ -1,0 +1,76 @@
+#!/bin/sh
+# maia-web-paths list|apache
+#
+# Works out the URL paths the web interface is served at:
+#   MAIA_URL_PATH     the main path, default /maia ("/" serves it at the top)
+#   MAIA_EXTRA_PATHS  more paths for the same code, separated by spaces or
+#                     commas, e.g. "/hostedmail". Each can have its own settings
+#                     (MAIA_INSTANCE_<NAME>_<SETTING>, see config.php).
+#
+#   list    prints the paths, main one first, one per line
+#   apache  prints the Apache directives for them (included by the site config)
+set -eu
+
+mode=${1:-list}
+
+# normalise PATH -> "/name", or "/" for the top level
+normalise() {
+    name=$(printf '%s' "$1" | sed -e 's#^/*##' -e 's#/*$##')
+    case "$name" in
+        "")
+            printf '/\n'
+            ;;
+        *[!A-Za-z0-9_-]*)
+            echo "maia: '$1' cannot be used as a URL path; use one name made of letters, digits, - and _, such as /mail" >&2
+            exit 1
+            ;;
+        *)
+            printf '/%s\n' "$name"
+            ;;
+    esac
+}
+
+main=$(normalise "${MAIA_URL_PATH:-/maia}")
+
+extras=""
+for raw in $(printf '%s' "${MAIA_EXTRA_PATHS:-}" | tr ',' ' '); do
+    path=$(normalise "$raw")
+    if [ "$path" = / ]; then
+        echo "maia: MAIA_EXTRA_PATHS cannot contain '/'; set MAIA_URL_PATH=/ instead" >&2
+        exit 1
+    fi
+    case " $main $extras " in
+        *" $path "*)
+            echo "maia: URL path $path is listed twice (MAIA_URL_PATH, MAIA_EXTRA_PATHS)" >&2
+            exit 1
+            ;;
+    esac
+    extras="$extras $path"
+done
+
+case "$mode" in
+    list)
+        for path in $main $extras; do
+            printf '%s\n' "$path"
+        done
+        ;;
+    apache)
+        echo "# Written by maia-web-paths from MAIA_URL_PATH and MAIA_EXTRA_PATHS."
+        # Longer paths first: Apache uses the first Alias that matches.
+        for path in $extras; do
+            echo "RedirectMatch ^$path\$ $path/"
+            echo "Alias $path/ /var/www/maia/"
+        done
+        if [ "$main" = / ]; then
+            echo "Alias / /var/www/maia/"
+        else
+            echo "RedirectMatch ^/\$ $main/"
+            echo "RedirectMatch ^$main\$ $main/"
+            echo "Alias $main/ /var/www/maia/"
+        fi
+        ;;
+    *)
+        echo "usage: maia-web-paths list|apache" >&2
+        exit 2
+        ;;
+esac

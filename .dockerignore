@@ -1,0 +1,7 @@
+# Only the files the Dockerfile copies are needed in the build context.
+.git
+.github
+tests
+examples
+*.md
+LICENSE
