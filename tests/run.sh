@@ -4,9 +4,10 @@
 # End-to-end check of the maia-web and maia-cron images against a real, freshly
 # created database: first-time setup with maia-db-init, the web interface on
 # two URL paths, a new administrator who then logs in, the maintenance scripts,
-# and one message taught to SpamAssassin and looked up in the database.
+# one message taught to SpamAssassin and looked up in the database, and
+# outgoing mail to a test mail server over STARTTLS and SSL with a login.
 #
-# Needs Docker and curl. The images to test are taken from WEB_IMAGE and
+# Needs Docker, curl and openssl. The images to test are taken from WEB_IMAGE and
 # CRON_IMAGE (defaults: maia-web:ci and maia-cron:ci).
 set -euo pipefail
 
@@ -16,9 +17,13 @@ CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
+root=$(cd "$(dirname "$0")/.." && pwd)
+PYTHON_IMAGE=${PYTHON_IMAGE:-python:3-alpine}
+
 net=maia-test-$kind
 db=maia-test-$kind-db
 web=maia-test-$kind-web
+sink=maia-test-$kind-smtp
 pass=maia-test-password
 bayes_user=testscan
 failures=0
@@ -28,14 +33,50 @@ ok()   { printf 'ok   - %s\n' "$*"; }
 fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 
 secret=""
+certs=""
 cleanup() {
-    docker rm -f "$web" "$db" >/dev/null 2>&1 || true
+    docker rm -f "$web" "$db" "$sink" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
+    if [ -n "$certs" ]; then rm -rf "$certs"; fi
 }
 trap cleanup EXIT
 cleanup
 docker network create "$net" >/dev/null
+
+# --- a mail server to send to ----------------------------------------------------
+# tests/smtp-sink.py, known to the containers as smtp.test: port 2525 takes mail
+# as it comes (the re-injection listener), 2587 wants STARTTLS and a login, 2465
+# wants TLS from the start and a login. Its certificate is signed by a
+# throwaway authority that the Maia containers are told to trust.
+certs=$(mktemp -d)
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$certs/ca.key" -out "$certs/ca.crt" \
+    -subj "/CN=Maia test CA" -days 2 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -keyout "$certs/server.key" -out "$certs/server.csr" \
+    -subj "/CN=smtp.test" 2>/dev/null
+printf 'subjectAltName=DNS:smtp.test\n' >"$certs/san.ext"
+openssl x509 -req -in "$certs/server.csr" -CA "$certs/ca.crt" -CAkey "$certs/ca.key" -CAcreateserial \
+    -out "$certs/server.crt" -days 2 -extfile "$certs/san.ext" 2>/dev/null
+chmod 0755 "$certs"
+chmod 0644 "$certs"/*
+docker run -d --name "$sink" --network "$net" --network-alias smtp.test \
+    -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$certs:/certs:ro" \
+    "$PYTHON_IMAGE" python /smtp-sink.py --cert /certs/server.crt --key /certs/server.key >/dev/null
+
+# What every Maia container is told about outgoing mail.
+mail_env=(
+    -e MAIA_SMTP_HOST=smtp.test -e MAIA_SMTP_PORT=2587
+    -e MAIA_SMTP_USER=maia -e MAIA_SMTP_PASSWORD=sink-password
+    -e MAIA_SMTP_CA_FILE=/etc/maia/smtp-ca.crt
+    -v "$certs/ca.crt:/etc/maia/smtp-ca.crt:ro"
+)
+
+# sink_saw ADDRESS MODE LOGIN: did the mail server receive a message for
+# ADDRESS on its MODE port (plain, starttls, ssl), with LOGIN ('"maia"' or null)?
+sink_saw() {
+    [ -n "$(docker logs "$sink" 2>/dev/null | grep -F "\"to\": [\"$1\"]" \
+        | grep -F "\"mode\": \"$2\"" | grep -F "\"login\": $3")" ]
+}
 
 # --- database ----------------------------------------------------------------
 case "$kind" in
@@ -67,11 +108,15 @@ esac
 
 # Runs a command in a fresh maia-cron container (its entrypoint writes the
 # configuration first).
+# cron_extra holds more "docker run" options for single calls.
+cron_extra=()
 cron() {
     docker run -i --rm --network "$net" \
         -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
         -e MAIA_BASE_URL="https://mail.example.org/mail/" -e MAIA_BAYES_USER="$bayes_user" \
-        -e MAIA_ADMIN_EMAIL="maia@example.org" -e MAIA_REINJECT_HOST="mx.example.org" \
+        -e MAIA_ADMIN_EMAIL="maia@example.org" \
+        -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
+        "${mail_env[@]}" "${cron_extra[@]}" \
         "$CRON_IMAGE" "$@"
 }
 
@@ -85,7 +130,7 @@ if [ "${tables:-0}" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fai
 
 row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM maia_config WHERE id = 0;" \
     | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
-want="maia@example.org https://mail.example.org/mail/login.php mx.example.org 10025"
+want="maia@example.org https://mail.example.org/mail/login.php smtp.test 2525"
 if [ "$row" = "$want" ]; then ok "starting values were written"; else fail "starting values: got '$row'"; fi
 
 rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
@@ -110,6 +155,7 @@ docker run -d --name "$web" --network "$net" -p 127.0.0.1::80 \
     -e MAIA_URL_PATH=/mail -e MAIA_EXTRA_PATHS=/hosted-mail \
     -e MAIA_DEFAULT_LANGUAGE=en -e MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE=de \
     -e MAIA_ADMIN_TOOLS=1 \
+    "${mail_env[@]}" \
     "$WEB_IMAGE" >/dev/null
 port=$(docker port "$web" 80/tcp | head -n 1 | sed 's/.*://')
 base="http://127.0.0.1:$port"
@@ -233,6 +279,43 @@ if grep -E 'PHP (Warning|Notice|Deprecated)' <<<"$web_log" | sort | uniq -c | he
     echo "note - PHP warnings in the maia-web log (above); not counted as a failure"
 fi
 
+# --- outgoing mail from the web interface ------------------------------------------
+# maia-mail-check sends through the same smtp_send() the interface uses.
+note "outgoing mail from the web interface"
+if docker exec "$web" maia-mail-check --send web-starttls@example.net; then
+    ok "maia-mail-check --send (STARTTLS, login)"
+else
+    fail "maia-mail-check --send (STARTTLS, login)"
+fi
+if sink_saw web-starttls@example.net starttls '"maia"'; then
+    ok "that message arrived encrypted and with the login"
+else
+    fail "the STARTTLS message did not arrive as expected"
+fi
+
+if docker exec -e MAIA_SMTP_SECURITY=ssl -e MAIA_SMTP_PORT=2465 "$web" \
+        maia-mail-check --send web-ssl@example.net >/dev/null \
+        && sink_saw web-ssl@example.net ssl '"maia"'; then
+    ok "SSL with a login works too"
+else
+    fail "the SSL message did not arrive as expected"
+fi
+
+if docker exec "$web" maia-mail-check --send-rescue web-rescue@example.net >/dev/null \
+        && sink_saw web-rescue@example.net plain null; then
+    ok "rescued mail still goes to the re-injection listener"
+else
+    fail "the rescue-route message did not arrive at the re-injection listener"
+fi
+
+if docker exec -e MAIA_SMTP_PASSWORD=wrong "$web" maia-mail-check --send web-bad@example.net >/dev/null 2>&1; then
+    fail "a wrong mail password should be reported"
+elif sink_saw web-bad@example.net starttls '"maia"'; then
+    fail "mail was accepted with a wrong password"
+else
+    ok "a wrong mail password is reported and nothing is sent"
+fi
+
 # --- maia-cron -----------------------------------------------------------------
 note "running the maintenance scripts"
 for job in "stats-snapshot.pl" "expire-quarantine-cache.pl" "process-quarantine.pl --learn" \
@@ -240,6 +323,45 @@ for job in "stats-snapshot.pl" "expire-quarantine-cache.pl" "process-quarantine.
     # shellcheck disable=SC2086  # the job's arguments are meant to be split
     if cron maia-cron-run $job </dev/null; then ok "$job"; else fail "$job"; fi
 done
+
+note "outgoing mail from the maintenance scripts"
+if cron maia-mail-check --send cron-starttls@example.net </dev/null; then
+    ok "maia-mail-check --send (STARTTLS, login)"
+else
+    fail "maia-mail-check --send (STARTTLS, login)"
+fi
+if sink_saw cron-starttls@example.net starttls '"maia"'; then
+    ok "that message arrived encrypted and with the login"
+else
+    fail "the STARTTLS message did not arrive as expected"
+fi
+
+cron_extra=(-e MAIA_SMTP_SECURITY=ssl -e MAIA_SMTP_PORT=2465)
+if cron maia-mail-check --send cron-ssl@example.net </dev/null >/dev/null \
+        && sink_saw cron-ssl@example.net ssl '"maia"'; then
+    ok "SSL with a login works too"
+else
+    fail "the SSL message did not arrive as expected"
+fi
+cron_extra=()
+
+# A real digest: give the administrator one quarantined message and a digest
+# interval, then run upstream's script.
+sql <<SQL
+UPDATE maia_users SET quarantine_digest_interval = 1 WHERE user_name = '$admin';
+INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+    VALUES (CURRENT_TIMESTAMP, 100, 'spammer@example.net', '$admin', 'A test message for the digest', 'x', 9.5);
+INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+    SELECT MAX(m.id), (SELECT id FROM maia_users WHERE user_name = '$admin'), 'S', 'digest-test-token'
+    FROM maia_mail m;
+SQL
+if cron maia-cron-run send-quarantine-digests.pl </dev/null; then ok "send-quarantine-digests.pl with a digest due"; else fail "send-quarantine-digests.pl with a digest due"; fi
+if sink_saw "$admin" starttls '"maia"'; then
+    ok "the digest arrived encrypted and with the login"
+else
+    fail "no digest arrived for $admin"
+    docker logs "$sink" 2>&1 | tail -n 8
+fi
 
 note "SpamAssassin Bayes data in the Maia database"
 as_maia="setpriv --reuid=maia --regid=maia --init-groups env HOME=/var/lib/maia"

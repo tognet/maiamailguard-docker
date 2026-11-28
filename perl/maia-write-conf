@@ -13,7 +13,7 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer db_settings);
+use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings);
 
 my $template   = '/usr/share/maia/maia.conf.tmpl';
 my $target     = '/etc/maia/maia.conf';
@@ -95,6 +95,30 @@ for my $key (sort keys %set) {
     my $seen = 0;
     $conf =~ s{^\$\Q$key\E\s*=[^\n]*$}{ $seen++ ? "# (replaced above)" : $line }gme;
     $conf .= "\n$line\n" unless $seen;
+}
+
+# Outgoing mail for Maia's own messages (MAIA_SMTP_*). The scripts reach these
+# through MaiaMail.pm; without MAIA_SMTP_HOST nothing is written and mail goes
+# the way upstream sends it.
+if (defined(my $smtp_host = env_value('MAIA_SMTP_HOST'))) {
+    my $security = lc env_value('MAIA_SMTP_SECURITY', 'starttls');
+    die "maia: MAIA_SMTP_SECURITY must be none, starttls or ssl, not '$security'\n"
+        unless $security =~ /^(?:none|starttls|ssl)$/;
+    my %default_port = (none => 25, starttls => 587, ssl => 465);
+    my %smtp = (
+        host          => perl_quote($smtp_host),
+        security      => perl_quote($security),
+        port          => env_integer('MAIA_SMTP_PORT', $default_port{$security}),
+        user          => perl_quote(env_value('MAIA_SMTP_USER', '')),
+        password      => perl_quote(env_secret('MAIA_SMTP_PASSWORD') // ''),
+        tls_verify    => env_bool('MAIA_SMTP_TLS_VERIFY', 1) ? 1 : 0,
+        ca_file       => perl_quote(env_value('MAIA_SMTP_CA_FILE')),
+        tls_peer_name => perl_quote(env_value('MAIA_SMTP_TLS_PEER_NAME')),
+        helo          => perl_quote(env_value('MAIA_SMTP_HELO')),
+        timeout       => env_integer('MAIA_SMTP_TIMEOUT', 30),
+    );
+    $conf .= "\n# Outgoing mail for Maia's own messages (MAIA_SMTP_*), read by MaiaMail.pm.\n";
+    $conf .= "\$maia_smtp_$_ = $smtp{$_};\n" for sort keys %smtp;
 }
 
 if (-e $local) {

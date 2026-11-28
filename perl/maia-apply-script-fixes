@@ -1,0 +1,36 @@
+#!/bin/sh
+# maia-apply-script-fixes [SCRIPT-DIR [LIB-DIR]]
+#
+# Applies this image's one change to upstream's maintenance scripts (default
+# /var/lib/maia/scripts). Runs once, at image build.
+#
+# The three scripts that send mail Maia writes itself open their connection with
+#   Net::SMTP->new($smtp_server, Port => $smtp_port)
+# That line becomes
+#   MaiaMail::connect($smtp_server, $smtp_port)
+# so the mail can go through the server set with MAIA_SMTP_* (STARTTLS or SSL,
+# optional login). Without MAIA_SMTP_HOST, MaiaMail::connect does exactly what
+# the original line did. resend.pl, which re-delivers quarantined mail, is left
+# alone: that mail must keep going to the server in System Configuration.
+#
+# The build stops if a script no longer contains the line, so a change upstream
+# cannot slip through unnoticed.
+set -eu
+
+dir=${1:-/var/lib/maia/scripts}
+lib=${2:-/usr/local/lib/maia}
+
+for script in send-quarantine-digests.pl send-quarantine-reminders.pl maiadbtool.pl; do
+    file=$dir/$script
+    sed -i \
+        -e 's/Net::SMTP->new(\$smtp_server, Port => \$smtp_port)/MaiaMail::connect($smtp_server, $smtp_port)/' \
+        -e "s|^[[:space:]]*use Net::SMTP;\$|&\nuse lib '$lib'; use MaiaMail;|" \
+        "$file"
+    connects=$(grep -c 'MaiaMail::connect(\$smtp_server, \$smtp_port)' "$file" || true)
+    uses=$(grep -c 'use MaiaMail;' "$file" || true)
+    if [ "$connects" != 1 ] || [ "$uses" != 1 ] || grep -q 'Net::SMTP->new' "$file"; then
+        echo "maia-fix: $script: upstream's mail code is not what this image expects (connect lines: $connects, use lines: $uses)" >&2
+        exit 1
+    fi
+    echo "maia-fix: $script: outgoing mail goes through MaiaMail::connect"
+done

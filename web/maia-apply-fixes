@@ -41,3 +41,38 @@ cat >"$work/1.sed" <<'EOF'
 s#header("Location: /maia/index.php");#header("Location: index.php");#
 EOF
 fix "internal-init redirect" "$work/1.sed" internal-init.php
+
+# Outgoing mail (see web-smtp.php, installed next to config.php's helpers).
+# smtp_send() gets one more optional argument, $reinject, and a few lines at its
+# top: unless the call re-delivers rescued mail, the MAIA_SMTP_* server is tried
+# first. The one call that re-delivers rescued mail passes $reinject = true.
+# These two changes are required: if upstream's code no longer matches, the
+# build stops here.
+cat >"$work/2.sed" <<'EOF'
+s/^function smtp_send(\$from, \$recips, \$body, \$ehlo="maia")$/function smtp_send($from, $recips, $body, $ehlo="maia", $reinject=false)/
+/^    global \$lang;$/a\
+\
+    // maiamailguard-docker: mail that Maia writes itself can go through the\
+    // server set with MAIA_SMTP_*; rescued mail ($reinject) never does.\
+    if (!$reinject && function_exists('maia_container_smtp_send')) {\
+        $maia_container_result = maia_container_smtp_send($from, $recips, $body, $ehlo);\
+        if ($maia_container_result !== null) {\
+            return $maia_container_result;\
+        }\
+    }
+EOF
+fix "outgoing mail settings in smtp_send()" "$work/2.sed" smtp.php
+
+cat >"$work/3.sed" <<'EOF'
+s/smtp_send(\$sender_email, \$my_email_address, \$body);/smtp_send($sender_email, $my_email_address, $body, "maia", true);/
+EOF
+fix "rescued mail keeps its own route" "$work/3.sed" maia_db/cache_management.php
+
+if ! grep -q '^function smtp_send(\$from, \$recips, \$body, \$ehlo="maia", \$reinject=false)$' smtp.php \
+        || [ "$(grep -c 'maia_container_smtp_send' smtp.php)" != 2 ] \
+        || [ "$(grep -c 'smtp_send(\$sender_email, \$my_email_address, \$body, "maia", true);' maia_db/cache_management.php)" != 1 ]; then
+    echo "maia-fix: upstream's smtp_send() or its rescue call is not what this image expects; the outgoing mail change did not apply" >&2
+    exit 1
+fi
+php -l smtp.php >/dev/null
+php -l maia_db/cache_management.php >/dev/null

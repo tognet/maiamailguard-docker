@@ -114,6 +114,51 @@ the default); `--path /hostedmail` picks the instance when there are several.
 Where people log in through IMAP or POP3 instead, the first account to log in
 at `login.php?super=register` becomes the administrator, as upstream describes.
 
+### Outgoing mail (both images)
+
+Maia sends two kinds of mail, and they need different treatment.
+
+- **Rescued mail.** When someone releases a message from quarantine, Maia
+  delivers it again with its original sender. It must reach your mail server
+  on a listener that does not filter it a second time (port 10025 in
+  upstream's Postfix setup). That listener is the "Downstream SMTP server" in
+  Maia's System Configuration; `MAIA_REINJECT_HOST` sets it when the database
+  is first set up.
+- **Mail Maia writes itself.** Digests, reminders and the password mail for a
+  new account. Upstream sends these through the same listener, plain and
+  without a login. With the settings below they go through a server of your
+  choice instead, with encryption and a login.
+
+Leave `MAIA_SMTP_HOST` unset and everything goes through the listener, as in
+upstream Maia.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_SMTP_HOST` | | Server for the mail Maia writes itself |
+| `MAIA_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` (TLS from the first byte) or `none` |
+| `MAIA_SMTP_PORT` | `587`, `465` or `25` | Follows `MAIA_SMTP_SECURITY` |
+| `MAIA_SMTP_USER` | | Login name; no login when unset |
+| `MAIA_SMTP_PASSWORD` | | Or `MAIA_SMTP_PASSWORD_FILE` |
+| `MAIA_SMTP_TLS_VERIFY` | `1` | `0` accepts any certificate |
+| `MAIA_SMTP_CA_FILE` | | Certificate authority file, for a private one |
+| `MAIA_SMTP_TLS_PEER_NAME` | | Name expected in the certificate, if not the host name |
+| `MAIA_SMTP_HELO` | | Name Maia introduces itself with |
+| `MAIA_SMTP_TIMEOUT` | `30` | Seconds |
+
+With `starttls`, mail is never sent unencrypted: if the server does not offer
+STARTTLS, sending fails. The sender address is always the administrator's
+e-mail address in System Configuration.
+
+`maia-mail-check` exists in both containers. It shows where each kind of mail
+goes, checks the settings, and with `--send` delivers a test message the same
+way the real mail is sent:
+
+```sh
+docker compose exec maia-cron maia-mail-check --send you@example.org
+docker compose exec maia-web  maia-mail-check --send you@example.org
+docker compose exec maia-web  maia-mail-check --send-rescue you@example.org
+```
+
 ### maia-web
 
 | Variable | Default | Meaning |
@@ -179,20 +224,18 @@ Run one script by hand:
 docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 ```
 
-`maia-mail-check` in the same container shows the mail settings stored in the
-database and tests the connection to the mail server.
 
 ## Tests
 
 `tests/run.sh mariadb` and `tests/run.sh postgres` start a fresh database, run
 the first-time setup, and exercise both images against it, including a login
-by a newly created administrator. `tests/compose.sh` brings up the MariaDB
+by a newly created administrator and mail sent over STARTTLS and SSL to a test
+mail server. `tests/compose.sh` brings up the MariaDB
 example as its instructions say. GitHub Actions runs all three on every pull
 request.
 
 ## Planned
 
-- Outgoing mail settings (server, port, STARTTLS or SSL, login) as variables.
 - The `maia-scan` image.
 - Published images.
 

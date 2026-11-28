@@ -9,26 +9,8 @@
  * own functions and prints the password instead.
  */
 
-ini_set('display_errors', 'stderr');
-error_reporting(E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR);
-
-function maia_admin_fail(string $message): never
-{
-    while (ob_get_level() > 0) {
-        ob_end_clean();
-    }
-    fwrite(STDERR, "maia-create-admin: $message\n");
-    exit(1);
-}
-
-function maia_admin_path(string $raw): string
-{
-    $name = trim($raw, '/');
-    if ($name !== '' && !preg_match('/^[A-Za-z0-9_-]+$/', $name)) {
-        maia_admin_fail("'$raw' is not a URL path such as /mail");
-    }
-    return '/' . $name;
-}
+$maia_cli_name = 'maia-create-admin';
+require __DIR__ . '/web-cli.php';
 
 // --- arguments ---------------------------------------------------------------
 $maia_admin_usage = "usage: maia-create-admin [--path /URL-PATH] EMAIL";
@@ -42,49 +24,28 @@ while ($maia_admin_args) {
         exit(0);
     } elseif ($arg === '--path') {
         if (!$maia_admin_args) {
-            maia_admin_fail($maia_admin_usage);
+            maia_cli_fail($maia_admin_usage);
         }
         $maia_admin_path = array_shift($maia_admin_args);
     } elseif (strncmp($arg, '--path=', 7) === 0) {
         $maia_admin_path = substr($arg, 7);
     } elseif ($arg !== '' && $arg[0] === '-') {
-        maia_admin_fail("unknown option $arg\n$maia_admin_usage");
+        maia_cli_fail("unknown option $arg\n$maia_admin_usage");
     } elseif ($maia_admin_email === null) {
         $maia_admin_email = $arg;
     } else {
-        maia_admin_fail($maia_admin_usage);
+        maia_cli_fail($maia_admin_usage);
     }
 }
 if ($maia_admin_email === null) {
-    maia_admin_fail($maia_admin_usage);
+    maia_cli_fail($maia_admin_usage);
 }
 if (filter_var($maia_admin_email, FILTER_VALIDATE_EMAIL) === false) {
-    maia_admin_fail("'$maia_admin_email' is not an e-mail address");
+    maia_cli_fail("'$maia_admin_email' is not an e-mail address");
 }
-
-// --- which instance ----------------------------------------------------------
-$maia_admin_paths = [maia_admin_path(((string) getenv('MAIA_URL_PATH')) ?: '/maia')];
-foreach (preg_split('/[\s,]+/', (string) getenv('MAIA_EXTRA_PATHS'), -1, PREG_SPLIT_NO_EMPTY) as $extra) {
-    $maia_admin_paths[] = maia_admin_path($extra);
-}
-if ($maia_admin_path === null) {
-    $maia_admin_path = $maia_admin_paths[0];
-} else {
-    $maia_admin_path = maia_admin_path($maia_admin_path);
-    if (!in_array($maia_admin_path, $maia_admin_paths, true)) {
-        maia_admin_fail("the web interface is not served at $maia_admin_path (it is served at: "
-            . implode(' ', $maia_admin_paths) . ')');
-    }
-}
-$maia_admin_url_path = $maia_admin_path === '/' ? '' : $maia_admin_path;
 
 // --- load Maia, as a request under that path would ----------------------------
-$maia_admin_root = rtrim(((string) getenv('MAIA_WEB_ROOT')) ?: '/var/www/maia', '/');
-$_SERVER['SCRIPT_NAME']     = $maia_admin_url_path . '/index.php';
-$_SERVER['PHP_SELF']        = $maia_admin_url_path . '/index.php';
-$_SERVER['SCRIPT_FILENAME'] = $maia_admin_root . '/index.php';
-$_SERVER['HTTP_HOST']       = 'localhost';
-$_SERVER['SERVER_NAME']     = 'localhost';
+[$maia_admin_path, $maia_admin_url_path, $maia_admin_root] = maia_cli_prepare($maia_admin_path);
 
 chdir($maia_admin_root);
 ob_start();
@@ -94,7 +55,7 @@ ob_end_clean();
 
 try {
     if ($auth_method !== 'internal') {
-        maia_admin_fail(
+        maia_cli_fail(
             "$maia_admin_path logs people in through \"$auth_method\", so there is no Maia password to create.\n"
             . "Log in once at $maia_admin_url_path/login.php?super=register with a mail account;\n"
             . "the first account to do so becomes the administrator."
@@ -107,7 +68,7 @@ try {
         $row = false;
     }
     if ($row === false) {
-        maia_admin_fail("the database has no Maia tables yet; run maia-db-init first\n"
+        maia_cli_fail("the database has no Maia tables yet; run maia-db-init first\n"
             . "(docker compose run --rm maia-cron maia-db-init)");
     }
     $config = $row;
@@ -117,7 +78,7 @@ try {
         $sth = $dbh->prepare('SELECT user_name FROM maia_users WHERE id = ?');
         $sth->execute([$super_id]);
         $name = $sth->fetchColumn();
-        maia_admin_fail("Maia already has an administrator: $name\n"
+        maia_cli_fail("Maia already has an administrator: $name\n"
             . "That account can make others administrators in the web interface.");
     }
 
@@ -130,7 +91,7 @@ try {
         $uid = (int) add_user($login, $login);
     }
     if ($uid === 0) {
-        maia_admin_fail("could not create the account $login");
+        maia_cli_fail("could not create the account $login");
     }
 
     // Maia stores md5(password) for its own logins; the password itself comes
@@ -144,7 +105,7 @@ try {
     $sth->execute([md5($password), $uid]);
 
     if (!set_superadmin_id($uid)) {
-        maia_admin_fail('another administrator was created in the meantime; nothing changed');
+        maia_cli_fail('another administrator was created in the meantime; nothing changed');
     }
 
     // internal_auth: accounts the administrator adds later get a password too.
@@ -157,7 +118,7 @@ try {
             . "(System Configuration in the web interface changes it).\n\n";
     }
 } catch (PDOException $e) {
-    maia_admin_fail('database error: ' . $e->getMessage());
+    maia_cli_fail('database error: ' . $e->getMessage());
 }
 
 $where = trim((string) $config['reminder_login_url']);

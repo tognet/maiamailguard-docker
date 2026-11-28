@@ -2,21 +2,26 @@
 # maia-mail-check [--send ADDRESS]
 #
 # Shows the mail settings the digest and reminder scripts will use, checks them,
-# and connects to the mail server exactly as those scripts do (plain SMTP, no
-# authentication). With --send it also delivers a test message to ADDRESS.
+# and connects to the mail server exactly as those scripts do: through the
+# MAIA_SMTP_* server if one is set (STARTTLS or SSL, optional login), otherwise
+# plain SMTP to the server in System Configuration. With --send it also
+# delivers a test message to ADDRESS.
 #
 #   docker compose exec maia-cron maia-mail-check
 #   docker compose exec maia-cron maia-mail-check --send you@example.com
 #
-# The scripts take the sender address and the mail server from Maia's System
-# Configuration (table maia_config), not from this container. For testing, each
-# value can be overridden: --server HOST --port N --from ADDRESS.
+# The sender address always comes from Maia's System Configuration (table
+# maia_config). For testing, --server HOST --port N --from ADDRESS override the
+# stored values; --server also sets MAIA_SMTP_* aside for that run.
+# The maia-web container has a command of the same name for its own mail.
 use strict;
 use warnings;
 no warnings 'once';     # variables set by maia.conf
 use Getopt::Long;
 use Net::SMTP;
 use POSIX qw(strftime);
+use lib '/usr/local/lib/maia';
+use MaiaMail;
 
 my $TEMPLATE_DIR = '/var/lib/maia/templates';
 my $CONF = $ENV{MAIA_CONF} || '/etc/maia/maia.conf';
@@ -48,6 +53,7 @@ sub uses_percent { return slurp($_[0]) =~ /%%[A-Z]+%%/; }       # reminder style
 
 # --- settings ---------------------------------------------------------------
 my ($db_from, $db_server, $db_port, $reminder_tpl, $reminder_url);
+my $server_given = defined $server;
 unless (do $CONF) {
     die "maia-mail-check: cannot load $CONF: " . ($@ || $!) . "\n";
 }
@@ -69,17 +75,26 @@ show('Sender address (admin e-mail)', $from);
 if (!defined $from || $from !~ /^[^\s@<>]+\@[^\s@<>]+\.[^\s@<>]+$/) {
     problem('"Administrator\'s contact e-mail address" must be a full address; it is the From: and envelope sender of every digest and reminder.');
 }
-show('Mail server', defined $server ? "$server port " . (defined $port ? $port : '?') : undef);
-if (!defined $server || $server eq '' || !defined $port) {
-    problem('"Downstream SMTP server" and port are not set.');
-} elsif ($server =~ /^(localhost|127\.|::1$)/i) {
-    problem("\"Downstream SMTP server\" is $server, which inside a container is the container itself. Set it to the mail server's name or address.");
+# Where digests and reminders go: the MAIA_SMTP_* server if one is set (and
+# --server was not given), otherwise the server stored in System Configuration.
+my $own_route = $server_given ? undef : MaiaMail::describe();
+my $stored    = defined $server && $server ne '' ? "$server port " . (defined $port ? $port : '?') : undef;
+if (defined $own_route) {
+    show('Mail server (MAIA_SMTP_*)', $own_route);
+    show('Server in System Configuration', defined $stored ? "$stored (used for rescued mail only)" : undef);
+} else {
+    show('Mail server (System Configuration)', defined $stored ? "$stored, no encryption, no login" : undef);
+    if (!defined $stored || !defined $port) {
+        problem('"Downstream SMTP server" and port are not set.');
+    } elsif ($server =~ /^(localhost|127\.|::1$)/i) {
+        problem("\"Downstream SMTP server\" is $server, which inside a container is the container itself. Set it to the mail server's name or address.");
+    }
 }
 
 print "\nDigests (send-quarantine-digests.pl)\n";
 show('Links start with (MAIA_BASE_URL)', $main::base_url);
 if (!defined $main::base_url || $main::base_url =~ m{^https?://example\.com/?$}) {
-    problem('MAIA_BASE_URL is not set in maia-cron.env; digest links would point to example.com.');
+    problem('MAIA_BASE_URL is not set for this container; digest links would point to example.com.');
 }
 my $digest_tpl = ($main::template_dir || "$TEMPLATE_DIR/") . 'digest.tpl';
 show('Template', $digest_tpl);
@@ -112,16 +127,32 @@ if (defined $db_server || defined $reminder_tpl) {
 }
 
 # --- SMTP -------------------------------------------------------------------
-print "\nConnecting to $server:$port\n" if defined $server && defined $port;
 my $smtp;
-if (defined $server && $server ne '' && defined $port) {
+my $target;
+if (defined $own_route) {
+    my $settings = MaiaMail::settings();
+    $target = "$settings->{host} port $settings->{port}";
+    print "\nConnecting to $target\n";
+    # The same call the scripts make; it also does STARTTLS and the login.
+    $smtp = MaiaMail::connect($server, $port);
+    if ($smtp) {
+        my $banner = $smtp->banner; $banner =~ s/\s+$// if defined $banner;
+        print "  connected", ($settings->{security} ne 'none' ? ', encrypted' : ''),
+              ($settings->{user} ne '' ? ", logged in as $settings->{user}" : ''),
+              ': ', (defined $banner ? $banner : ''), "\n";
+    } else {
+        problem("cannot use $target (the reason is on the line above). Check MAIA_SMTP_HOST, MAIA_SMTP_PORT, MAIA_SMTP_SECURITY and the login.");
+    }
+} elsif (defined $server && $server ne '' && defined $port) {
+    $target = "$server port $port";
+    print "\nConnecting to $target\n";
     $smtp = Net::SMTP->new($server, Port => $port, Timeout => 20);
     if ($smtp) {
         my $banner = $smtp->banner; $banner =~ s/\s+$// if defined $banner;
         print "  connected: ", (defined $banner ? $banner : ''), "\n";
         print "  we introduce ourselves as: localhost.localdomain (fixed by the scripts)\n";
     } else {
-        problem("cannot connect to $server:$port" . ($@ ? " ($@)" : '') . '. Check the address, the port, firewalls and the Docker network.');
+        problem("cannot connect to $target" . ($@ ? " ($@)" : '') . '. Check the address, the port, firewalls and the Docker network.');
     }
 }
 
@@ -147,7 +178,7 @@ if ($smtp && defined $send_to) {
         'Content-Type: text/plain; charset=US-ASCII',
         '',
         'This is a test message from the Maia maintenance container.',
-        "It was sent through $server port $port with the sender $from,",
+        "It was sent through $target with the sender $from,",
         'the same way quarantine digests and reminders are sent.',
         '');
     my $ok = smtp_step("Sender $from", $smtp->mail($from))

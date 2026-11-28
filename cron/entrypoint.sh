@@ -9,6 +9,7 @@ set -e
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env
+maia_smtp_env
 
 # cron and the jobs it starts use the system time zone, not $TZ.
 if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/$TZ" ]; then

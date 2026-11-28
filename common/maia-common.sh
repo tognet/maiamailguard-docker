@@ -44,3 +44,29 @@ maia_db_env() {
     export MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_PORT MAIA_DB_NAME MAIA_DB_USER
     echo "maia: database: ${MAIA_DB_TYPE}, ${MAIA_DB_USER}@${MAIA_DB_HOST}:${MAIA_DB_PORT}/${MAIA_DB_NAME}" >&2
 }
+
+# maia_smtp_env
+#   Checks the outgoing mail settings (MAIA_SMTP_*), fills in the port that goes
+#   with the kind of encryption, and says in the log where mail will go.
+maia_smtp_env() {
+    maia_file_env MAIA_SMTP_PASSWORD
+    if [ -z "${MAIA_SMTP_HOST:-}" ]; then
+        echo "maia: outgoing mail: all of it through the server in Maia's System Configuration (MAIA_SMTP_HOST is not set)" >&2
+        return 0
+    fi
+    MAIA_SMTP_SECURITY=$(printf '%s' "${MAIA_SMTP_SECURITY:-starttls}" | tr '[:upper:]' '[:lower:]')
+    case "$MAIA_SMTP_SECURITY" in
+        none) : "${MAIA_SMTP_PORT:=25}" ;;
+        starttls) : "${MAIA_SMTP_PORT:=587}" ;;
+        ssl) : "${MAIA_SMTP_PORT:=465}" ;;
+        *)
+            echo "maia: MAIA_SMTP_SECURITY must be none, starttls or ssl, not '${MAIA_SMTP_SECURITY}'" >&2
+            exit 1
+            ;;
+    esac
+    export MAIA_SMTP_HOST MAIA_SMTP_SECURITY MAIA_SMTP_PORT
+    echo "maia: outgoing mail: Maia's own mail through ${MAIA_SMTP_HOST} port ${MAIA_SMTP_PORT} (${MAIA_SMTP_SECURITY}${MAIA_SMTP_USER:+, login as ${MAIA_SMTP_USER}}); rescued mail through the server in System Configuration" >&2
+    if [ "$MAIA_SMTP_SECURITY" = none ] && [ -n "${MAIA_SMTP_USER:-}" ]; then
+        echo "maia: warning: MAIA_SMTP_SECURITY=none sends the mail login without encryption" >&2
+    fi
+}
