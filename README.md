@@ -4,8 +4,9 @@ Container images for [Maia Mailguard 1.05](https://github.com/einheit/maia_mailg
 the actively maintained einheit fork: a spam and virus quarantine with a web
 interface that sits beside your mail server.
 
-**Status: work in progress.** The images build from this repository; nothing is
-published to a registry yet.
+**Status: work in progress.** The three images build from this repository and
+pass its tests; nothing is published to a registry yet, and the mail filter
+has not yet carried real mail.
 
 ## Images
 
@@ -15,11 +16,21 @@ All images are stages of one `Dockerfile` and share a base layer.
 |---|---|---|
 | `maia-web` | The web interface: Apache and PHP 8.6 | builds, tested |
 | `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail | builds, tested |
-| `maia-scan` | The mail filter `maiad`, with ClamAV and SpamAssassin | planned |
+| `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin | builds, tested |
 
 The database is not part of any image. Use MariaDB (the `mariadb:11.8` image
 is the tested one) or PostgreSQL, in a container or on a server you already run.
 Your mail server and DNS resolver also stay outside.
+
+```
+                    port 10024 (LMTP)
+  your mail server ──────────────────▶ maia-scan ──┐
+        ▲   ▲                              │       │
+        │   └──────────────────────────────┘       ├──▶ database
+        │      filtered mail, to port 10025        │
+        │                                          │
+        └── digests, rescued mail ── maia-cron, maia-web
+```
 
 ## Quick start
 
@@ -46,6 +57,7 @@ run.
 ```sh
 docker build --target maia-web  -t maia-web  .
 docker build --target maia-cron -t maia-cron .
+docker build --target maia-scan -t maia-scan .
 ```
 
 Build arguments:
@@ -59,10 +71,10 @@ Build arguments:
 
 ## Settings
 
-Every setting is an environment variable. Both images read the database
+Every setting is an environment variable. All images read the database
 settings; the rest belong to the image named.
 
-### Database (both images)
+### Database (all images)
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -114,7 +126,7 @@ the default); `--path /hostedmail` picks the instance when there are several.
 Where people log in through IMAP or POP3 instead, the first account to log in
 at `login.php?super=register` becomes the administrator, as upstream describes.
 
-### Outgoing mail (both images)
+### Outgoing mail (maia-web and maia-cron)
 
 Maia sends two kinds of mail, and they need different treatment.
 
@@ -225,18 +237,130 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 ```
 
 
+### maia-scan
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_REINJECT_HOST` | (required) | Your mail server's listener that accepts filtered mail without filtering it again |
+| `MAIA_REINJECT_PORT` | `10025` | |
+| `MAIA_SCAN_ALLOW` | | Addresses or networks that may hand mail to the filter, separated by spaces: your mail server(s). Everything else is refused |
+| `MAIA_MAIL_DOMAIN` | | The domain part of your e-mail addresses |
+| `MAIA_HOSTNAME` | container name + domain | Full host name the filter gives in mail headers |
+| `MAIA_LOCAL_DOMAINS` | | Sets maiad's `@local_domains_acl`, e.g. `.example.org` |
+| `MAIA_SCAN_PROCESSES` | `3` | Messages filtered at the same time |
+| `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
+| `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
+| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER` | `1`, `maia` | As for maia-cron; both must agree |
+| `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests |
+| `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
+| `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
+
+Files and volumes:
+
+| Path in the container | Purpose |
+|---|---|
+| `/var/lib/clamav` | Volume: virus signatures |
+| `/var/lib/spamassassin` | Volume: SpamAssassin rule updates |
+| `/var/lib/maia/.razor` | Volume: the Razor identity |
+| `/etc/maia/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold |
+| `/etc/maia/spamassassin-local.cf` | Your own SpamAssassin settings |
+
+What to know before the first start:
+
+- **A new Maia account lets everything through.** Filtering starts when you
+  set a protection level for the system, a domain or a user in the web
+  interface.
+- **First start.** `freshclam` downloads a few hundred megabytes of
+  signatures before `clamd` can start. The container reports healthy once
+  `clamd` and `maiad` both answer.
+- **Memory.** `clamd` keeps the signatures in memory: about 1 GB with today's
+  signatures, and up to twice that for a moment while it reloads after an
+  update.
+- **DNS.** SpamAssassin's blocklist tests are refused when asked through the
+  big public resolvers. Give the container a resolver of your own (`dns:` in
+  Compose), or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
+- **When a part fails.** `clamd` is the only virus scanner; there is no slower
+  fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
+  Docker's restart policy starts it again. Meanwhile your mail server keeps
+  the mail in its queue.
+- **Two of maiad's features are off for good**: its BerkeleyDB statistics
+  database and the scan-result cache shared between its processes
+  (`$enable_db`, `$enable_global_cache`). With them on, maiad misbehaves.
+
+#### Connecting Postfix
+
+These are upstream's settings with the addresses changed for a filter that is
+not on `127.0.0.1`. In `main.cf`, send mail to the filter:
+
+```
+content_filter = maia:[192.0.2.20]:10024
+always_add_missing_headers = yes
+```
+
+In `master.cf`, the transport that talks to the filter, and the listener that
+takes the filtered mail back. `192.0.2.20` stands for the address the filter
+is reached at, `192.0.2.10` for the address of this mail server that the
+filter (and `maia-web`, `maia-cron`) can reach, and `192.0.2.0/24` for where
+their connections come from:
+
+```
+maia    unix    -       -       n       -       2       lmtp
+    -o lmtp_data_done_timeout=1200
+    -o lmtp_send_xforward_command=yes
+
+192.0.2.10:10025 inet n -       n       -       -       smtpd
+    -o content_filter=
+    -o smtpd_delay_reject=no
+    -o smtpd_client_restrictions=permit_mynetworks,reject
+    -o smtpd_helo_restrictions=
+    -o smtpd_sender_restrictions=
+    -o smtpd_recipient_restrictions=permit_mynetworks,reject
+    -o smtpd_data_restrictions=reject_unauth_pipelining
+    -o smtpd_end_of_data_restrictions=
+    -o smtpd_restriction_classes=
+    -o mynetworks=127.0.0.0/8,192.0.2.0/24
+    -o smtpd_error_sleep_time=0
+    -o smtpd_soft_error_limit=1001
+    -o smtpd_hard_error_limit=1000
+    -o smtpd_client_connection_count_limit=0
+    -o smtpd_client_connection_rate_limit=0
+    -o receive_override_options=no_header_body_checks,no_unknown_recipient_checks,no_milters,no_address_mappings
+    -o local_header_rewrite_clients=
+    -o smtpd_milters=
+    -o local_recipient_maps=
+    -o relay_recipient_maps=
+```
+
+The `2` in the `maia` line is how many messages Postfix hands over at once;
+keep it at or below `MAIA_SCAN_PROCESSES`. The listener on port 10025 accepts
+anything from `mynetworks` and delivers it unfiltered, so keep that list to
+the Maia containers and keep the port away from everyone else. For the same
+reason `MAIA_SCAN_ALLOW` should name only your mail server.
+
+When Postfix runs on the Docker host itself, connections to a published port
+reach the filter from the Docker network's gateway address, and the filter's
+connections reach Postfix from the container's address;
+`docker network inspect maia_default` shows the network both belong to.
+
 ## Tests
 
 `tests/run.sh mariadb` and `tests/run.sh postgres` start a fresh database, run
 the first-time setup, and exercise both images against it, including a login
-by a newly created administrator and mail sent over STARTTLS and SSL to a test
-mail server. `tests/compose.sh` brings up the MariaDB
+by a newly created administrator, mail sent over STARTTLS and SSL to a test
+mail server, and three messages through the filter: a clean one that must come
+out the other side, the GTUBE spam test and the EICAR virus test, which must
+end up in the quarantine. `tests/compose.sh` brings up the MariaDB
 example as its instructions say. GitHub Actions runs all three on every pull
 request.
 
+In those tests the filter is kept off the Internet: `clamd` gets one hand-made
+signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`
+starts it the way a new installation does, with ClamAV's real signature
+download; it runs only when started by hand (Actions, "build", "Run
+workflow").
+
 ## Planned
 
-- The `maia-scan` image.
 - Published images.
 
 ## Licence

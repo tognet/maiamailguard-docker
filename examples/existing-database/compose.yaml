@@ -41,3 +41,28 @@ services:
     #   - ./templates:/etc/maia/templates:ro
     #   - ./maia.local.conf:/etc/maia/maia.local.conf:ro
     #   - ./spamassassin-local.cf:/etc/maia/spamassassin-local.cf:ro
+
+  # The mail filter. Leave it out (docker compose up -d maia-web maia-cron) if
+  # your scanners run elsewhere against the same database.
+  maia-scan:
+    image: ${MAIA_SCAN_IMAGE:-maia-scan}
+    build:
+      context: ../..
+      target: maia-scan
+    restart: unless-stopped
+    env_file: maia.env
+    ports:
+      - "127.0.0.1:10024:10024"
+    # dns:
+    #   - 192.0.2.53
+    volumes:
+      - maia-clamav:/var/lib/clamav
+      - maia-spamassassin:/var/lib/spamassassin
+      - maia-razor:/var/lib/maia/.razor
+      # - ./maiad.local.conf:/etc/maia/maiad.local.conf:ro
+      # - ./spamassassin-local.cf:/etc/maia/spamassassin-local.cf:ro
+
+volumes:
+  maia-clamav:
+  maia-spamassassin:
+  maia-razor:

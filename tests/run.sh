@@ -7,13 +7,14 @@
 # one message taught to SpamAssassin and looked up in the database, and
 # outgoing mail to a test mail server over STARTTLS and SSL with a login.
 #
-# Needs Docker, curl and openssl. The images to test are taken from WEB_IMAGE and
-# CRON_IMAGE (defaults: maia-web:ci and maia-cron:ci).
+# Needs Docker, curl and openssl. The images to test are taken from WEB_IMAGE,
+# CRON_IMAGE and SCAN_IMAGE (defaults: maia-web:ci, maia-cron:ci, maia-scan:ci).
 set -euo pipefail
 
 kind=${1:?usage: tests/run.sh mariadb|postgres}
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
+SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
@@ -24,6 +25,7 @@ net=maia-test-$kind
 db=maia-test-$kind-db
 web=maia-test-$kind-web
 sink=maia-test-$kind-smtp
+scan=maia-test-$kind-scan
 pass=maia-test-password
 bayes_user=testscan
 failures=0
@@ -34,11 +36,17 @@ fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 
 secret=""
 certs=""
+signatures=""
 cleanup() {
-    docker rm -f "$web" "$db" "$sink" >/dev/null 2>&1 || true
+    docker rm -f "$web" "$db" "$sink" "$scan" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
+    # clamd's own user ends up owning this directory; a container removes it.
+    if [ -n "$signatures" ]; then
+        docker run --rm -v "$signatures:/signatures" "$PYTHON_IMAGE" sh -c 'rm -rf /signatures/*' >/dev/null 2>&1 || true
+        rmdir "$signatures" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 cleanup
@@ -60,7 +68,8 @@ openssl x509 -req -in "$certs/server.csr" -CA "$certs/ca.crt" -CAkey "$certs/ca.
 chmod 0755 "$certs"
 chmod 0644 "$certs"/*
 docker run -d --name "$sink" --network "$net" --network-alias smtp.test \
-    -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$certs:/certs:ro" \
+    -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$root/tests/lmtp-send.py:/lmtp-send.py:ro" \
+    -v "$certs:/certs:ro" \
     "$PYTHON_IMAGE" python /smtp-sink.py --cert /certs/server.crt --key /certs/server.key >/dev/null
 
 # What every Maia container is told about outgoing mail.
@@ -389,6 +398,130 @@ if cron maia-cron-run maiadbtool.pl --expire-bayes </dev/null; then
     ok "maiadbtool.pl --expire-bayes"
 else
     fail "maiadbtool.pl --expire-bayes"
+fi
+
+# --- maia-scan: the mail filter ------------------------------------------------------
+# Three messages go in over LMTP, the way a mail server hands them over: a clean
+# one, one with the GTUBE spam test line and one with the EICAR virus test file.
+# The clean one must come out at the re-injection listener; the other two must
+# end up in the quarantine and nowhere else.
+#
+# Kept away from the network for the test: clamd gets one hand-made signature
+# (for the EICAR file) instead of the real signature download, and SpamAssassin
+# runs its local tests only.
+note "the mail filter (maia-scan)"
+signatures=$(mktemp -d)
+printf '44d88612fea8a8f36de82e1278abb02f:68:Maia-Test-Eicar\n' >"$signatures/maia-test.hdb"
+chmod 0755 "$signatures"
+chmod 0644 "$signatures"/*
+subnet=$(docker network inspect "$net" -f '{{(index .IPAM.Config 0).Subnet}}')
+docker run -d --name "$scan" --network "$net" \
+    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+    -e MAIA_BAYES_USER="$bayes_user" \
+    -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
+    -e MAIA_SCAN_ALLOW="$subnet" -e MAIA_MAIL_DOMAIN=example.org \
+    -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1 \
+    -e MAIA_SCAN_LOG_LEVEL=2 \
+    -v "$signatures:/var/lib/clamav" \
+    "$SCAN_IMAGE" >/dev/null
+
+scan_up=0
+for attempt in $(seq 1 90); do
+    if docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
+        scan_up=1
+        break
+    fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$scan" 2>/dev/null)" != "true" ]; then
+        break
+    fi
+    sleep 2
+done
+if [ "$scan_up" = 1 ]; then
+    ok "clamd and maiad are up"
+
+    # The administrator's account gets a real protection level: by default a new
+    # Maia account lets everything through.
+    sql <<SQL
+UPDATE policy SET virus_lover = 'N', spam_lover = 'N', banned_files_lover = 'N', bad_header_lover = 'N',
+       bypass_virus_checks = 'N', bypass_spam_checks = 'N', bypass_banned_checks = 'N', bypass_header_checks = 'N',
+       spam_tag_level = -999, spam_tag2_level = 5, spam_kill_level = 5
+ WHERE id = (SELECT policy_id FROM users WHERE email = '$admin');
+SQL
+
+    lmtp() { docker exec "$sink" python /lmtp-send.py --host "$scan" --to "$admin" "$@"; }
+    lmtp --kind clean --subject "Maia clean test" || fail "the clean message could not be handed over"
+    lmtp --kind spam  --subject "Maia GTUBE test" || fail "the spam message could not be handed over"
+    lmtp --kind virus --subject "Maia EICAR test" || fail "the virus message could not be handed over"
+
+    # sink_subject SUBJECT: did the mail server receive a message with that subject?
+    sink_subject() { [ -n "$(docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$1\"")" ]; }
+    # quarantined SUBJECT TYPES: how many quarantine entries of those types?
+    quarantined() {
+        echo "SELECT COUNT(*) FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id
+               WHERE m.subject = '$1' AND r.type IN ($2);" | sql | tr -d '[:space:]'
+    }
+
+    if sink_subject "Maia clean test"; then
+        ok "the clean message came back out to the mail server"
+    else
+        fail "the clean message did not reach the re-injection listener"
+    fi
+
+    if [ "$(quarantined 'Maia GTUBE test' "'S','P'")" = 1 ]; then
+        ok "the GTUBE message is in the spam quarantine"
+    else
+        fail "the GTUBE message is not in the spam quarantine"
+    fi
+    if sink_subject "Maia GTUBE test"; then fail "the GTUBE message was delivered"; else ok "the GTUBE message was not delivered"; fi
+
+    if [ "$(quarantined 'Maia EICAR test' "'V'")" = 1 ]; then
+        ok "the EICAR message is in the virus quarantine"
+    else
+        fail "the EICAR message is not in the virus quarantine"
+    fi
+    if sink_subject "Maia EICAR test"; then fail "the EICAR message was delivered"; else ok "the EICAR message was not delivered"; fi
+
+    echo "quarantine now holds (subject, type):"
+    echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
+
+    # When new SpamAssassin rules arrive, maiad alone is started again. Ask for
+    # that the way the updater does and see the filter answer again.
+    docker exec "$scan" sh -c 'touch /run/maia/reload-maiad && kill -TERM "$(cat /run/maia/maiad.supervised.pid)"'
+    restarted=0
+    for attempt in $(seq 1 30); do
+        sleep 2
+        if docker logs "$scan" 2>&1 | grep -q 'starting maiad again' \
+                && docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
+            restarted=1
+            break
+        fi
+    done
+    if [ "$restarted" = 1 ] && [ "$(docker inspect -f '{{.State.Running}}' "$scan")" = "true" ]; then
+        ok "maiad starts again in place for new rules; clamd keeps running"
+    else
+        fail "maiad did not come back after a rules reload"
+    fi
+
+    # For information only: can this container fetch SpamAssassin rule updates
+    # from the Internet? Not counted, since it depends on servers elsewhere.
+    update_status=0
+    docker exec "$scan" sa-update >/dev/null 2>&1 || update_status=$?
+    case "$update_status" in
+        0) echo "note - sa-update fetched and installed new rules" ;;
+        1) echo "note - sa-update ran; no newer rules than the image's" ;;
+        *) echo "note - sa-update could not fetch rules here (status $update_status)" ;;
+    esac
+
+    # "docker stop" must end the container in an orderly way.
+    docker stop --time 30 "$scan" >/dev/null
+    code=$(docker inspect -f '{{.State.ExitCode}}' "$scan")
+    if [ "$code" = 0 ]; then ok "the filter stops cleanly"; else fail "the filter stopped with status $code"; fi
+else
+    fail "maia-scan did not come up"
+fi
+if [ "$failures" -gt 0 ] || [ "$scan_up" != 1 ]; then
+    echo "--- maia-scan log"
+    docker logs "$scan" 2>&1 | tail -n 80
 fi
 
 # --- a damaged database is left alone ----------------------------------------------

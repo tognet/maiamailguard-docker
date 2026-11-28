@@ -1,0 +1,148 @@
+#!/usr/bin/perl
+# Writes /etc/maia/maiad.conf, the mail filter's configuration, from
+# environment variables.
+#
+# The file is upstream's maiad.conf template, unchanged, followed by the
+# settings below: in a Perl configuration file the last assignment wins, so
+# everything the template says that is not overridden here still applies. If
+# /etc/maia/maiad.local.conf is mounted, its contents are appended last and
+# override everything else (banned-file rules, @local_domains_acl, ...).
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value env_bool env_integer db_settings perl_quote write_private);
+use Sys::Hostname qw(hostname);
+
+my $template = '/usr/share/maia/maiad.conf.tmpl';
+my $target   = '/etc/maia/maiad.conf';
+my $local    = '/etc/maia/maiad.local.conf';
+
+my $db = db_settings();
+
+# --- where filtered mail goes back to -------------------------------------------
+my $reinject_host = env_value('MAIA_REINJECT_HOST');
+die "maia: MAIA_REINJECT_HOST is not set. It names your mail server's listener that accepts\n"
+  . "      filtered mail without filtering it again (port 10025 in upstream's Postfix setup).\n"
+    unless defined $reinject_host;
+die "maia: MAIA_REINJECT_HOST may only contain letters, digits, dots, colons and hyphens\n"
+    unless $reinject_host =~ /^[A-Za-z0-9.:-]+$/;
+my $reinject_port = env_integer('MAIA_REINJECT_PORT', 10025);
+
+# --- who may hand mail to the filter ----------------------------------------------
+# The filter passes what it accepts on to the listener above, which trusts it,
+# so only your mail server(s) may connect. Loopback is always allowed (the
+# container's own health check uses it).
+my @acl = ('127.0.0.1', '::1');
+for my $entry (split /[\s,]+/, env_value('MAIA_SCAN_ALLOW', '')) {
+    next if $entry eq '';
+    # maiad's access list takes IPv6 addresses without brackets.
+    $entry =~ s/^\[([^\]]*)\]/$1/;
+    die "maia: MAIA_SCAN_ALLOW: '$entry' is not an address or network such as 192.0.2.10 or 10.0.0.0/8\n"
+        unless $entry =~ m{^[0-9A-Fa-f.:]+(?:/\d{1,3})?$};
+    push @acl, $entry;
+}
+warn "maia: MAIA_SCAN_ALLOW is not set: only this container itself may hand mail to the filter.\n"
+   . "      Set it to the address(es) of your mail server.\n"
+    if @acl == 2;
+
+# --- names --------------------------------------------------------------------------
+my $domain = env_value('MAIA_MAIL_DOMAIN');
+warn "maia: MAIA_MAIL_DOMAIN is not set; using 'localdomain' in the filter's host name\n"
+    unless defined $domain;
+$domain = 'localdomain' unless defined $domain;
+die "maia: MAIA_MAIL_DOMAIN ('$domain') is not a domain name\n" unless $domain =~ /^[A-Za-z0-9.-]+$/;
+
+my $hostname = env_value('MAIA_HOSTNAME');
+if (!defined $hostname) {
+    $hostname = hostname();
+    $hostname = "$hostname.$domain" unless $hostname =~ /\./;
+}
+die "maia: MAIA_HOSTNAME ('$hostname') must be a full host name such as scan.example.org\n"
+    unless $hostname =~ /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+my @local_domains = grep { $_ ne '' } split /[\s,]+/, env_value('MAIA_LOCAL_DOMAINS', '');
+for my $entry (@local_domains) {
+    die "maia: MAIA_LOCAL_DOMAINS: '$entry' is not a domain name\n" unless $entry =~ /^\.?[A-Za-z0-9.-]+$/;
+}
+
+my $bind = env_value('MAIA_SCAN_BIND', '0.0.0.0');
+die "maia: MAIA_SCAN_BIND ('$bind') is not an IP address\n" unless $bind =~ /^[0-9A-Fa-f.:]+$/;
+
+my $processes = env_integer('MAIA_SCAN_PROCESSES', 3);
+my $log_level = env_integer('MAIA_SCAN_LOG_LEVEL', 1);
+die "maia: MAIA_SCAN_LOG_LEVEL must be between 0 and 5\n" if $log_level > 5;
+
+# --- build the file -----------------------------------------------------------------
+open(my $in, '<', $template) or die "maia: cannot read $template: $!\n";
+my $conf = do { local $/; <$in> };
+close($in);
+# Drop the template's closing "1;" so the file can continue.
+$conf =~ s/^1;[^\n]*\n\s*\z//m
+    or die "maia: $template does not end the way this image expects (a final '1;' line)\n";
+
+my @lines = (
+    '',
+    '###########################################################################',
+    '# Settings from the container (maia-write-maiad-conf). They override the  #',
+    '# template above.                                                         #',
+    '###########################################################################',
+    '',
+    "\$mydomain   = " . perl_quote($domain) . ';',
+    "\$myhostname = " . perl_quote($hostname) . ';',
+    '',
+    '# How many messages are filtered at the same time.',
+    "\$max_servers = $processes;",
+    '',
+    '# Listen on every IPv4 interface of the container; @inet_acl says who may',
+    '# connect. (Left empty, Net::Server tries an IPv6 socket first, which fails in',
+    '# a container without IPv6.)',
+    "\$inet_socket_bind = " . perl_quote($bind) . ';',
+    "\$inet_socket_port = 10024;",
+    '@inet_acl = (' . join(', ', map { perl_quote($_) } @acl) . ');',
+    '',
+    '# Filtered mail, and the notices maiad writes itself, go back to the mail server.',
+    "\$forward_method = " . perl_quote("smtp:[$reinject_host]:$reinject_port") . ';',
+    "\$notify_method  = \$forward_method;",
+    '',
+    '# Log to the container log. Run in the foreground, as it is here, maiad',
+    '# writes every line to standard error; it still insists on a log file being',
+    '# named when syslog is off, opens it, and then never writes to it.',
+    "\$log_level  = $log_level;",
+    '$DO_SYSLOG  = 0;',
+    "\$LOGFILE    = '/var/log/maia/maiad.log';",
+    '',
+    '@lookup_sql_dsn = ( [' . join(', ', map { perl_quote($_) } $db->{dsn}, $db->{user}, $db->{password}) . '] );',
+    '',
+    '# The BerkeleyDB statistics database and the shared scan-result cache are',
+    '# switched off: with them on, maiad misbehaves. Each maiad process keeps its',
+    '# own in-memory cache instead.',
+    '$enable_db = 0;',
+    '$enable_global_cache = 0;',
+    '',
+    '# Viruses are looked for by the clamd daemon in this container and by nothing',
+    '# else: no fallback to the much slower clamscan. If clamd is not answering,',
+    '# maiad defers the message and the mail server tries again later.',
+    '@av_scanners_backup = ();',
+    '',
+    '# 1 = SpamAssassin runs no tests that need the network (DNS blocklists,',
+    '# Razor); for hosts without a resolver of their own.',
+    '$sa_local_tests_only = ' . (env_bool('MAIA_SA_LOCAL_TESTS_ONLY', 0) ? 1 : 0) . ';',
+);
+if (@local_domains) {
+    push @lines, '',
+        '# Domains whose recipients count as local (MAIA_LOCAL_DOMAINS).',
+        '@local_domains_acl = (' . join(', ', map { perl_quote($_) } @local_domains) . ');';
+}
+$conf .= join("\n", @lines) . "\n";
+
+if (-e $local) {
+    open(my $lf, '<', $local) or die "maia: cannot read $local: $!\n";
+    my $extra = do { local $/; <$lf> };
+    close($lf);
+    $conf .= "\n# --- from $local ---\n$extra\n";
+}
+$conf .= "\n1;  # ensure a defined return\n";
+
+write_private($target, $conf);
+
+print STDERR "maia: filter: mail in on port 10024 from @acl; filtered mail out to $reinject_host port $reinject_port\n";

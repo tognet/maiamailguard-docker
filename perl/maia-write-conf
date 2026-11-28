@@ -13,20 +13,12 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings);
+use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private);
 
 my $template   = '/usr/share/maia/maia.conf.tmpl';
 my $target     = '/etc/maia/maia.conf';
 my $local      = '/etc/maia/maia.local.conf';
 my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
-
-# Perl single-quoted string literal.
-sub perl_quote {
-    my ($s) = @_;
-    return 'undef' unless defined $s;
-    $s =~ s/([\\'])/\\$1/g;
-    return "'$s'";
-}
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {
@@ -35,22 +27,6 @@ sub pq_log_level {
     $v = 'warn' if $v eq 'warning';
     return $v if $v =~ /^[0-8]$/ || grep { $_ eq $v } @names;
     die "maia: MAIA_PQ_LOG_LEVEL must be one of: @names (or 0-8); got '$v'\n";
-}
-
-# Writes a file only root and the maia group can read (it holds the password).
-sub write_private {
-    my ($path, $content) = @_;
-    my $gid = getgrnam('maia');
-    die "maia: group maia not found\n" unless defined $gid;
-    my $tmp   = "$path.tmp";
-    my $umask = umask(0027);
-    open(my $out, '>', $tmp) or die "maia: cannot write $tmp: $!\n";
-    print $out $content;
-    close($out) or die "maia: cannot write $tmp: $!\n";
-    umask($umask);
-    chown(0, $gid, $tmp) or die "maia: chown $tmp: $!\n";
-    chmod(0640, $tmp);
-    rename($tmp, $path) or die "maia: rename $tmp: $!\n";
 }
 
 # --- Database ---------------------------------------------------------------
@@ -64,8 +40,9 @@ my $db_pass = $db->{password};
 # The mail templates append "/rescue.php" and the like, so no trailing slash.
 my $base_url = env_value('MAIA_BASE_URL');
 $base_url =~ s{/+\z}{} if defined $base_url;
+# (The mail filter writes no such mail; its entrypoint passes --filter.)
 warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
-    unless defined $base_url;
+    unless defined $base_url || grep { $_ eq '--filter' } @ARGV;
 
 my %set = (
     dsn                    => perl_quote($dsn),

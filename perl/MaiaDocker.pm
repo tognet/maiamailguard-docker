@@ -5,7 +5,7 @@ use strict;
 use warnings;
 use Exporter 'import';
 
-our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings);
+our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private);
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.
 sub env_value {
@@ -42,6 +42,30 @@ sub env_secret {
     close($fh);
     $value =~ s/[\r\n]+\z//;
     return $value;
+}
+
+# Perl single-quoted string literal.
+sub perl_quote {
+    my ($s) = @_;
+    return 'undef' unless defined $s;
+    $s =~ s/([\\'])/\\$1/g;
+    return "'$s'";
+}
+
+# Writes a file only root and the maia group can read (it holds the password).
+sub write_private {
+    my ($path, $content) = @_;
+    my $gid = getgrnam('maia');
+    die "maia: group maia not found\n" unless defined $gid;
+    my $tmp   = "$path.tmp";
+    my $umask = umask(0027);
+    open(my $out, '>', $tmp) or die "maia: cannot write $tmp: $!\n";
+    print $out $content;
+    close($out) or die "maia: cannot write $tmp: $!\n";
+    umask($umask);
+    chown(0, $gid, $tmp) or die "maia: chown $tmp: $!\n";
+    chmod(0640, $tmp);
+    rename($tmp, $path) or die "maia: rename $tmp: $!\n";
 }
 
 # db_settings(): the database this container uses, as a hash reference:
