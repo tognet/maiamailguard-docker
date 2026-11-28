@@ -2,9 +2,9 @@
 # tests/run.sh mariadb|postgres
 #
 # End-to-end check of the maia-web and maia-cron images against a real, freshly
-# created database: load upstream's schema, start the web interface on two URL
-# paths, fetch pages, run the maintenance scripts, teach SpamAssassin one
-# message and look for it in the database.
+# created database: first-time setup with maia-db-init, the web interface on
+# two URL paths, a new administrator who then logs in, the maintenance scripts,
+# and one message taught to SpamAssassin and looked up in the database.
 #
 # Needs Docker and curl. The images to test are taken from WEB_IMAGE and
 # CRON_IMAGE (defaults: maia-web:ci and maia-cron:ci).
@@ -27,9 +27,11 @@ note() { printf '\n=== %s\n' "$*"; }
 ok()   { printf 'ok   - %s\n' "$*"; }
 fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 
+secret=""
 cleanup() {
     docker rm -f "$web" "$db" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
+    if [ -n "$secret" ]; then rm -f "$secret"; fi
 }
 trap cleanup EXIT
 cleanup
@@ -63,29 +65,48 @@ case "$kind" in
         ;;
 esac
 
-note "waiting for the $kind server"
-for attempt in $(seq 1 60); do
-    if echo 'SELECT 1;' | sql >/dev/null 2>&1; then
-        break
-    fi
-    if [ "$attempt" = 60 ]; then
-        docker logs "$db" 2>&1 | tail -n 40
-        echo "the database did not come up" >&2
-        exit 1
-    fi
-    sleep 2
-done
-ok "database is up"
+# Runs a command in a fresh maia-cron container (its entrypoint writes the
+# configuration first).
+cron() {
+    docker run -i --rm --network "$net" \
+        -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+        -e MAIA_BASE_URL="https://mail.example.org/mail/" -e MAIA_BAYES_USER="$bayes_user" \
+        -e MAIA_ADMIN_EMAIL="maia@example.org" -e MAIA_REINJECT_HOST="mx.example.org" \
+        "$CRON_IMAGE" "$@"
+}
 
-note "loading upstream's schema ($schema)"
-docker run --rm --entrypoint cat "$WEB_IMAGE" "/usr/share/maia/schema/$schema" | sql
+# --- first-time setup ----------------------------------------------------------
+# The database server was started a moment ago: maia-db-init has to wait for it.
+note "first-time setup (maia-db-init) on an empty $kind database"
+if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
+
 tables=$(echo "$table_count" | sql | tr -d '[:space:]')
-if [ "$tables" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fail "schema: only $tables tables"; fi
+if [ "${tables:-0}" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fail "schema: only ${tables:-0} tables"; fi
+
+row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM maia_config WHERE id = 0;" \
+    | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
+want="maia@example.org https://mail.example.org/mail/login.php mx.example.org 10025"
+if [ "$row" = "$want" ]; then ok "starting values were written"; else fail "starting values: got '$row'"; fi
+
+rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
+if [ "${rules:-0}" -gt 0 ]; then ok "SpamAssassin rule names loaded ($rules)"; else fail "no SpamAssassin rule names were loaded"; fi
+
+if again=$(cron maia-db-init </dev/null 2>&1) && grep -q 'nothing to do' <<<"$again"; then
+    ok "a second maia-db-init changes nothing"
+else
+    fail "a second maia-db-init should report nothing to do"
+    echo "$again" | tail -n 5
+fi
 
 # --- maia-web ------------------------------------------------------------------
 note "starting maia-web at /mail and /hosted-mail"
+# The password reaches this container as a file, the way a Docker secret would.
+secret=$(mktemp)
+printf '%s\n' "$pass" >"$secret"
 docker run -d --name "$web" --network "$net" -p 127.0.0.1::80 \
-    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" \
+    -v "$secret:/run/secrets/maia-db-password:ro" \
+    -e MAIA_DB_PASSWORD_FILE=/run/secrets/maia-db-password \
     -e MAIA_URL_PATH=/mail -e MAIA_EXTRA_PATHS=/hosted-mail \
     -e MAIA_DEFAULT_LANGUAGE=en -e MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE=de \
     -e MAIA_ADMIN_TOOLS=1 \
@@ -162,12 +183,43 @@ fi
 
 # A login with a wrong password goes through the database code.
 got=$(curl -s -o /dev/null -w '%{http_code}' \
-    -d 'address=nobody@example.com' -d 'pwd=wrong' -d 'super=' -d 'offset=0' \
+    -d 'username=nobody@example.com' -d 'pwd=wrong' -d 'super=' -d 'offset=0' \
     -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php")
 case "$got" in
-    200 | 30?) ok "a wrong password is handled (HTTP $got)" ;;
-    *) fail "login attempt returned HTTP $got" ;;
+    200) ok "a wrong password is refused" ;;
+    *) fail "a login with a wrong password returned HTTP $got" ;;
 esac
+
+# The first administrator, created from the command line, can log in and
+# reach the administration pages.
+note "first administrator (maia-create-admin)"
+admin=admin@example.org
+if created=$(docker exec "$web" maia-create-admin --path /hosted-mail "$admin" 2>&1); then
+    ok "maia-create-admin"
+else
+    fail "maia-create-admin"
+    echo "$created" | tail -n 10
+fi
+admin_pw=$(sed -n 's/^  Password:  //p' <<<"$created")
+jar=$(mktemp)
+got=$(curl -s -o /dev/null -w '%{http_code}' -c "$jar" -b "$jar" \
+    -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+    -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php")
+case "$got" in
+    30?) ok "the administrator can log in" ;;
+    *) fail "the administrator's login returned HTTP $got" ;;
+esac
+got=$(curl -s -o /dev/null -w '%{http_code}' -b "$jar" "$base/hosted-mail/admindex.php")
+case "$got" in
+    200) ok "the administration pages open for that account" ;;
+    *) fail "admindex.php returned HTTP $got for the administrator" ;;
+esac
+rm -f "$jar"
+if docker exec "$web" maia-create-admin second@example.org >/dev/null 2>&1; then
+    fail "a second maia-create-admin should be refused"
+else
+    ok "a second maia-create-admin is refused"
+fi
 
 if docker exec "$web" maia-web-healthcheck; then ok "health check passes"; else fail "health check fails"; fi
 
@@ -183,13 +235,6 @@ fi
 
 # --- maia-cron -----------------------------------------------------------------
 note "running the maintenance scripts"
-cron() {
-    docker run -i --rm --network "$net" \
-        -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
-        -e MAIA_BASE_URL="http://localhost/mail/" -e MAIA_BAYES_USER="$bayes_user" \
-        "$CRON_IMAGE" "$@"
-}
-
 for job in "stats-snapshot.pl" "expire-quarantine-cache.pl" "process-quarantine.pl --learn" \
            "send-quarantine-digests.pl" "send-quarantine-reminders.pl"; do
     # shellcheck disable=SC2086  # the job's arguments are meant to be split
@@ -222,6 +267,20 @@ if cron maia-cron-run maiadbtool.pl --expire-bayes </dev/null; then
     ok "maiadbtool.pl --expire-bayes"
 else
     fail "maiadbtool.pl --expire-bayes"
+fi
+
+# --- a damaged database is left alone ----------------------------------------------
+# Last, because it breaks the database: with one table gone, maia-db-init must
+# refuse to do anything.
+note "maia-db-init on a database that holds only part of the schema"
+echo "DROP TABLE bayes_seen;" | sql
+if partial=$(cron maia-db-init </dev/null 2>&1); then
+    fail "maia-db-init should refuse a database with a table missing"
+elif grep -q 'missing: bayes_seen' <<<"$partial"; then
+    ok "maia-db-init refuses and names the missing table"
+else
+    fail "maia-db-init failed, but not with the expected explanation:"
+    echo "$partial" | tail -n 8
 fi
 
 # --- result --------------------------------------------------------------------

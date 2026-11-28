@@ -21,6 +21,26 @@ The database is not part of any image. Use MariaDB (the `mariadb:11.8` image
 is the tested one) or PostgreSQL, in a container or on a server you already run.
 Your mail server and DNS resolver also stay outside.
 
+## Quick start
+
+Everything on one host, with a MariaDB container:
+
+```sh
+cd examples/mariadb
+cp .env.example .env        # then edit .env
+docker compose build
+docker compose up -d
+docker compose exec maia-web maia-create-admin you@example.org
+```
+
+The last command prints the administrator's password. The web interface is
+then at `http://localhost:8080/maia/`, reachable from that host only; put a
+reverse proxy with TLS in front of it.
+
+[`examples/existing-database`](examples/existing-database) is the same without
+a database container, for a MariaDB, MySQL or PostgreSQL server you already
+run.
+
 ## Building
 
 ```sh
@@ -55,9 +75,44 @@ settings; the rest belong to the image named.
 | `MAIA_DB_SSLMODE` | | PostgreSQL only: `require`, `verify-full`, ... |
 | `TZ` | `UTC` | Time zone |
 
-The database must already hold Maia's schema. The images carry upstream's
-schema files in `/usr/share/maia/schema/`; loading one into an empty database
-automatically is planned.
+### First-time setup
+
+`maia-db-init`, in the maia-cron image, prepares a new database:
+
+```sh
+docker compose run --rm maia-cron maia-db-init
+```
+
+- It waits for the database server, up to `MAIA_DB_WAIT` seconds (default 120).
+- **Empty database:** it loads upstream's schema, writes the starting values
+  below, and loads SpamAssassin's rule names.
+- **Maia's tables are already there:** it changes nothing.
+- **Only some of them are there:** it stops, says which are missing, and
+  changes nothing.
+
+It is safe to run at every start; the MariaDB example does that with a
+`maia-init` service.
+
+Starting values are written only when the schema is loaded. They can be
+changed later under System Configuration in the web interface.
+
+| Variable | Meaning |
+|---|---|
+| `MAIA_ADMIN_EMAIL` | Address Maia sends its own mail from |
+| `MAIA_BASE_URL` | The login page under it becomes the link in reminder and new-account mail |
+| `MAIA_REINJECT_HOST`, `MAIA_REINJECT_PORT` | Your mail server's listener that accepts mail without filtering it again (port 10025 in upstream's Postfix setup). Maia sends its mail and hands back rescued mail through it |
+
+`maia-create-admin`, in the maia-web image, creates the first administrator
+and prints the password once:
+
+```sh
+docker compose exec maia-web maia-create-admin you@example.org
+```
+
+It is for an instance that uses Maia's own passwords (`MAIA_AUTH_METHOD=internal`,
+the default); `--path /hostedmail` picks the instance when there are several.
+Where people log in through IMAP or POP3 instead, the first account to log in
+at `login.php?super=register` becomes the administrator, as upstream describes.
 
 ### maia-web
 
@@ -102,7 +157,7 @@ for TLS.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAIA_BASE_URL` | | Public URL of the web interface, used for links in digest mail |
+| `MAIA_BASE_URL` | | Public URL of the web interface without a trailing slash, used for links in digest mail |
 | `MAIA_BAYES_SQL` | `1` | Keep SpamAssassin's Bayes data in the Maia database |
 | `MAIA_BAYES_USER` | `maia` | Name the Bayes data is filed under; every scanner must use the same one |
 | `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl` |
@@ -129,18 +184,16 @@ database and tests the connection to the mail server.
 
 ## Tests
 
-`tests/run.sh mariadb` and `tests/run.sh postgres` start a fresh database, load
-upstream's schema, and exercise both images against it. GitHub Actions runs
-both on every pull request.
+`tests/run.sh mariadb` and `tests/run.sh postgres` start a fresh database, run
+the first-time setup, and exercise both images against it, including a login
+by a newly created administrator. `tests/compose.sh` brings up the MariaDB
+example as its instructions say. GitHub Actions runs all three on every pull
+request.
 
 ## Planned
 
-- Loading the schema into an empty database, and a command to create the first
-  administrator.
 - Outgoing mail settings (server, port, STARTTLS or SSL, login) as variables.
 - The `maia-scan` image.
-- Compose examples: everything on one host with MariaDB, and with a database
-  you already run.
 - Published images.
 
 ## Licence

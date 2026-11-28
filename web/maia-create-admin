@@ -1,0 +1,18 @@
+#!/bin/sh
+# maia-create-admin [--path /URL-PATH] EMAIL
+#
+# Creates Maia's first administrator (the "super-administrator") with a new
+# password, and prints the password once. Run it in the maia-web container:
+#
+#   docker compose exec maia-web maia-create-admin you@example.org
+#
+# It works for an instance that uses Maia's own passwords (MAIA_AUTH_METHOD is
+# "internal", the default). --path picks the instance when the interface is
+# served at several URL paths; without it the main one is used.
+set -e
+
+. /usr/local/lib/maia/common.sh
+maia_file_env MAIA_DB_PASSWORD
+
+cd /var/www/maia
+exec php /usr/local/lib/maia/create-admin.php "$@"

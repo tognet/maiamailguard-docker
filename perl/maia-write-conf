@@ -12,24 +12,13 @@
 # everything else.
 use strict;
 use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value env_bool env_integer db_settings);
 
 my $template   = '/usr/share/maia/maia.conf.tmpl';
 my $target     = '/etc/maia/maia.conf';
 my $local      = '/etc/maia/maia.local.conf';
 my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
-
-sub env_value {
-    my ($name, $default) = @_;
-    my $v = $ENV{$name};
-    return (defined $v && $v ne '') ? $v : $default;
-}
-
-sub env_bool {
-    my ($name, $default) = @_;
-    my $v = env_value($name);
-    return $default unless defined $v;
-    return scalar($v =~ /^(?:1|true|yes|on)$/i);
-}
 
 # Perl single-quoted string literal.
 sub perl_quote {
@@ -37,13 +26,6 @@ sub perl_quote {
     return 'undef' unless defined $s;
     $s =~ s/([\\'])/\\$1/g;
     return "'$s'";
-}
-
-sub integer {
-    my ($name, $default) = @_;
-    my $v = env_value($name, $default);
-    die "maia: $name must be a whole number (got '$v')\n" unless $v =~ /^\d+$/;
-    return $v;
 }
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
@@ -72,36 +54,16 @@ sub write_private {
 }
 
 # --- Database ---------------------------------------------------------------
-my %db_types = (
-    mysql => 'mysql', mariadb  => 'mysql',
-    pgsql => 'pgsql', pg       => 'pgsql', postgres => 'pgsql', postgresql => 'pgsql',
-);
-my $db_type = $db_types{ lc env_value('MAIA_DB_TYPE', 'mysql') }
-    or die "maia: MAIA_DB_TYPE must be mysql (MariaDB, MySQL) or pgsql (PostgreSQL), not '$ENV{MAIA_DB_TYPE}'\n";
-
-my $db_host = env_value('MAIA_DB_HOST');
-die "maia: MAIA_DB_HOST is not set for this container\n" unless defined $db_host;
-my $db_name = env_value('MAIA_DB_NAME', 'maia');
-for my $part ($db_host, $db_name) {
-    die "maia: database host and name may not contain ';' or spaces\n" if $part =~ /[;\s]/;
-}
-my $db_port = integer('MAIA_DB_PORT', $db_type eq 'mysql' ? 3306 : 5432);
-my $db_user = env_value('MAIA_DB_USER', 'maia');
-my $db_pass = env_value('MAIA_DB_PASSWORD', '');
-
-# maiad and the scripts tell the database type from the driver name in the DSN
-# ("mysql" or "Pg"), so those two spellings matter.
-my $dsn;
-if ($db_type eq 'mysql') {
-    $dsn = "DBI:mysql:database=$db_name;host=$db_host;port=$db_port";
-} else {
-    $dsn = "DBI:Pg:dbname=$db_name;host=$db_host;port=$db_port";
-    my $sslmode = env_value('MAIA_DB_SSLMODE');
-    $dsn .= ";sslmode=$sslmode" if defined $sslmode;
-}
+my $db      = db_settings();
+my $db_type = $db->{type};
+my $dsn     = $db->{dsn};
+my $db_user = $db->{user};
+my $db_pass = $db->{password};
 
 # --- maia.conf ---------------------------------------------------------------
+# The mail templates append "/rescue.php" and the like, so no trailing slash.
 my $base_url = env_value('MAIA_BASE_URL');
+$base_url =~ s{/+\z}{} if defined $base_url;
 warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
     unless defined $base_url;
 
@@ -111,7 +73,7 @@ my %set = (
     password               => perl_quote($db_pass),
     script_dir             => perl_quote('/var/lib/maia/scripts'),
     sa_learn               => perl_quote('/usr/bin/sa-learn'),
-    address_rewriting_type => integer('MAIA_ADDRESS_REWRITING_TYPE', 0),
+    address_rewriting_type => env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0),
     routing_domain         => perl_quote(env_value('MAIA_ROUTING_DOMAIN', '')),
     auth_method            => perl_quote(env_value('MAIA_AUTH_METHOD', 'internal')),
     pid_dir                => perl_quote('/run/maia'),

@@ -1,0 +1,3 @@
+# Local settings made from the examples; they hold passwords.
+examples/*/.env
+examples/*/maia.env

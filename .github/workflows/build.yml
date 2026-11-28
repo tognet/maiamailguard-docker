@@ -39,3 +39,8 @@ jobs:
       - name: Test with PostgreSQL
         if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' }}
         run: tests/run.sh postgres
+
+      # The compose examples, brought up the way their instructions say.
+      - name: Test the examples
+        if: ${{ !cancelled() && steps.web.outcome == 'success' && steps.cron.outcome == 'success' }}
+        run: tests/compose.sh
