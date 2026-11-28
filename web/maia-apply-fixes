@@ -1,0 +1,43 @@
+#!/bin/sh
+# maia-apply-fixes [DIR]
+#
+# Applies this image's corrections to upstream's Maia web sources (default
+# /var/www/maia). Runs once, at image build. Each fix reports whether it changed
+# anything; a fix that finds nothing to change (for example because a newer
+# upstream commit already corrected it) is reported and skipped, not an error.
+#
+# Fixes that upstream has merged (HTML escaping in the quarantine lists and the
+# viewer, the configtest PDO check, the wblist warning; all in c7b7090) have been
+# removed from this script.
+set -eu
+
+root=${1:-/var/www/maia}
+cd "$root"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# fix NAME SEDFILE FILE...   run a sed program over files and report
+fix() {
+    name=$1; prog=$2; shift 2
+    changed=0
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        sed -f "$prog" "$f" >"$work/out"
+        if ! cmp -s "$f" "$work/out"; then
+            cat "$work/out" >"$f"
+            changed=$((changed + 1))
+        fi
+    done
+    if [ "$changed" -gt 0 ]; then
+        echo "maia-fix: $name: applied to $changed file(s)"
+    else
+        echo "maia-fix: $name: nothing to change"
+    fi
+}
+
+# internal-init.php redirects to a hard-coded /maia/, a path this image
+# may not serve; stay inside whichever URL path the request came in on.
+cat >"$work/1.sed" <<'EOF'
+s#header("Location: /maia/index.php");#header("Location: index.php");#
+EOF
+fix "internal-init redirect" "$work/1.sed" internal-init.php

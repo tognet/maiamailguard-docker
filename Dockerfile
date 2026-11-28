@@ -1,0 +1,306 @@
+# Maia Mailguard 1.0.5 container images, all built from one shared base.
+#
+#   base          Debian, Maia's shared data, start-up helpers
+#   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
+#   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
+#      └─ maia-cron     runs those scripts on a schedule
+#
+# Build one image by naming its stage:
+#   docker build --target maia-web  -t maia-web  .
+#   docker build --target maia-cron -t maia-cron .
+#
+# Both work with MariaDB/MySQL and with PostgreSQL (MAIA_DB_TYPE at run time).
+
+ARG DEBIAN_TAG=trixie-slim
+
+# Upstream source, pinned to a commit. Override with --build-arg MAIA_REF=<sha|branch>.
+ARG MAIA_REPO=https://github.com/einheit/maia_mailguard_1.05
+ARG MAIA_REF=f896b1e92a17f986ba386729b7e7e6ed736a1a60
+
+# ---------------------------------------------------------------------------
+# source: fetch pinned sources (nothing from this stage ships as a layer)
+# ---------------------------------------------------------------------------
+FROM debian:${DEBIAN_TAG} AS source
+
+ARG MAIA_REPO
+ARG MAIA_REF
+
+# PHP 8 replacement for PEAR Mail_mimeDecode, the same file upstream's
+# fixup-Mail_mimeDecode.sh installs, pinned to a commit and checksum.
+ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
+ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    mkdir -p /src /out; \
+    curl -fsSL -o /tmp/maia.tar.gz "${MAIA_REPO}/archive/${MAIA_REF}.tar.gz"; \
+    tar -xzf /tmp/maia.tar.gz -C /src --strip-components=1; \
+    rm /tmp/maia.tar.gz; \
+    tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
+    mv /out/htmlpurifier-* /out/htmlpurifier; \
+    curl -fsSL -o /out/mimeDecode.php \
+        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
+    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
+
+# ---------------------------------------------------------------------------
+# base: what every Maia image shares
+# ---------------------------------------------------------------------------
+FROM debian:${DEBIAN_TAG} AS base
+
+ARG MAIA_REPO
+ARG MAIA_REF
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# Maia's stock mail templates. At start, maia-install-templates copies them to
+# /var/lib/maia/templates and puts any *.tpl from a mounted folder on top.
+COPY --from=source /src/maia_templates/ /usr/share/maia/templates/
+# Upstream's database schemas, one per database type.
+COPY --from=source /src/files/maia-mysql-linux.sql /usr/share/maia/schema/maia-mysql.sql
+COPY --from=source /src/files/maia-pgsql.sql /usr/share/maia/schema/maia-pgsql.sql
+COPY --from=source /src/LICENSE.txt /usr/share/doc/maia/LICENSE.txt
+
+COPY common/maia-common.sh /usr/local/lib/maia/common.sh
+COPY common/maia-install-templates /usr/local/bin/maia-install-templates
+
+RUN set -eux; \
+    chmod 0644 /usr/local/lib/maia/common.sh; \
+    chmod 0755 /usr/local/bin/maia-install-templates; \
+    printf '%s %s\n' "${MAIA_REPO}" "${MAIA_REF}" >/usr/share/maia/upstream-source; \
+    maia-install-templates; \
+    test -r /var/lib/maia/templates/digest.tpl; \
+    test -s /usr/share/maia/schema/maia-mysql.sql; \
+    test -s /usr/share/maia/schema/maia-pgsql.sql
+
+# ---------------------------------------------------------------------------
+# maia-web: the web interface
+# ---------------------------------------------------------------------------
+FROM base AS maia-web
+
+# Where PHP comes from, and which version:
+#   PHP_REPO=sury    packages.sury.org; any PHP_VERSION it carries (8.6, 8.5, 8.4 ...)
+#   PHP_REPO=debian  Debian 13's own packages; PHP_VERSION must then be 8.4
+ARG PHP_REPO=sury
+ARG PHP_VERSION=8.6
+# maia-smoke-test at the end of the build: fail | warn | skip
+ARG SMOKE_TEST=fail
+# mcrypt is only used to decrypt mail that maiad stored encrypted ($key_file, a
+# feature Maia labels deprecated). Like upstream's web-only installer, the image
+# leaves it out; build with --build-arg WITH_MCRYPT=1 if you need it.
+ARG WITH_MCRYPT=0
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
+    case "${PHP_REPO}" in \
+        sury) \
+            curl -fsSLo /tmp/debsuryorg-archive-keyring.deb https://packages.sury.org/debsuryorg-archive-keyring.deb; \
+            dpkg -i /tmp/debsuryorg-archive-keyring.deb; \
+            rm /tmp/debsuryorg-archive-keyring.deb; \
+            . /etc/os-release; \
+            echo "deb [signed-by=/usr/share/keyrings/debsuryorg-archive-keyring.gpg] https://packages.sury.org/php/ ${VERSION_CODENAME} main" \
+                > /etc/apt/sources.list.d/php.list; \
+            apt-get update ;; \
+        debian) ;; \
+        *) echo "PHP_REPO must be sury or debian, not '${PHP_REPO}'" >&2; exit 1 ;; \
+    esac; \
+    apt-get install -y --no-install-recommends \
+        apache2 "libapache2-mod-php${PHP_VERSION}" "php${PHP_VERSION}-cli" \
+        "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
+        "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
+        "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
+        php-pear smarty3; \
+    if [ "${WITH_MCRYPT}" = "1" ]; then \
+        apt-get install -y --no-install-recommends "php${PHP_VERSION}-mcrypt"; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*; \
+    # php-pear and smarty3 may pull in another PHP version's command line; make
+    # "php" the chosen version, and prove it.
+    update-alternatives --set php "/usr/bin/php${PHP_VERSION}"; \
+    test "$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')" = "${PHP_VERSION}"; \
+    php -v; \
+    [ -e /usr/share/php/Smarty ] || ln -s /usr/share/php/smarty3 /usr/share/php/Smarty; \
+    test -f /usr/share/php/Smarty/Smarty.class.php
+
+# PEAR modules, as in the upstream installer. pear's exit status is not a reliable
+# success signal, so the result is checked by resolving the files Maia includes.
+# PEAR's Net_IMAP is deliberately not installed: web/Net_IMAP.php is installed at
+# the path Maia loads (Net/IMAP.php) in its place.
+RUN set -ux; \
+    pear channel-update pear.php.net; \
+    pear install Mail_Mime Mail_mimeDecode Pager Net_Socket Net_SMTP Net_POP3 Auth_SASL Log-1.13.3; \
+    rm -rf /tmp/pear; \
+    php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
+
+COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
+# Outside the web root: Apache aliases it to the URL path(s) chosen at start.
+COPY --from=source /src/php/ /var/www/maia/
+
+COPY web/config.php /var/www/maia/config.php
+# IMAP login client used by $auth_method = "imap" (see the header of the file).
+COPY web/Net_IMAP.php /usr/share/php/Net/IMAP.php
+COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
+COPY web/php-maia.ini /etc/php/maia.ini
+COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
+COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes /usr/local/bin/
+
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
+               /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
+               /usr/local/bin/maia-apply-fixes; \
+    \
+    install -m 0644 /tmp/mimeDecode.php \
+        "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
+    rm /tmp/mimeDecode.php; \
+    \
+    rm -f /var/www/html/index.html; \
+    cd /var/www/maia; \
+    # phpinfo() would print the container environment, including the DB password.
+    rm -f admin/phpinfo.php; \
+    # Corrections to upstream's sources (each is described in the script).
+    maia-apply-fixes /var/www/maia; \
+    \
+    # "Template file for e-mail sent to new users" defaults to a bare newuser.tpl,
+    # which PHP looks for next to the scripts. (Apache never serves *.tpl.)
+    ln -s /var/lib/maia/templates/newuser.tpl newuser.tpl; \
+    test -r newuser.tpl; \
+    \
+    # Writable state: Smarty compile dirs, HTMLPurifier cache, PHP sessions.
+    for theme in themes/*/; do \
+        install -d -o www-data -g www-data -m 0750 "${theme}compiled"; \
+    done; \
+    install -d -o www-data -g www-data -m 0750 /var/www/cache /var/lib/maia-sessions; \
+    \
+    ln -s /etc/php/maia.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/90-maia.ini"; \
+    a2dismod -f mpm_event; \
+    # Exactly one PHP module in Apache: the chosen version.
+    for m in /etc/apache2/mods-enabled/php*.load; do \
+        if [ -e "$m" ]; then a2dismod -f "$(basename "$m" .load)"; fi; \
+    done; \
+    a2enmod mpm_prefork "php${PHP_VERSION}" setenvif; \
+    \
+    # Apache logs to the container's stdout/stderr.
+    ln -sfT /dev/stderr /var/log/apache2/error.log; \
+    ln -sfT /dev/stdout /var/log/apache2/access.log; \
+    ln -sfT /dev/stdout /var/log/apache2/other_vhosts_access.log; \
+    \
+    # The URL paths are written at container start; the defaults stand in here
+    # so the configuration can be checked now.
+    maia-web-paths apache >/etc/apache2/maia-paths.conf; \
+    \
+    # Fail the build now rather than at run time if something is missing.
+    php -l config.php; \
+    php -r 'require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
+    for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml; do \
+        php -m | grep -qix "${mod}"; \
+    done; \
+    if [ "${WITH_MCRYPT}" = "1" ]; then php -m | grep -qix mcrypt; fi; \
+    test -f /var/htmlpurifier/library/HTMLPurifier.auto.php; \
+    apache2ctl configtest; \
+    \
+    # Can this PHP version run Maia's code? (libraries, every source file, every template)
+    case "${SMOKE_TEST}" in \
+        skip) ;; \
+        warn) maia-smoke-test || echo "maia: smoke test FAILED; building anyway because SMOKE_TEST=warn" ;; \
+        *)    maia-smoke-test ;; \
+    esac
+
+WORKDIR /var/www/maia
+EXPOSE 80
+STOPSIGNAL SIGWINCH
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["maia-web-healthcheck"]
+
+ENTRYPOINT ["maia-web-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# perl-base: what the Perl side (maia-cron now, the mail filter later) shares
+# ---------------------------------------------------------------------------
+FROM base AS perl-base
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Perl modules Maia's scripts load, all from Debian's packages:
+#   DBI + DBD::mysql, DBD::Pg   every script
+#   Mail::SpamAssassin          process-quarantine.pl, load-sa-rules.pl, sa-learn
+#   Template, Data::UUID        send-quarantine-digests.pl
+#   Text::CSV, Net::LDAP        maiadbtool.pl
+#   Crypt::CBC + Blowfish       process-quarantine.pl, only with $key_file
+#   Net::SMTP, POSIX, Digest::MD5, Getopt::Long, Time::HiRes: core Perl
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        perl \
+        libdbi-perl libdbd-mysql-perl libdbd-pg-perl \
+        spamassassin \
+        libtemplate-perl libdata-uuid-perl \
+        libtext-csv-perl libnet-ldap-perl \
+        libcrypt-cbc-perl libcrypt-blowfish-perl; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Scripts run as an unprivileged "maia" user, as in upstream's installers.
+    useradd --system --home-dir /var/lib/maia --shell /usr/sbin/nologin maia; \
+    install -d -o maia -g maia -m 0755 /var/lib/maia /var/lib/maia/.spamassassin; \
+    # /var/lib/maia already exists (the base stage put templates in it).
+    chown maia:maia /var/lib/maia; \
+    install -d -m 0755 /etc/maia; \
+    test -d /etc/spamassassin
+
+COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
+COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
+COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
+
+RUN set -eux; \
+    chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf; \
+    perl -c /usr/local/sbin/maia-write-conf; \
+    # Fail the build if a module the scripts need is missing.
+    for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
+             Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes; do \
+        perl -M"$m" -e 1; \
+    done; \
+    command -v sa-learn
+
+# ---------------------------------------------------------------------------
+# maia-cron: Maia's maintenance scripts on a schedule
+# ---------------------------------------------------------------------------
+FROM perl-base AS maia-cron
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends cron; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Only Maia's jobs run here: drop Debian's stock cron jobs.
+    rm -f /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; \
+    # pam_loginuid cannot work in a container and would stop cron from running jobs.
+    if [ -f /etc/pam.d/cron ]; then \
+        sed -i -E 's/^(session\s+)required(\s+pam_loginuid\.so)/\1optional\2/' /etc/pam.d/cron; \
+    fi
+
+COPY cron/crontab /usr/share/maia/crontab.default
+COPY cron/maia-cron-run cron/maia-mail-check /usr/local/bin/
+COPY cron/entrypoint.sh /usr/local/bin/maia-cron-entrypoint
+
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/maia-cron-run /usr/local/bin/maia-mail-check \
+               /usr/local/bin/maia-cron-entrypoint; \
+    perl -c /usr/local/bin/maia-mail-check; \
+    # Compile the scheduled scripts against the installed modules (no database needed).
+    cd /var/lib/maia/scripts; \
+    for s in maiadbtool.pl expire-quarantine-cache.pl stats-snapshot.pl process-quarantine.pl \
+             send-quarantine-reminders.pl send-quarantine-digests.pl; do \
+        perl -c "$s"; \
+    done
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["maia-cron-entrypoint"]
+CMD ["cron"]

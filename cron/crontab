@@ -1,0 +1,26 @@
+# Maia maintenance schedule (root's crontab inside the maia-cron container).
+#
+# maia-cron-run SCRIPT [ARGS] runs /var/lib/maia/scripts/SCRIPT as user "maia"
+# and sends its output to the container log (docker compose logs maia-cron).
+# Times are in the container's TZ.
+#
+# To change it, copy this file, edit it, and mount it at /etc/maia/crontab.
+
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# m  h  dom mon dow  command
+
+## Daily maintenance
+22 5 * * *           maia-cron-run maiadbtool.pl --expire-bayes
+10 5 * * *           maia-cron-run expire-quarantine-cache.pl
+
+## Hourly maintenance
+0  * * * *           maia-cron-run stats-snapshot.pl
+
+## Weekly maintenance
+30 8 * * tue,fri     maia-cron-run send-quarantine-reminders.pl
+
+## Run often
+5,15,25,35,45,55 * * * *  maia-cron-run process-quarantine.pl --learn
+*/5 * * * *          maia-cron-run send-quarantine-digests.pl

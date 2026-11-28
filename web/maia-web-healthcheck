@@ -1,0 +1,11 @@
+#!/bin/sh
+# Container health check: Apache answers at every configured URL path.
+set -u
+
+paths=$(maia-web-paths list) || exit 1
+for path in $paths; do
+    [ "$path" = / ] && path=""
+    php -r 'exit(@file_get_contents($argv[1]) === false ? 1 : 0);' \
+        "http://127.0.0.1${path}/favicon.ico" || exit 1
+done
+exit 0

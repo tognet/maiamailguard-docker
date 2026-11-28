@@ -1,0 +1,165 @@
+#!/usr/bin/perl
+# maia-mail-check [--send ADDRESS]
+#
+# Shows the mail settings the digest and reminder scripts will use, checks them,
+# and connects to the mail server exactly as those scripts do (plain SMTP, no
+# authentication). With --send it also delivers a test message to ADDRESS.
+#
+#   docker compose exec maia-cron maia-mail-check
+#   docker compose exec maia-cron maia-mail-check --send you@example.com
+#
+# The scripts take the sender address and the mail server from Maia's System
+# Configuration (table maia_config), not from this container. For testing, each
+# value can be overridden: --server HOST --port N --from ADDRESS.
+use strict;
+use warnings;
+no warnings 'once';     # variables set by maia.conf
+use Getopt::Long;
+use Net::SMTP;
+use POSIX qw(strftime);
+
+my $TEMPLATE_DIR = '/var/lib/maia/templates';
+my $CONF = $ENV{MAIA_CONF} || '/etc/maia/maia.conf';
+
+# Run as the user the cron jobs run as, so file permission checks mean something.
+if ($< == 0 && !$ENV{MAIA_MAIL_CHECK_NO_SETPRIV}) {
+    exec('setpriv', '--reuid=maia', '--regid=maia', '--init-groups', $0, @ARGV)
+        or die "maia-mail-check: cannot switch to user maia: $!\n";
+}
+
+my ($send_to, $server, $port, $from);
+GetOptions(
+    'send=s'   => \$send_to,
+    'server=s' => \$server,
+    'port=i'   => \$port,
+    'from=s'   => \$from,
+) or die "usage: maia-mail-check [--send ADDRESS] [--server HOST] [--port N] [--from ADDRESS]\n";
+
+my $problems = 0;
+sub problem { $problems++; print "  PROBLEM: $_[0]\n"; }
+sub note    { print "  note: $_[0]\n"; }
+sub show    { printf "%-34s %s\n", "$_[0]:", defined $_[1] && $_[1] ne '' ? $_[1] : '(not set)'; }
+
+# The two scripts use different template languages. A file in the wrong one is
+# mailed out with its placeholders unfilled.
+sub slurp { my ($f) = @_; open(my $fh, '<', $f) or return ''; local $/; my $c = <$fh>; return defined $c ? $c : ''; }
+sub uses_tt      { return slurp($_[0]) =~ /\[%.*?%\]/s; }      # Template Toolkit: [% recipient %]
+sub uses_percent { return slurp($_[0]) =~ /%%[A-Z]+%%/; }       # reminder style:   %%USEREMAIL%%
+
+# --- settings ---------------------------------------------------------------
+my ($db_from, $db_server, $db_port, $reminder_tpl, $reminder_url);
+unless (do $CONF) {
+    die "maia-mail-check: cannot load $CONF: " . ($@ || $!) . "\n";
+}
+unless (defined $server && defined $port && defined $from) {
+    require DBI;
+    my $dbh = DBI->connect($main::dsn, $main::username, $main::password, { PrintError => 0 })
+        or die "maia-mail-check: cannot connect to the Maia database: $DBI::errstr\n";
+    ($db_from, $db_server, $db_port, $reminder_tpl, $reminder_url) = $dbh->selectrow_array(
+        'SELECT admin_email, smtp_server, smtp_port, reminder_template_file, reminder_login_url '
+      . 'FROM maia_config WHERE id = 0');
+    $dbh->disconnect;
+}
+$from   = $db_from   unless defined $from;
+$server = $db_server unless defined $server;
+$port   = $db_port   unless defined $port;
+
+print "Settings from Maia's System Configuration\n";
+show('Sender address (admin e-mail)', $from);
+if (!defined $from || $from !~ /^[^\s@<>]+\@[^\s@<>]+\.[^\s@<>]+$/) {
+    problem('"Administrator\'s contact e-mail address" must be a full address; it is the From: and envelope sender of every digest and reminder.');
+}
+show('Mail server', defined $server ? "$server port " . (defined $port ? $port : '?') : undef);
+if (!defined $server || $server eq '' || !defined $port) {
+    problem('"Downstream SMTP server" and port are not set.');
+} elsif ($server =~ /^(localhost|127\.|::1$)/i) {
+    problem("\"Downstream SMTP server\" is $server, which inside a container is the container itself. Set it to the mail server's name or address.");
+}
+
+print "\nDigests (send-quarantine-digests.pl)\n";
+show('Links start with (MAIA_BASE_URL)', $main::base_url);
+if (!defined $main::base_url || $main::base_url =~ m{^https?://example\.com/?$}) {
+    problem('MAIA_BASE_URL is not set in maia-cron.env; digest links would point to example.com.');
+}
+my $digest_tpl = ($main::template_dir || "$TEMPLATE_DIR/") . 'digest.tpl';
+show('Template', $digest_tpl);
+if (!-r $digest_tpl) {
+    problem("$digest_tpl is not readable by user maia.");
+} elsif (!uses_tt($digest_tpl)) {
+    problem("$digest_tpl has no [% ... %] placeholders. The digest script needs a Template Toolkit file like Maia's digest.tpl.");
+}
+
+print "\nReminders (send-quarantine-reminders.pl)\n";
+if (defined $db_server || defined $reminder_tpl) {
+    show('Login URL in the reminder text', $reminder_url);
+    note('"Maia login URL for e-mail reminders" is empty.') unless defined $reminder_url && $reminder_url ne '';
+    my $path = defined $reminder_tpl ? $reminder_tpl : '';
+    my $resolved = $path =~ m{^/} ? $path : "$TEMPLATE_DIR/$path";
+    show('Template file', $path eq $resolved ? $path : "$path  ->  $resolved");
+    if ($path eq '' || !-f $resolved || !-r $resolved) {
+        problem("\"E-mail reminder template file\" does not name a file readable in this container. "
+              . "Set it to $TEMPLATE_DIR/reminder.tpl (or mount your template at the path it names).");
+    } elsif (uses_tt($resolved)) {
+        problem("$resolved contains [% ... %] placeholders, which is the digest format. "
+              . "The reminder script only fills in %%USEREMAIL%%, %%ADMINEMAIL%%, %%MAIAURL%%, %%SPAMCOUNT%% and the like, "
+              . "so this file would be mailed out as raw template text. "
+              . "\"E-mail reminder template file\" must name a reminder-style file such as Maia's reminder.tpl.");
+    } elsif (!uses_percent($resolved)) {
+        note("$resolved has no %%...%% placeholders; every user would get the same fixed text.");
+    }
+} else {
+    print "  (skipped: settings were given on the command line)\n";
+}
+
+# --- SMTP -------------------------------------------------------------------
+print "\nConnecting to $server:$port\n" if defined $server && defined $port;
+my $smtp;
+if (defined $server && $server ne '' && defined $port) {
+    $smtp = Net::SMTP->new($server, Port => $port, Timeout => 20);
+    if ($smtp) {
+        my $banner = $smtp->banner; $banner =~ s/\s+$// if defined $banner;
+        print "  connected: ", (defined $banner ? $banner : ''), "\n";
+        print "  we introduce ourselves as: localhost.localdomain (fixed by the scripts)\n";
+    } else {
+        problem("cannot connect to $server:$port" . ($@ ? " ($@)" : '') . '. Check the address, the port, firewalls and the Docker network.');
+    }
+}
+
+sub smtp_step {
+    my ($what, $ok) = @_;
+    return 1 if $ok;
+    my $reply = $smtp->code . ' ' . join(' ', map { s/\s+$//r } $smtp->message);
+    problem("$what was refused: $reply");
+    return 0;
+}
+
+if ($smtp && defined $send_to) {
+    print "\nSending a test message to $send_to\n";
+    my $date = strftime('%a, %d %b %Y %H:%M:%S %z', localtime);
+    my ($domain) = $from =~ /\@(.+)$/;
+    my $msg = join("\r\n",
+        "To: $send_to",
+        "From: Maia Admin <$from>",
+        "Date: $date",
+        'Message-ID: <maia-mail-check.' . time() . ".$$\@$domain>",
+        'Subject: Maia mail test',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=US-ASCII',
+        '',
+        'This is a test message from the Maia maintenance container.',
+        "It was sent through $server port $port with the sender $from,",
+        'the same way quarantine digests and reminders are sent.',
+        '');
+    my $ok = smtp_step("Sender $from", $smtp->mail($from))
+          && smtp_step("Recipient $send_to", $smtp->to($send_to))
+          && smtp_step('DATA', $smtp->data())
+          && smtp_step('Message', $smtp->datasend($msg) && $smtp->dataend());
+    if ($ok) {
+        my $reply = join(' ', map { s/\s+$//r } $smtp->message);
+        print "  accepted by the server: $reply\n";
+    }
+}
+$smtp->quit if $smtp;
+
+print "\n", ($problems ? "$problems problem(s) found.\n" : "No problems found.\n");
+exit($problems ? 1 : 0);

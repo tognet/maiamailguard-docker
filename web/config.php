@@ -1,0 +1,141 @@
+<?php
+/*
+ * Maia Mailguard web interface - container configuration.
+ *
+ * Settings are layered:
+ *   1. config.php.dist             upstream defaults (protection levels, auth_* ...)
+ *   2. environment variables       MAIA_* (see the README)
+ *   3. /etc/maia/config.local.php  optional mounted file, for anything else
+ *                                  (e.g. LDAP settings, protection levels)
+ *
+ * One copy of the code can be served at several URL paths: MAIA_URL_PATH and,
+ * optionally, MAIA_EXTRA_PATHS. A request under an extra path, say /hostedmail,
+ * reads MAIA_INSTANCE_HOSTEDMAIL_<SETTING> first and falls back to
+ * MAIA_<SETTING>. That is how one path can use IMAP logins and another Maia's
+ * own passwords, against the same database.
+ */
+
+require __DIR__ . '/config.php.dist';
+
+// --- Which instance is this request for? -----------------------------------
+// $maia_instance is the URL path without slashes ("maia", "hostedmail", ...).
+$maia_instance          = trim(((string) getenv('MAIA_URL_PATH')) ?: '/maia', '/');
+$maia_instance_is_extra = false;
+$maia_script            = $_SERVER['SCRIPT_NAME'] ?? '';
+foreach (preg_split('/[\s,]+/', (string) getenv('MAIA_EXTRA_PATHS'), -1, PREG_SPLIT_NO_EMPTY) as $maia_path) {
+    $maia_path = trim($maia_path, '/');
+    if ($maia_path !== '' && strpos($maia_script, '/' . $maia_path . '/') === 0) {
+        $maia_instance          = $maia_path;
+        $maia_instance_is_extra = true;
+        break;
+    }
+}
+$maia_instance_prefix = $maia_instance_is_extra
+    ? 'MAIA_INSTANCE_' . strtoupper(strtr($maia_instance, '-', '_')) . '_'
+    : null;
+
+$maia_env = static function (string $name, ?string $default = null) use ($maia_instance_prefix): ?string {
+    if ($maia_instance_prefix !== null && strncmp($name, 'MAIA_', 5) === 0) {
+        $value = getenv($maia_instance_prefix . substr($name, 5));
+        if ($value !== false && $value !== '') {
+            return $value;
+        }
+    }
+    $value = getenv($name);
+    return ($value === false || $value === '') ? $default : $value;
+};
+$maia_env_bool = static function (string $name, bool $default) use ($maia_env): bool {
+    $value = $maia_env($name);
+    return $value === null ? $default : in_array(strtolower($value), ['1', 'true', 'yes', 'on'], true);
+};
+
+// --- Database (PDO) --------------------------------------------------------
+$maia_db_host = $maia_env('MAIA_DB_HOST');
+if ($maia_db_host === null) {
+    die('Maia: MAIA_DB_HOST is not set for this container.');
+}
+
+$maia_db_type = strtolower($maia_env('MAIA_DB_TYPE', 'mysql'));
+if (in_array($maia_db_type, ['mysql', 'mariadb'], true)) {
+    // Same form as upstream's config.php.dist.
+    $maia_sql_dsn = sprintf(
+        'mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
+        $maia_db_host,
+        (int) $maia_env('MAIA_DB_PORT', '3306'),
+        $maia_env('MAIA_DB_NAME', 'maia')
+    );
+} elseif (in_array($maia_db_type, ['pgsql', 'pg', 'postgres', 'postgresql'], true)) {
+    $maia_sql_dsn = sprintf(
+        'pgsql:host=%s;port=%d;dbname=%s',
+        $maia_db_host,
+        (int) $maia_env('MAIA_DB_PORT', '5432'),
+        $maia_env('MAIA_DB_NAME', 'maia')
+    );
+    if ($maia_env('MAIA_DB_SSLMODE') !== null) {
+        // disable | allow | prefer | require | verify-ca | verify-full
+        $maia_sql_dsn .= ';sslmode=' . $maia_env('MAIA_DB_SSLMODE');
+    }
+} else {
+    die('Maia: MAIA_DB_TYPE must be mysql (MariaDB, MySQL) or pgsql (PostgreSQL).');
+}
+
+$maia_dbuser      = $maia_env('MAIA_DB_USER', 'maia');
+$maia_dbuser_pass = $maia_env('MAIA_DB_PASSWORD', '');
+
+// --- General ---------------------------------------------------------------
+if (!@date_default_timezone_set($maia_env('TZ', 'UTC'))) {
+    date_default_timezone_set('UTC');
+}
+
+$default_display_language = $maia_env('MAIA_DEFAULT_LANGUAGE', $default_display_language);
+$default_session_timeout  = (int) $maia_env('MAIA_SESSION_TIMEOUT', (string) $default_session_timeout);
+
+// Paths as laid out in the image.
+$purifier_cache = '/var/www/cache';
+
+// --- Authentication --------------------------------------------------------
+// internal (Maia's own passwords, upstream's default) | imap | pop3 | ldap |
+// exchange | sql | external. Anything beyond imap and pop3 needs its settings
+// in /etc/maia/config.local.php.
+$auth_method = $maia_env('MAIA_AUTH_METHOD', $auth_method);
+
+// How the e-mail address typed at the login page becomes the mail server login:
+// 0 = local part ("joe"), 4 = full address ("joe@example.com"). See config.php.dist
+// for 1-3. This also decides Maia's user names, so keep the value an existing
+// installation already used.
+$address_rewriting_type = (int) $maia_env('MAIA_ADDRESS_REWRITING_TYPE', (string) $address_rewriting_type);
+$routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
+
+// IMAP ("ssl://host" = IMAPS on 993, plain "host" = STARTTLS on 143).
+// The $auth_imap_tls_* / allow_plaintext / timeout settings are read by the
+// image's Net/IMAP.php.
+if ($maia_env('MAIA_IMAP_HOST') !== null) {
+    $auth_imap_host = $maia_env('MAIA_IMAP_HOST');
+    $auth_imap_port = (int) $maia_env(
+        'MAIA_IMAP_PORT',
+        preg_match('#^(ssl|tls)://#i', $auth_imap_host) ? '993' : '143'
+    );
+}
+$auth_imap_tls_ca_file     = $maia_env('MAIA_IMAP_CA_FILE', '');
+$auth_imap_tls_peer_name   = $maia_env('MAIA_IMAP_TLS_PEER_NAME', '');
+$auth_imap_tls_verify      = $maia_env_bool('MAIA_IMAP_TLS_VERIFY', true);
+$auth_imap_allow_plaintext = $maia_env_bool('MAIA_IMAP_ALLOW_PLAINTEXT', false);
+$auth_imap_timeout         = (int) $maia_env('MAIA_IMAP_TIMEOUT', '30');
+
+// POP3, through PEAR's Net_POP3 ("ssl://host" = POP3S on 995).
+if ($maia_env('MAIA_POP3_HOST') !== null) {
+    $auth_pop3_host = $maia_env('MAIA_POP3_HOST');
+    $auth_pop3_port = (int) $maia_env(
+        'MAIA_POP3_PORT',
+        preg_match('#^(ssl|tls)://#i', $auth_pop3_host) ? '995' : '110'
+    );
+}
+
+unset($maia_env, $maia_env_bool, $maia_db_host, $maia_db_type, $maia_script, $maia_path, $maia_instance_prefix);
+
+// --- Local overrides -------------------------------------------------------
+// $maia_instance (the URL path name) and $maia_instance_is_extra are available
+// here for per-instance settings.
+if (is_readable('/etc/maia/config.local.php')) {
+    require '/etc/maia/config.local.php';
+}

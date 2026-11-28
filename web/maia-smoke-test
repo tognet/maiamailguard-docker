@@ -1,0 +1,260 @@
+#!/usr/bin/env php
+<?php
+/*
+ * maia-smoke-test: can this PHP run the Maia web interface's code?
+ *
+ * Checks, without a database or a browser:
+ *   1. the PHP extensions Maia needs are loaded
+ *   2. every Maia .php file still compiles (php -l)
+ *   3. the libraries load and do a small piece of real work
+ *      (PEAR Log, Mail_mimeDecode, Pager, Net_SMTP, the IMAP client, HTMLPurifier)
+ *   4. Smarty compiles every template of every theme
+ *
+ * Runs at image build, and on demand:
+ *     docker compose exec maia-web maia-smoke-test
+ * Exit status 0 means every check passed. It cannot see problems that only
+ * show with real data (database queries, a login, viewing a message).
+ */
+
+// Child mode: "maia-smoke-test --compile-theme DIR OUTDIR" compiles one theme's
+// templates and prints a JSON result. Each theme gets its own process because
+// the themes ship plugin files that define the same function names.
+if (($argv[1] ?? '') === '--compile-theme') {
+    error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
+    ini_set('display_errors', '1');
+    require_once 'Smarty/Smarty.class.php';
+    $smarty = new Smarty();
+    $smarty->setTemplateDir($argv[2] . '/templates/');
+    $smarty->setCompileDir($argv[3] . '/');
+    $smarty->addPluginsDir([$argv[2] . '/code/']);
+    ob_start();
+    $count = $smarty->compileAllTemplates('.tpl', true);
+    $out = (string) ob_get_clean();
+    preg_match_all('/Error:\s*(.*?)(?:<br>|\n|$)/s', $out, $m);
+    $errors = array_map(fn ($e) => trim(preg_replace('/\s+/', ' ', strip_tags($e))), $m[1]);
+    echo "\nSMOKE-JSON:", json_encode(['count' => (int) $count, 'errors' => array_values(array_filter($errors))]), "\n";
+    exit(0);
+}
+
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+
+$root     = rtrim(getenv('MAIA_ROOT') ?: '/var/www/maia', '/');
+$purifier = rtrim(getenv('MAIA_PURIFIER') ?: '/var/htmlpurifier', '/');
+$tmp      = sys_get_temp_dir() . '/maia-smoke-' . getmypid();
+@mkdir($tmp, 0700, true);
+
+$failed = 0;
+$deprecations = [];
+$warnings = [];
+$expecting_warnings = false;    // set while a check provokes a failure on purpose
+
+// Deprecation notices are hidden in production (php-maia.ini); count them here.
+set_error_handler(function (int $no, string $msg, string $file = '', int $line = 0) use (&$deprecations, &$warnings, &$expecting_warnings): bool {
+    if ($expecting_warnings && !($no & (E_DEPRECATED | E_USER_DEPRECATED))) {
+        return true;
+    }
+    $where = basename(dirname($file)) . '/' . basename($file);
+    if ($no & (E_DEPRECATED | E_USER_DEPRECATED)) {
+        $deprecations["$msg [$where]"] = ($deprecations["$msg [$where]"] ?? 0) + 1;
+    } else {
+        $warnings["$msg [$where:$line]"] = ($warnings["$msg [$where:$line]"] ?? 0) + 1;
+    }
+    return true;
+});
+
+function check(string $name, callable $fn): void
+{
+    global $failed;
+    try {
+        $detail = $fn();
+        printf("  ok    %s%s\n", $name, $detail ? "  ($detail)" : '');
+    } catch (Throwable $e) {
+        $failed++;
+        printf("  FAIL  %s\n        %s\n", $name, $e->getMessage());
+        if (!($e instanceof SmokeFailure)) {         // an error PHP raised, not one of our own checks
+            printf("        %s at %s:%d\n", get_class($e), $e->getFile(), $e->getLine());
+        }
+    }
+}
+
+class SmokeFailure extends RuntimeException
+{
+}
+
+function expect(bool $ok, string $what): void
+{
+    if (!$ok) {
+        throw new SmokeFailure($what);
+    }
+}
+
+function rrmdir(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
+    }
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($it as $f) {
+        $f->isDir() && !$f->isLink() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
+    }
+    @rmdir($dir);
+}
+
+printf("Maia smoke test on PHP %s (%s)\n", PHP_VERSION, PHP_SAPI);
+
+// --- 1. extensions ---------------------------------------------------------
+echo "\nExtensions\n";
+check('required extensions loaded', function () {
+    $need = ['pdo_mysql', 'pdo_pgsql', 'mbstring', 'bcmath', 'gd', 'iconv', 'xml', 'openssl', 'session', 'pcre'];
+    $missing = array_filter($need, fn ($e) => !extension_loaded($e));
+    expect(!$missing, 'missing: ' . implode(', ', $missing));
+    return implode(' ', $need);
+});
+
+// --- 2. every file compiles ------------------------------------------------
+echo "\nMaia source\n";
+check('all .php files compile', function () use ($root) {
+    $files = [];
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if ($f->isFile() && substr($f->getFilename(), -4) === '.php' && strpos($f->getPathname(), '/compiled/') === false) {
+            $files[] = $f->getPathname();
+        }
+    }
+    expect(count($files) > 100, "only " . count($files) . " files found under $root");
+    $bad = [];
+    $noisy = 0;
+    foreach ($files as $file) {
+        $out = [];
+        exec(escapeshellarg(PHP_BINARY) . ' -d display_errors=1 -d error_reporting=-1 -l ' . escapeshellarg($file) . ' 2>&1', $out, $rc);
+        $text = implode(' ', $out);
+        if ($rc !== 0) {
+            $bad[] = substr($file, strlen($root) + 1) . ': ' . trim(preg_replace('/\s+/', ' ', $text));
+        } elseif (stripos($text, 'Deprecated:') !== false) {
+            $noisy++;
+        }
+    }
+    expect(!$bad, count($bad) . " file(s) do not compile:\n          " . implode("\n          ", array_slice($bad, 0, 10)));
+    return count($files) . ' files' . ($noisy ? ", $noisy with compile-time deprecation notices" : '');
+});
+
+// --- 3. libraries ----------------------------------------------------------
+echo "\nLibraries\n";
+check('PEAR Log', function () {
+    require_once 'Log.php';
+    $log = Log::singleton('composite');
+    $log->addChild(Log::singleton('null', '', 'maia'));
+    expect($log->log('smoke test', PEAR_LOG_INFO) !== null, 'log() returned null');
+});
+check('PEAR Mail_mimeDecode', function () {
+    require_once 'Mail/mimeDecode.php';
+    $raw = "From: a@example.com\r\nTo: b@example.com\r\nSubject: =?UTF-8?B?VMOpc3Q=?=\r\nMIME-Version: 1.0\r\n"
+         . "Content-Type: multipart/alternative; boundary=\"BB\"\r\n\r\n"
+         . "--BB\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\ncaf=C3=A9\r\n"
+         . "--BB\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n" . base64_encode('<b>hi</b>') . "\r\n--BB--\r\n";
+    $mail = new Mail_mimeDecode($raw);
+    $s = $mail->decode(['include_bodies' => true, 'decode_bodies' => true, 'decode_headers' => true]);
+    expect(is_object($s) && !($s instanceof PEAR_Error), 'decode() failed');
+    expect(count($s->parts ?? []) === 2, 'expected 2 MIME parts, got ' . count($s->parts ?? []));
+    expect(trim($s->parts[0]->body) === "caf\xC3\xA9", 'quoted-printable body decoded wrongly');
+    expect(trim($s->parts[1]->body) === '<b>hi</b>', 'base64 body decoded wrongly');
+    return '2 parts decoded';
+});
+check('PEAR Pager', function () {
+    require_once 'Pager/Pager.php';
+    $pager = Pager::factory(['mode' => 'Sliding', 'perPage' => 10, 'delta' => 2, 'totalItems' => 95]);
+    expect($pager->numPages() === 10, 'expected 10 pages, got ' . var_export($pager->numPages(), true));
+    expect(is_array($pager->getLinks()), 'getLinks() did not return an array');
+    return '10 pages';
+});
+check('PEAR Net_SMTP', function () {
+    require_once 'Net/SMTP.php';
+    $smtp = new Net_SMTP('127.0.0.1', 1);
+    expect($smtp instanceof Net_SMTP, 'could not create Net_SMTP');
+    $GLOBALS['expecting_warnings'] = true;
+    $r = $smtp->connect(1);                       // nothing listens there
+    $GLOBALS['expecting_warnings'] = false;
+    expect($r instanceof PEAR_Error, 'connect to a closed port did not return a PEAR_Error');
+    return 'connect error handled';
+});
+check('IMAP login client (Net/IMAP.php)', function () {
+    require_once 'Net/IMAP.php';
+    $GLOBALS['auth_imap_timeout'] = 2;
+    $prev = ini_set('error_log', '/dev/null');
+    ini_set('log_errors', '1');
+    $imap = new Net_IMAP('127.0.0.1', 1);         // nothing listens there
+    $r = $imap->login('user', 'pass', false, false);
+    $imap->disconnect();
+    ini_set('log_errors', '0');
+    ini_set('error_log', (string) $prev);
+    expect($r instanceof PEAR_Error, 'login against a closed port did not return a PEAR_Error');
+    return 'connection failure handled';
+});
+check('HTMLPurifier', function () use ($purifier, $tmp) {
+    require_once "$purifier/library/HTMLPurifier.auto.php";
+    $config = HTMLPurifier_Config::createDefault();
+    $config->set('Cache.SerializerPath', $tmp);
+    $clean = (new HTMLPurifier($config))->purify('<p onclick="x()">ok<script>alert(1)</script></p>');
+    expect($clean === '<p>ok</p>', 'unexpected output: ' . $clean);
+    return 'version ' . HTMLPurifier::VERSION;
+});
+
+// --- 4. Smarty and the templates --------------------------------------------
+echo "\nSmarty\n";
+check('Smarty loads', function () {
+    require_once 'Smarty/Smarty.class.php';
+    expect(class_exists('Smarty'), 'class Smarty not defined');
+    return 'version ' . Smarty::SMARTY_VERSION;
+});
+// The themes Maia's database schema offers. Other theme directories shipped
+// upstream (dgm) are unfinished and not selectable, so they are not tested.
+$themes = preg_split('/[\s,]+/', getenv('MAIA_SMOKE_THEMES') ?: 'ocean_surf desert_sand', -1, PREG_SPLIT_NO_EMPTY);
+foreach ($themes as $name) {
+    $theme = "$root/themes/$name";
+    check("templates compile: theme $name", function () use ($theme, $tmp, $root) {
+        expect(is_dir("$theme/templates"), "$theme/templates not found");
+        $out = [];
+        $cmd = escapeshellarg(PHP_BINARY) . ' -d include_path=' . escapeshellarg(get_include_path()) . ' '
+             . escapeshellarg(__FILE__) . ' --compile-theme ' . escapeshellarg($theme) . ' '
+             . escapeshellarg("$tmp/" . basename($theme)) . ' 2>&1';
+        exec($cmd, $out, $rc);
+        $out = array_values(array_filter($out, fn ($l) => strpos($l, ' compiled in ') === false));
+        $text = implode("\n", $out);
+        if (!preg_match('/^SMOKE-JSON:(.*)$/m', $text, $m)) {
+            // the child died: show the PHP error that killed it
+            $tail = trim(preg_replace('/\s+/', ' ', strip_tags(substr($text, -700))));
+            throw new SmokeFailure("compiler stopped (exit $rc): " . str_replace($root . '/', '', $tail));
+        }
+        $r = json_decode($m[1], true);
+        expect(($r['count'] ?? 0) > 0, 'no templates found');
+        $errors = array_map(fn ($e) => str_replace($root . '/', '', $e), $r['errors']);
+        expect(!$errors, count($errors) . " template(s) failed:\n          " . implode("\n          ", array_slice($errors, 0, 8)));
+        return $r['count'] . ' templates';
+    });
+}
+
+rrmdir($tmp);
+
+// --- summary ---------------------------------------------------------------
+if ($warnings) {
+    arsort($warnings);
+    printf("\n%d distinct warning(s) or notice(s) were raised while testing (logged in production):\n", count($warnings));
+    foreach (array_slice($warnings, 0, 8, true) as $msg => $n) {
+        printf("  %4dx %s\n", $n, substr($msg, 0, 200));
+    }
+}
+if ($deprecations) {
+    arsort($deprecations);
+    printf("\n%d distinct deprecation notice(s), %d in total. They are hidden in production and do not\nbreak anything on this PHP version; the most frequent:\n", count($deprecations), array_sum($deprecations));
+    foreach (array_slice($deprecations, 0, 8, true) as $msg => $n) {
+        printf("  %4dx %s\n", $n, substr($msg, 0, 200));
+    }
+}
+
+echo "\n", $failed ? "RESULT: $failed check(s) FAILED on PHP " . PHP_VERSION . "\n" : 'RESULT: all checks passed on PHP ' . PHP_VERSION . "\n";
+exit($failed ? 1 : 0);

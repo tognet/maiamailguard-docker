@@ -1,0 +1,179 @@
+#!/usr/bin/perl
+# Writes the configuration Maia's Perl side needs, from environment variables:
+#
+#   /etc/maia/maia.conf                  for Maia's scripts, starting from
+#                                        upstream's template so every other
+#                                        default is kept
+#   /etc/spamassassin/10_maia_bayes.cf   SpamAssassin's Bayes data in the Maia
+#                                        database (unless MAIA_BAYES_SQL=0)
+#
+# If /etc/maia/maia.local.conf is mounted, its contents (plain Perl assignments,
+# e.g. $learning_options = 3;) are appended to maia.conf, so they override
+# everything else.
+use strict;
+use warnings;
+
+my $template   = '/usr/share/maia/maia.conf.tmpl';
+my $target     = '/etc/maia/maia.conf';
+my $local      = '/etc/maia/maia.local.conf';
+my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
+
+sub env_value {
+    my ($name, $default) = @_;
+    my $v = $ENV{$name};
+    return (defined $v && $v ne '') ? $v : $default;
+}
+
+sub env_bool {
+    my ($name, $default) = @_;
+    my $v = env_value($name);
+    return $default unless defined $v;
+    return scalar($v =~ /^(?:1|true|yes|on)$/i);
+}
+
+# Perl single-quoted string literal.
+sub perl_quote {
+    my ($s) = @_;
+    return 'undef' unless defined $s;
+    $s =~ s/([\\'])/\\$1/g;
+    return "'$s'";
+}
+
+sub integer {
+    my ($name, $default) = @_;
+    my $v = env_value($name, $default);
+    die "maia: $name must be a whole number (got '$v')\n" unless $v =~ /^\d+$/;
+    return $v;
+}
+
+# process-quarantine.pl accepts these names (or 0-8) and nothing else.
+sub pq_log_level {
+    my @names = qw(none error warn info debug debug-worker debug-email debug-sa-info debug-sa-all);
+    my $v = lc env_value('MAIA_PQ_LOG_LEVEL', 'warn');
+    $v = 'warn' if $v eq 'warning';
+    return $v if $v =~ /^[0-8]$/ || grep { $_ eq $v } @names;
+    die "maia: MAIA_PQ_LOG_LEVEL must be one of: @names (or 0-8); got '$v'\n";
+}
+
+# Writes a file only root and the maia group can read (it holds the password).
+sub write_private {
+    my ($path, $content) = @_;
+    my $gid = getgrnam('maia');
+    die "maia: group maia not found\n" unless defined $gid;
+    my $tmp   = "$path.tmp";
+    my $umask = umask(0027);
+    open(my $out, '>', $tmp) or die "maia: cannot write $tmp: $!\n";
+    print $out $content;
+    close($out) or die "maia: cannot write $tmp: $!\n";
+    umask($umask);
+    chown(0, $gid, $tmp) or die "maia: chown $tmp: $!\n";
+    chmod(0640, $tmp);
+    rename($tmp, $path) or die "maia: rename $tmp: $!\n";
+}
+
+# --- Database ---------------------------------------------------------------
+my %db_types = (
+    mysql => 'mysql', mariadb  => 'mysql',
+    pgsql => 'pgsql', pg       => 'pgsql', postgres => 'pgsql', postgresql => 'pgsql',
+);
+my $db_type = $db_types{ lc env_value('MAIA_DB_TYPE', 'mysql') }
+    or die "maia: MAIA_DB_TYPE must be mysql (MariaDB, MySQL) or pgsql (PostgreSQL), not '$ENV{MAIA_DB_TYPE}'\n";
+
+my $db_host = env_value('MAIA_DB_HOST');
+die "maia: MAIA_DB_HOST is not set for this container\n" unless defined $db_host;
+my $db_name = env_value('MAIA_DB_NAME', 'maia');
+for my $part ($db_host, $db_name) {
+    die "maia: database host and name may not contain ';' or spaces\n" if $part =~ /[;\s]/;
+}
+my $db_port = integer('MAIA_DB_PORT', $db_type eq 'mysql' ? 3306 : 5432);
+my $db_user = env_value('MAIA_DB_USER', 'maia');
+my $db_pass = env_value('MAIA_DB_PASSWORD', '');
+
+# maiad and the scripts tell the database type from the driver name in the DSN
+# ("mysql" or "Pg"), so those two spellings matter.
+my $dsn;
+if ($db_type eq 'mysql') {
+    $dsn = "DBI:mysql:database=$db_name;host=$db_host;port=$db_port";
+} else {
+    $dsn = "DBI:Pg:dbname=$db_name;host=$db_host;port=$db_port";
+    my $sslmode = env_value('MAIA_DB_SSLMODE');
+    $dsn .= ";sslmode=$sslmode" if defined $sslmode;
+}
+
+# --- maia.conf ---------------------------------------------------------------
+my $base_url = env_value('MAIA_BASE_URL');
+warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
+    unless defined $base_url;
+
+my %set = (
+    dsn                    => perl_quote($dsn),
+    username               => perl_quote($db_user),
+    password               => perl_quote($db_pass),
+    script_dir             => perl_quote('/var/lib/maia/scripts'),
+    sa_learn               => perl_quote('/usr/bin/sa-learn'),
+    address_rewriting_type => integer('MAIA_ADDRESS_REWRITING_TYPE', 0),
+    routing_domain         => perl_quote(env_value('MAIA_ROUTING_DOMAIN', '')),
+    auth_method            => perl_quote(env_value('MAIA_AUTH_METHOD', 'internal')),
+    pid_dir                => perl_quote('/run/maia'),
+    log_dir                => perl_quote('console'),     # process-quarantine logs to stdout
+    pq_log_level           => perl_quote(pq_log_level()),
+    key_file               => perl_quote(env_value('MAIA_KEY_FILE')),
+    base_url               => perl_quote(defined $base_url ? $base_url : 'http://example.com/'),
+    template_dir           => perl_quote('/var/lib/maia/templates/'),
+);
+
+open(my $in, '<', $template) or die "maia: cannot read $template: $!\n";
+my $conf = do { local $/; <$in> };
+close($in);
+
+for my $key (sort keys %set) {
+    my $line = "\$$key = $set{$key};";
+    # Replace the first assignment of this variable in the template; later
+    # duplicates (the template has some) are removed so ours wins.
+    my $seen = 0;
+    $conf =~ s{^\$\Q$key\E\s*=[^\n]*$}{ $seen++ ? "# (replaced above)" : $line }gme;
+    $conf .= "\n$line\n" unless $seen;
+}
+
+if (-e $local) {
+    open(my $lf, '<', $local) or die "maia: cannot read $local: $!\n";
+    my $extra = do { local $/; <$lf> };
+    close($lf);
+    $conf .= "\n# --- from $local ---\n$extra\n";
+}
+$conf .= "\n1;\n";
+
+write_private($target,
+    "# Generated at container start by maia-write-conf. Do not edit;\n"
+  . "# put extra settings in $local instead.\n\n" . $conf);
+
+# --- SpamAssassin: Bayes data in the Maia database ---------------------------
+# Upstream's schema already holds SpamAssassin's Bayes tables. Keeping the data
+# there is what lets the scripts that learn (here) and the filter that scores
+# (another container) share it. SpamAssassin reads this file before local.cf,
+# so a local.cf of your own can still override any line.
+if (env_bool('MAIA_BAYES_SQL', 1)) {
+    # Without an override SpamAssassin files Bayes data under the Unix account
+    # it runs as, which upstream names "maia". Every scanner and this container
+    # must agree on the name.
+    my $bayes_user = env_value('MAIA_BAYES_USER', 'maia');
+    die "maia: MAIA_BAYES_USER may only contain letters, digits and . _ \@ -\n"
+        unless $bayes_user =~ /^[A-Za-z0-9._\@-]+$/;
+
+    my $module = $db_type eq 'mysql' ? 'MySQL' : 'PgSQL';
+    # In SpamAssassin's configuration "#" starts a comment unless escaped.
+    (my $sa_pass = $db_pass) =~ s/#/\\#/g;
+    (my $sa_user = $db_user) =~ s/#/\\#/g;
+
+    write_private($bayes_file, join("\n",
+        '# Generated at container start by maia-write-conf (MAIA_BAYES_SQL, MAIA_BAYES_USER).',
+        'use_bayes 1',
+        "bayes_store_module Mail::SpamAssassin::BayesStore::$module",
+        "bayes_sql_dsn $dsn",
+        "bayes_sql_username $sa_user",
+        "bayes_sql_password $sa_pass",
+        "bayes_sql_override_username $bayes_user",
+        ''));
+} elsif (-e $bayes_file) {
+    unlink($bayes_file) or die "maia: cannot remove $bayes_file: $!\n";
+}

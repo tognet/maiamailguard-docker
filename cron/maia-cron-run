@@ -1,0 +1,47 @@
+#!/bin/sh
+# maia-cron-run SCRIPT [ARGS...]
+#
+# Runs /var/lib/maia/scripts/SCRIPT as user "maia". From cron, its output goes to
+# the container log, each line prefixed with the script name; run by hand (e.g.
+# "docker compose exec maia-cron maia-cron-run stats-snapshot.pl"), it prints to
+# the terminal. The exit status is the script's.
+set -u
+
+if [ "$#" -lt 1 ]; then
+    echo "usage: maia-cron-run SCRIPT [ARGS...]" >&2
+    exit 2
+fi
+name=$1
+shift
+case "$name" in
+    "" | *[!A-Za-z0-9._-]*) echo "maia-cron-run: give a script name only, e.g. stats-snapshot.pl" >&2; exit 2 ;;
+esac
+script=/var/lib/maia/scripts/$name
+if [ ! -f "$script" ]; then
+    echo "maia-cron-run: no such script: $name" >&2
+    exit 2
+fi
+
+# Not on a terminal: we were started by cron, so write to the container log.
+if [ ! -t 1 ] && [ -w /proc/1/fd/1 ]; then
+    exec >/proc/1/fd/1 2>&1
+fi
+
+# send-quarantine-reminders.pl opens its template by the name stored in Maia's
+# System Configuration; a bare "reminder.tpl" (the default) is found from here.
+cd /var/lib/maia/templates
+
+status_file=$(mktemp)
+{
+    setpriv --reuid=maia --regid=maia --init-groups \
+        env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+        "$script" "$@" 2>&1
+    echo "$?" >"$status_file"
+} | sed -u "s|^|[$name] |"
+status=$(cat "$status_file")
+rm -f "$status_file"
+
+if [ "$status" != 0 ]; then
+    echo "[$name] exited with status $status"
+fi
+exit "$status"
