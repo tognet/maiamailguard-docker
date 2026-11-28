@@ -151,15 +151,21 @@ COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
 COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
-     web/maia-create-admin /usr/local/bin/
+     web/maia-create-admin web/maia-mail-check /usr/local/bin/
+COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
+COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
+COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
-               /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin; \
-    chmod 0644 /usr/local/lib/maia/create-admin.php; \
-    php -l /usr/local/lib/maia/create-admin.php; \
+               /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
+               /usr/local/bin/maia-mail-check; \
+    for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
+        chmod 0644 "/usr/local/lib/maia/$f"; \
+        php -l "/usr/local/lib/maia/$f"; \
+    done; \
     \
     install -m 0644 /tmp/mimeDecode.php \
         "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
@@ -239,6 +245,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Template, Data::UUID        send-quarantine-digests.pl
 #   Text::CSV, Net::LDAP        maiadbtool.pl
 #   Crypt::CBC + Blowfish       process-quarantine.pl, only with $key_file
+#   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
 #   Net::SMTP, POSIX, Digest::MD5, Getopt::Long, Time::HiRes: core Perl
 # The mariadb and psql command-line clients load upstream's schema into an empty
 # database (maia-db-init), the way upstream's installer does.
@@ -248,6 +255,7 @@ RUN set -eux; \
         perl \
         libdbi-perl libdbd-mysql-perl libdbd-pg-perl \
         mariadb-client-core postgresql-client \
+        libio-socket-ssl-perl libauthen-sasl-perl \
         spamassassin \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
@@ -263,21 +271,26 @@ RUN set -eux; \
 
 COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
-COPY perl/MaiaDocker.pm /usr/local/lib/maia/MaiaDocker.pm
+COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
 COPY perl/maia-db-init /usr/local/bin/maia-db-init
 
 RUN set -eux; \
-    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm; \
-    chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init; \
+    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm; \
+    chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
+               /usr/local/lib/maia/maia-apply-script-fixes; \
+    # This image's one change to upstream's scripts (described in the script).
+    /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
     perl -c /usr/local/sbin/maia-write-conf; \
     perl -c /usr/local/bin/maia-db-init; \
     command -v mariadb psql; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
-             Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes; do \
+             Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
+             IO::Socket::SSL Authen::SASL; do \
         perl -M"$m" -e 1; \
     done; \
+    perl -I/usr/local/lib/maia -MMaiaMail -e 1; \
     command -v sa-learn
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,13 @@ x-maia-environment: &maia-environment
   MAIA_DB_HOST: maia-database
   MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
   MAIA_BASE_URL: ${MAIA_BASE_URL:?Set MAIA_BASE_URL in .env}
+  # Optional: a mail server with encryption and a login for the mail Maia
+  # writes itself. Left empty, that mail goes the way rescued mail does.
+  MAIA_SMTP_HOST: ${MAIA_SMTP_HOST:-}
+  MAIA_SMTP_PORT: ${MAIA_SMTP_PORT:-}
+  MAIA_SMTP_SECURITY: ${MAIA_SMTP_SECURITY:-}
+  MAIA_SMTP_USER: ${MAIA_SMTP_USER:-}
+  MAIA_SMTP_PASSWORD: ${MAIA_SMTP_PASSWORD:-}
   TZ: ${TZ:-UTC}
 
 x-maia-cron-build: &maia-cron-build

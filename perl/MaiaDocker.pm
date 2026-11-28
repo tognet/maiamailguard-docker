@@ -5,7 +5,7 @@ use strict;
 use warnings;
 use Exporter 'import';
 
-our @EXPORT_OK = qw(env_value env_bool env_integer db_settings);
+our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings);
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.
 sub env_value {
@@ -26,6 +26,22 @@ sub env_integer {
     my $v = env_value($name, $default);
     die "maia: $name must be a whole number (got '$v')\n" unless $v =~ /^\d+$/;
     return $v;
+}
+
+# env_secret NAME: the value of NAME, or else the contents of the file named by
+# NAME_FILE (Docker-secret style), or else undef.
+sub env_secret {
+    my ($name) = @_;
+    my $value = env_value($name);
+    return $value if defined $value;
+    my $file = env_value("${name}_FILE");
+    return undef unless defined $file;
+    open(my $fh, '<', $file) or die "maia: cannot read ${name}_FILE ($file): $!\n";
+    local $/;
+    $value = <$fh>;
+    close($fh);
+    $value =~ s/[\r\n]+\z//;
+    return $value;
 }
 
 # db_settings(): the database this container uses, as a hash reference:
@@ -49,14 +65,7 @@ sub db_settings {
         die "maia: database host and name may not contain ';' or spaces\n" if $part =~ /[;\s]/;
     }
 
-    my $password = env_value('MAIA_DB_PASSWORD');
-    if (!defined $password && defined(my $file = env_value('MAIA_DB_PASSWORD_FILE'))) {
-        open(my $fh, '<', $file) or die "maia: cannot read MAIA_DB_PASSWORD_FILE ($file): $!\n";
-        local $/;
-        $password = <$fh>;
-        close($fh);
-        $password =~ s/[\r\n]+\z//;
-    }
+    my $password = env_secret('MAIA_DB_PASSWORD');
 
     my %db = (
         type     => $type,

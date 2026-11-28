@@ -12,6 +12,7 @@ fi
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env
+maia_smtp_env
 
 # Mail templates: Maia's own, plus any *.tpl from a folder mounted at
 # /etc/maia/templates.

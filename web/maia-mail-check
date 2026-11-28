@@ -1,0 +1,21 @@
+#!/bin/sh
+# maia-mail-check [--path /URL-PATH] [--send ADDRESS | --send-rescue ADDRESS]
+#
+# Shows where the web interface sends mail and checks the settings:
+#   - mail it writes itself (the password mail for a new account), which goes
+#     through the MAIA_SMTP_* server if one is set
+#   - rescued mail, which always goes to the server in System Configuration
+#
+#   docker compose exec maia-web maia-mail-check
+#   docker compose exec maia-web maia-mail-check --send you@example.org
+#
+# --send delivers a test message the first way, --send-rescue the second way.
+# The maia-cron container has a command of the same name for digests and
+# reminders.
+set -e
+
+. /usr/local/lib/maia/common.sh
+maia_file_env MAIA_DB_PASSWORD
+maia_file_env MAIA_SMTP_PASSWORD
+
+exec php /usr/local/lib/maia/mail-check.php "$@"

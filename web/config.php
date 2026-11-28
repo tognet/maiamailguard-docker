@@ -131,6 +131,33 @@ if ($maia_env('MAIA_POP3_HOST') !== null) {
     );
 }
 
+// --- Outgoing mail -----------------------------------------------------------
+// Without MAIA_SMTP_HOST all mail goes the way upstream sends it: plain SMTP to
+// the server in Maia's System Configuration. With it, mail the web interface
+// writes itself (new-account passwords) goes through this server, with
+// STARTTLS (the default), SSL or no encryption, and an optional login. Rescued
+// mail keeps using the System Configuration server. See web-smtp.php.
+if ($maia_env('MAIA_SMTP_HOST') !== null) {
+    $maia_smtp_security = strtolower($maia_env('MAIA_SMTP_SECURITY', 'starttls'));
+    $maia_smtp = [
+        'host'      => $maia_env('MAIA_SMTP_HOST'),
+        'security'  => $maia_smtp_security,
+        'port'      => (int) $maia_env(
+            'MAIA_SMTP_PORT',
+            ['none' => '25', 'starttls' => '587', 'ssl' => '465'][$maia_smtp_security] ?? '587'
+        ),
+        'user'      => $maia_env('MAIA_SMTP_USER', ''),
+        'password'  => $maia_env('MAIA_SMTP_PASSWORD', ''),
+        'verify'    => $maia_env_bool('MAIA_SMTP_TLS_VERIFY', true),
+        'ca_file'   => $maia_env('MAIA_SMTP_CA_FILE', ''),
+        'peer_name' => $maia_env('MAIA_SMTP_TLS_PEER_NAME', ''),
+        'helo'      => $maia_env('MAIA_SMTP_HELO', ''),
+        'timeout'   => (int) $maia_env('MAIA_SMTP_TIMEOUT', '30'),
+    ];
+    unset($maia_smtp_security);
+    require_once ((string) getenv('MAIA_LIB_DIR') ?: '/usr/local/lib/maia') . '/web-smtp.php';
+}
+
 unset($maia_env, $maia_env_bool, $maia_db_host, $maia_db_type, $maia_script, $maia_path, $maia_instance_prefix);
 
 // --- Local overrides -------------------------------------------------------
