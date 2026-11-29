@@ -1,0 +1,14 @@
+# Settings for the Maia database container. Debian's own defaults are in
+# 50-server.cnf. To add or change settings, mount a file into
+# /etc/mysql/mariadb.conf.d/ with a name that sorts after this one.
+
+[mariadbd]
+# Reachable from the other containers. (Debian's default is this host only.)
+bind-address = 0.0.0.0
+
+# No reverse DNS lookup for every connection.
+skip-name-resolve
+
+# The largest message Maia can keep in quarantine. MariaDB's own default is
+# 16M. MAIA_DB_MAX_PACKET on the container changes it.
+max_allowed_packet = 64M

@@ -5,3 +5,7 @@ tests
 examples
 *.md
 LICENSE
+compose.yaml
+.env
+.env.example
+.gitignore

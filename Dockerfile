@@ -1,17 +1,21 @@
 # Maia Mailguard 1.0.5 container images, all built from one shared base.
 #
 #   base          Debian, Maia's shared data, start-up helpers
+#   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
 #   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
 #   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
 #      └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
 #
 # Build one image by naming its stage:
-#   docker build --target maia-web  -t maia-web  .
-#   docker build --target maia-cron -t maia-cron .
-#   docker build --target maia-scan -t maia-scan .
+#   docker build --target maia-database -t maia-database .
+#   docker build --target maia-web      -t maia-web      .
+#   docker build --target maia-cron     -t maia-cron     .
+#   docker build --target maia-scan     -t maia-scan     .
 #
-# All work with MariaDB/MySQL and with PostgreSQL (MAIA_DB_TYPE at run time).
+# maia-web, maia-cron and maia-scan work with MariaDB/MySQL and with PostgreSQL
+# (MAIA_DB_TYPE at run time); maia-database is for those who do not already
+# run a database server.
 
 ARG DEBIAN_TAG=trixie-slim
 
@@ -79,6 +83,51 @@ RUN set -eux; \
     test -r /var/lib/maia/templates/digest.tpl; \
     test -s /usr/share/maia/schema/maia-mysql.sql; \
     test -s /usr/share/maia/schema/maia-pgsql.sql
+
+# ---------------------------------------------------------------------------
+# maia-database: MariaDB for Maia
+# ---------------------------------------------------------------------------
+FROM base AS maia-database
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Debian 13's own MariaDB (the 11.8 series), the server upstream's Debian
+# installer sets up. Perl's DBI driver is for maia-db-init, which this
+# container runs by itself at every start.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends mariadb-server libdbd-mysql-perl; \
+    rm -rf /var/lib/apt/lists/*; \
+    # The package creates a database at install time. It is not used: every
+    # data volume gets its own at first start.
+    rm -rf /var/lib/mysql; \
+    install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld
+
+COPY perl/MaiaDocker.pm /usr/local/lib/maia/MaiaDocker.pm
+COPY perl/maia-db-init /usr/local/bin/maia-db-init
+COPY database/maia.cnf /etc/mysql/mariadb.conf.d/99-maia.cnf
+COPY database/entrypoint.sh /usr/local/bin/maia-database-entrypoint
+COPY database/maia-database-healthcheck /usr/local/bin/maia-database-healthcheck
+
+RUN set -eux; \
+    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /etc/mysql/mariadb.conf.d/99-maia.cnf; \
+    chmod 0755 /usr/local/bin/maia-db-init /usr/local/bin/maia-database-entrypoint \
+               /usr/local/bin/maia-database-healthcheck; \
+    perl -c /usr/local/bin/maia-db-init; \
+    perl -MDBD::mysql -e 1; \
+    mariadbd --version; \
+    # The configuration, ours included, parses.
+    mariadbd --user=mysql --help --verbose >/dev/null
+
+EXPOSE 3306
+VOLUME ["/var/lib/mysql"]
+STOPSIGNAL SIGTERM
+
+# Healthy only once the server is up for real and Maia's schema is in place.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
+    CMD ["maia-database-healthcheck"]
+
+ENTRYPOINT ["maia-database-entrypoint"]
 
 # ---------------------------------------------------------------------------
 # maia-web: the web interface

@@ -8,7 +8,8 @@
 #   - If it holds all of them, changes nothing.
 #   - If it holds only some, stops with an explanation and changes nothing.
 #
-# Safe to run at every start. Typical use is a run-once service:
+# Safe to run at every start. The maia-database container runs it by itself
+# before it accepts connections; for a database server of your own, run it once:
 #   docker compose run --rm maia-cron maia-db-init
 #
 # Starting values, written only when the schema is loaded (all optional; they
@@ -48,7 +49,8 @@ while (1) {
     if (time >= $deadline) {
         die "maia-db-init: could not connect to the database within $wait seconds: $DBI::errstr\n";
     }
-    say_log("waiting for the database at $db->{host}:$db->{port} ...") unless $told++;
+    say_log('waiting for the database' . (defined $db->{socket} ? '' : " at $db->{host}:$db->{port}") . ' ...')
+        unless $told++;
     sleep 2;
 }
 $dbh->{RaiseError} = 1;
@@ -114,9 +116,10 @@ my $status;
         # The schema arrives on standard input, as in upstream's installer
         # ("mysql maia < maia-mysql.sql"); the client stops at the first error.
         open(STDIN, '<', $schema) or die "maia-db-init: cannot read $schema: $!\n";
-        @command = ('mariadb', '--protocol=tcp', "--host=$db->{host}", "--port=$db->{port}",
-                    "--user=$db->{user}", '--skip-ssl-verify-server-cert', '--batch',
-                    "--database=$db->{name}");
+        my @where = defined $db->{socket}
+            ? ("--socket=$db->{socket}")
+            : ('--protocol=tcp', "--host=$db->{host}", "--port=$db->{port}", '--skip-ssl-verify-server-cert');
+        @command = ('mariadb', @where, "--user=$db->{user}", '--batch', "--database=$db->{name}");
     } else {
         $ENV{PGPASSWORD} = $db->{password};
         $ENV{PGSSLMODE}  = $db->{sslmode} if defined $db->{sslmode};
@@ -170,15 +173,21 @@ if (%seed) {
 # (Disconnect first: that also releases the lock.)
 $dbh->disconnect;
 
-say_log("loading SpamAssassin's rule names (load-sa-rules.pl)");
-my $rules = system('setpriv', '--reuid=maia', '--regid=maia', '--init-groups',
-                   'env', '-i', 'HOME=/var/lib/maia', 'LANG=C.UTF-8',
-                   'PATH=/usr/local/bin:/usr/bin:/bin',
-                   '/var/lib/maia/scripts/load-sa-rules.pl');
-if ($rules != 0) {
-    warn "maia-db-init: load-sa-rules.pl failed. The database is ready all the same; run\n"
-       . "  maia-cron-run load-sa-rules.pl\n"
-       . "in the maia-cron container once the cause is fixed.\n";
+my $rules_script = '/var/lib/maia/scripts/load-sa-rules.pl';
+if (-x $rules_script) {
+    say_log("loading SpamAssassin's rule names (load-sa-rules.pl)");
+    my $rules = system('setpriv', '--reuid=maia', '--regid=maia', '--init-groups',
+                       'env', '-i', 'HOME=/var/lib/maia', 'LANG=C.UTF-8',
+                       'PATH=/usr/local/bin:/usr/bin:/bin', $rules_script);
+    if ($rules != 0) {
+        warn "maia-db-init: load-sa-rules.pl failed. The database is ready all the same; run\n"
+           . "  maia-cron-run load-sa-rules.pl\n"
+           . "in the maia-cron container once the cause is fixed.\n";
+    }
+} else {
+    # The maia-database image has no SpamAssassin; the mail filter loads the
+    # rule names when it starts.
+    say_log("SpamAssassin's rule names will be loaded by the mail filter (maia-scan)");
 }
 
 say_log("done");

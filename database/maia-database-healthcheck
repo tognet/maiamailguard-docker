@@ -1,0 +1,8 @@
+#!/bin/sh
+# Container health check: the real server (not the one used during set-up) is
+# running and the Maia account can read Maia's configuration table.
+. /usr/local/lib/maia/common.sh
+maia_file_env MAIA_DB_PASSWORD
+MYSQL_PWD=${MAIA_DB_PASSWORD:-} exec mariadb --socket=/run/mysqld/mysqld.sock \
+    --user="${MAIA_DB_USER:-maia}" --batch --skip-column-names \
+    -e 'SELECT id FROM maia_config WHERE id = 0' "${MAIA_DB_NAME:-maia}" >/dev/null 2>&1

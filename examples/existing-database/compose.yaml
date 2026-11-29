@@ -1,6 +1,6 @@
-# Maia Mailguard's web interface and maintenance scripts, with a database
-# server you already run (MariaDB, MySQL or PostgreSQL) that already holds
-# Maia's tables.
+# Maia Mailguard with a database server you already run (MariaDB, MySQL or
+# PostgreSQL) that already holds Maia's tables, in place of the maia-database
+# container of the standard compose.yaml.
 #
 #   cp maia.env.example maia.env      and edit maia.env
 #   docker compose build

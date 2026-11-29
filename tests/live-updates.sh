@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/live-updates.sh
 #
-# Starts the MariaDB example complete with the mail filter, the way a new
+# Starts the standard compose.yaml complete with the mail filter, the way a new
 # installation starts: freshclam downloads ClamAV's real signatures and
 # sa-update fetches SpamAssassin's current rules. Then hands the filter the
 # EICAR test file and expects to find it in the virus quarantine.
@@ -15,15 +15,16 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export MAIA_WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 export MAIA_CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 export MAIA_SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
+export MAIA_DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 
-cd "$root/examples/mariadb"
+cd "$root"
 cp .env.example .env
 # The test talks to the filter from this host, which the container sees as an
 # address in Docker's private range.
 sed -i 's|^MAIA_SCAN_ALLOW=.*|MAIA_SCAN_ALLOW=172.16.0.0/12 192.168.0.0/16 10.0.0.0/8|' .env
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$root/examples/mariadb/.env"
+    rm -f "$root/.env"
 }
 trap cleanup EXIT
 
@@ -50,7 +51,7 @@ esac
 
 # An account with a real protection level (a new Maia account lets everything
 # through), then the EICAR test file for it.
-sql() { docker compose exec -T maia-database mariadb --batch --skip-column-names -h 127.0.0.1 -u maia -pchange-this-password maia; }
+sql() { docker compose exec -T maia-database mariadb --batch --skip-column-names maia; }
 docker compose exec -T maia-web maia-create-admin admin@example.org >/dev/null
 sql <<'SQL'
 UPDATE policy SET virus_lover = 'N', bypass_virus_checks = 'N'
