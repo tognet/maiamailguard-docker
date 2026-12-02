@@ -1,8 +1,11 @@
 # Maia Mailguard, complete, on one host: inbound mail server, mail filter,
 # database, web interface and maintenance scripts.
 #
+#   ./maia-setup              asks a few questions, writes .env, offers to start
+#
+# or by hand:
+#
 #   cp .env.example .env      and edit .env
-#   docker compose build
 #   docker compose up -d
 #
 # then log in at /maia/login.php?super=register; the README's quick start has
@@ -18,7 +21,7 @@
 # Running only some of it on a host, or spreading it over several hosts:
 #   - COMPOSE_PROFILES in .env lists what runs on this host
 #   - compose.multihost.yaml publishes the ports the other hosts need
-# The README explains both, and examples/ has .env files for common layouts.
+# maia-setup writes both from its first question; the README explains them.
 #
 # Every line of .env is also handed to the containers, so any setting from the
 # README can go there.

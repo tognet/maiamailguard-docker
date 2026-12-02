@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+# tests/setup.sh
+#
+# maia-setup, without Docker: what it writes for each layout, what it refuses,
+# what it keeps when run again, and its plain-text questions answered through
+# a pipe. Everything runs once for each shell found on this machine that
+# /bin/sh could be: dash, bash and BusyBox's sh.
+#
+# (The menus need a terminal and are not covered here. tests/compose.sh
+# starts containers from files this tool wrote.)
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+failures=0
+note() { printf '\n=== %s\n' "$*"; }
+ok()   { printf 'ok   - %s\n' "$*"; }
+fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+shell=()
+# setup ARGS...: maia-setup under the shell being tested.
+setup() { "${shell[@]}" "$root/maia-setup" "$@"; }
+
+# A stand-in for Docker that only notes what it is asked to do, so that
+# starting the containers can be tested without starting any.
+#   DOCKER_LOG      where it writes each call and the folder it was made in
+#   DOCKER_COMPOSE  "missing": behave like a host without Docker Compose
+#   DOCKER_UP       exit status of "docker compose up -d"
+stub=$work/stub
+mkdir -p "$stub"
+cat >"$stub/docker" <<'STUB'
+#!/bin/sh
+echo "docker $* (in $PWD)" >>"${DOCKER_LOG:-/dev/null}"
+case "$*" in
+    "compose version") [ "${DOCKER_COMPOSE:-}" = missing ] && exit 1; exit 0 ;;
+    "compose up -d") exit "${DOCKER_UP:-0}" ;;
+esac
+exit 0
+STUB
+chmod +x "$stub/docker"
+export PATH="$stub:$PATH"
+# new_host NAME: an empty folder with the Compose files, as a checkout has them.
+new_host() {
+    local dir=$work/$1
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
+    echo "$dir"
+}
+# value FILE NAME: the value of that setting in a .env, quotes removed.
+value() { sed -n "s/^$2=//p" "$1" | sed -e "s/^'\(.*\)'\$/\1/"; }
+# expect TEXT FILE NAME WANT
+expect() {
+    local got
+    got=$(value "$2" "$3")
+    if [ "$got" = "$4" ]; then ok "$1"; else fail "$1: $3 is '$got', expected '$4'"; fi
+}
+# refused TEXT PATTERN ARGS...: maia-setup must fail and say PATTERN.
+refused() {
+    local text=$1 pattern=$2 out
+    shift 2
+    if out=$(setup "$@" 2>&1); then
+        fail "$text: accepted"
+    elif grep -q -e "$pattern" <<<"$out"; then
+        ok "$text"
+    else
+        fail "$text: refused, but said: $(tail -n 2 <<<"$out")"
+    fi
+}
+
+run_suite() {
+    local host out pw before
+    # What a complete installation needs to be told when nothing can be derived.
+    local all=(MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia)
+
+    note "[${shell[*]}] nothing is written until every answer is there"
+    host=$(new_host missing)
+    out=$(setup --yes --dir "$host" MAIA_DIR="$host/opt" 2>&1) && fail "setup without answers succeeded"
+    if grep -q '^  MAIA_MX_HOSTNAME$' <<<"$out" && grep -q '^  MAIA_BASE_URL$' <<<"$out" \
+            && ! grep -q 'MAIA_MAIL_DOMAIN' <<<"$out" && [ ! -e "$host/.env" ] && [ ! -e "$host/opt" ]; then
+        ok "the missing answers are named, without those that follow from them, and nothing is written"
+    else
+        fail "missing answers: $out"
+    fi
+
+    note "[${shell[*]}] everything on one host"
+    host=$(new_host all)
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" >"$host/out" 2>&1; then
+        ok "setup with two answers"
+    else
+        fail "setup with two answers"; cat "$host/out"
+    fi
+    expect "all five parts" "$host/.env" COMPOSE_PROFILES database,mx,scan,web,cron
+    expect "the mail domain follows from the server's name" "$host/.env" MAIA_MAIL_DOMAIN example.com
+    expect "the final mail server follows from the domain" "$host/.env" MAIA_DELIVER_HOST mail.example.com
+    expect "logins through IMAP" "$host/.env" MAIA_AUTH_METHOD imap
+    expect "the IMAP server follows from the final mail server" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.com
+    expect "the full address as login name" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 4
+    expect "outgoing mail through the final mail server" "$host/.env" MAIA_SMTP_HOST mail.example.com
+    expect "STARTTLS port" "$host/.env" MAIA_SMTP_PORT 587
+    expect "the sender follows from the domain" "$host/.env" MAIA_ADMIN_EMAIL postmaster@example.com
+    pw=$(value "$host/.env" MAIA_DB_PASSWORD)
+    if [[ "$pw" =~ ^[A-Za-z0-9]{32}$ ]]; then ok "a database password of 32 letters and digits was made up"; else fail "database password: '$pw'"; fi
+    if grep -q -e '^COMPOSE_FILE=' -e '^MAIA_DB_HOST=' -e '^MAIA_INTERNAL_ADDRESS=' "$host/.env"; then
+        fail "settings for other hosts in a one-host .env"
+    else
+        ok "nothing about other hosts or a database elsewhere"
+    fi
+    if [ "$(stat -c %a "$host/.env")" = 600 ]; then ok ".env is readable by its owner only"; else fail ".env has mode $(stat -c %a "$host/.env")"; fi
+    if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron mx scan spamassassin templates tls web " ]; then
+        ok "the folder for your own files is there, with a part for each container"
+    else
+        fail "folders: $(ls "$host/opt" 2>&1 | tr '\n' ' ')"
+    fi
+    if grep -q 'login.php?super=register' "$host/out" && grep -q 'MX record at mx.example.com' "$host/out"; then
+        ok "the next steps are named"
+    else
+        fail "next steps:"; cat "$host/out"
+    fi
+
+    note "[${shell[*]}] run again"
+    before=$(cat "$host/.env")
+    out=$(setup --yes --no-up --dir "$host" 2>&1)
+    if [ "$(cat "$host/.env")" = "$before" ] && grep -q 'left as it is' <<<"$out" && ! ls "$host"/.env.bak-* >/dev/null 2>&1; then
+        ok "with no new answer the file is left as it is, and no backup is made"
+    else
+        fail "a second run without changes: $out"
+    fi
+    printf '\n# why the Bayes name is what it is\nMAIA_BAYES_USER=vscan\n#MAIA_WEB_LISTEN=127.0.0.1:8080\nMAIA_MX_LISTEN=0.0.0.0:2525\n' >>"$host/.env"
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 MAIA_SMTP_SECURITY=ssl MAIA_PQ_LOG_LEVEL=info >/dev/null 2>&1 || fail "second run with new answers"
+    expect "a new answer is taken" "$host/.env" MAIA_DELIVER_PORT 10025
+    expect "the port follows the kind of encryption" "$host/.env" MAIA_SMTP_PORT 465
+    expect "the database password is kept" "$host/.env" MAIA_DB_PASSWORD "$pw"
+    expect "a setting of your own is kept" "$host/.env" MAIA_BAYES_USER vscan
+    expect "another setting of your own is kept" "$host/.env" MAIA_MX_LISTEN 0.0.0.0:2525
+    expect "a setting the tool does not ask about can be given" "$host/.env" MAIA_PQ_LOG_LEVEL info
+    if grep -B1 '^MAIA_BAYES_USER=' "$host/.env" | grep -q '^# why the Bayes name'; then ok "with the comment above it"; else fail "the comment above MAIA_BAYES_USER is gone"; fi
+    if [ "$(ls "$host"/.env.bak-* 2>/dev/null | wc -l)" = 1 ]; then ok "the previous .env is kept as a backup"; else fail "backups: $(ls -a "$host")"; fi
+    before=$(cat "$host/.env")
+    setup --yes --no-up --dir "$host" >/dev/null 2>&1
+    setup --yes --no-up --dir "$host" >/dev/null 2>&1
+    if [ "$(cat "$host/.env")" = "$before" ]; then ok "further runs change nothing"; else fail "the file keeps changing from run to run"; fi
+
+    note "[${shell[*]}] starting from a copy of .env.example"
+    host=$(new_host example)
+    cp "$root/.env.example" "$host/.env"
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" >/dev/null 2>&1; then
+        ok "a copy of .env.example is accepted as it is"
+    else
+        fail "a copy of .env.example is not accepted"
+    fi
+    pw=$(value "$host/.env" MAIA_DB_PASSWORD)
+    if [[ "$pw" =~ ^[A-Za-z0-9]{32}$ ]]; then ok "its placeholder password is replaced"; else fail "the placeholder password stayed: '$pw'"; fi
+
+    note "[${shell[*]}] passwords"
+    host=$(new_host secrets)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" MAIA_SMTP_USER=maia 'MAIA_SMTP_PASSWORD=p@ss w#rd$1 "x"' >/dev/null 2>&1 || fail "setup with a password"
+    if grep -q -F "MAIA_SMTP_PASSWORD='p@ss w#rd\$1 \"x\"'" "$host/.env"; then
+        ok "a password with spaces, #, \$ and \" is written in single quotes"
+    else
+        fail "password line: $(grep '^MAIA_SMTP_PASSWORD' "$host/.env")"
+    fi
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 >/dev/null 2>&1
+    expect "and read back unchanged on the next run" "$host/.env" MAIA_SMTP_PASSWORD 'p@ss w#rd$1 "x"'
+    refused "a password with a single quote" "single quote" --yes --print --dir "$host" "MAIA_SMTP_PASSWORD=it's"
+    refused "a login without a password" "MAIA_SMTP_PASSWORD" --yes --print --dir "$(new_host nopw)" "${all[@]}" MAIA_SMTP_USER=maia
+
+    note "[${shell[*]}] answers that cannot be used"
+    host=$(new_host bad)
+    refused "a mail server name without a dot" "MAIA_MX_HOSTNAME.*full name" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx MAIA_BASE_URL=https://x.example.com
+    refused "a web address without http" "MAIA_BASE_URL.*web address" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=mailcp.example.com/maia
+    refused "a port out of range" "MAIA_DELIVER_PORT.*port number" --yes --print --dir "$host" "${all[@]}" MAIA_DELIVER_PORT=70000
+    refused "an unknown kind of encryption" "MAIA_SMTP_SECURITY must be one of" --yes --print --dir "$host" "${all[@]}" MAIA_SMTP_SECURITY=tls
+    refused "an unknown part" "COMPOSE_PROFILES.*not one of" --yes --print --dir "$host" "${all[@]}" COMPOSE_PROFILES=web,mail
+    refused "a sender that is no address" "MAIA_ADMIN_EMAIL.*e-mail address" --yes --print --dir "$host" "${all[@]}" MAIA_ADMIN_EMAIL=postmaster
+    refused "an unknown time zone" "TZ.*time zone" --yes --print --dir "$host" "${all[@]}" TZ=Mars/Olympus
+    refused "a size that is none" "MAIA_MESSAGE_SIZE_LIMIT.*size" --yes --print --dir "$host" "${all[@]}" MAIA_MESSAGE_SIZE_LIMIT=big
+    refused "a folder that is not a full path" "MAIA_DIR.*full path" --yes --print --dir "$host" "${all[@]}" MAIA_DIR=maia
+    refused "an unknown option" "unknown option" --frobnicate
+    refused "a folder without compose.yaml" "no compose.yaml" --yes --dir "$work"
+    if [ ! -e "$host/.env" ]; then ok "--print and refused runs write nothing"; else fail "a .env was written"; fi
+    out=$(setup --yes --print --dir "$host" "${all[@]}" MAIA_BASE_URL=https://mailcp.example.com/maia/// 2>&1)
+    if grep -q '^MAIA_BASE_URL=https://mailcp.example.com/maia$' <<<"$out"; then ok "slashes at the end of the web address are dropped"; else fail "MAIA_BASE_URL: $(grep BASE_URL <<<"$out")"; fi
+
+    note "[${shell[*]}] a database and a Postfix of your own"
+    host=$(new_host own)
+    refused "the layout names what it needs" "MAIA_DB_HOST" --yes --dir "$host" COMPOSE_PROFILES=scan,web,cron
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=cron,scan,web \
+        MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret MAIA_DB_PORT=5433 \
+        MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
+        MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com \
+        MAIA_INTERNAL_ADDRESS=127.0.0.1 >"$host/out" 2>&1 || { fail "setup for your own database and Postfix"; cat "$host/out"; }
+    expect "the parts, in the usual order" "$host/.env" COMPOSE_PROFILES scan,web,cron
+    expect "the filter's port is published" "$host/.env" COMPOSE_FILE compose.yaml:compose.multihost.yaml
+    expect "on the address given" "$host/.env" MAIA_INTERNAL_ADDRESS 127.0.0.1
+    expect "the database type" "$host/.env" MAIA_DB_TYPE pgsql
+    expect "the database port, when one is given" "$host/.env" MAIA_DB_PORT 5433
+    expect "the database account defaults to maia" "$host/.env" MAIA_DB_USER maia
+    if grep -q -e '^MAIA_MX_HOSTNAME=' -e '^MAIA_IMAP_HOST=' -e '^MAIA_DELIVER_HOST=' "$host/.env"; then
+        fail "settings of parts that do not run here"
+    else
+        ok "no settings for the mail server, and none for IMAP with Maia's own passwords"
+    fi
+    if grep -q 'maia-db-init' "$host/out" && grep -q 'maia-create-admin' "$host/out" && grep -q 'Postfix of your own' "$host/out"; then
+        ok "the next steps name maia-db-init, maia-create-admin and the Postfix settings"
+    else
+        fail "next steps:"; cat "$host/out"
+    fi
+    if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron scan spamassassin templates web " ]; then ok "only the folders of the parts that run here"; else fail "folders: $(ls "$host/opt" | tr '\n' ' ')"; fi
+
+    note "[${shell[*]}] one host of several"
+    host=$(new_host split-a)
+    touch "$host/compose.override.yaml"
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,web,cron \
+        MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com \
+        MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS=10.0.0.1 "MAIA_TRUSTED_HOSTS=10.0.0.2 10.0.0.3" \
+        MAIA_REINJECT_HOST=10.0.0.2 >/dev/null 2>&1 || fail "setup for the database host"
+    expect "database host: its ports are published, and a compose.override.yaml stays in use" "$host/.env" COMPOSE_FILE compose.yaml:compose.multihost.yaml:compose.override.yaml
+    expect "database host: who may connect" "$host/.env" MAIA_TRUSTED_HOSTS "10.0.0.2 10.0.0.3"
+    expect "database host: where released mail goes" "$host/.env" MAIA_REINJECT_HOST 10.0.0.2
+    host=$(new_host split-b)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan \
+        MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com \
+        MAIA_INTERNAL_ADDRESS=10.0.0.2 "MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3" >/dev/null 2>&1 || fail "setup for a mail host"
+    expect "mail host: the database elsewhere" "$host/.env" MAIA_DB_HOST 10.0.0.1
+    expect "mail host: MariaDB unless told otherwise" "$host/.env" MAIA_DB_TYPE mysql
+    if grep -q -e '^MAIA_BASE_URL=' -e '^MAIA_SMTP_HOST=' -e '^MAIA_AUTH_METHOD=' -e '^MAIA_ADMIN_EMAIL=' "$host/.env"; then
+        fail "mail host: settings of the web interface"
+    else
+        ok "mail host: nothing about the web interface or outgoing mail"
+    fi
+    host=$(new_host split-c)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
+        MAIA_MX_HOSTNAME=mx2.example.com MAIA_SCAN_HOST=10.0.0.2 MAIA_INTERNAL_ADDRESS=10.0.0.3 MAIA_TRUSTED_HOSTS=10.0.0.2 >/dev/null 2>&1 \
+        || fail "setup for a mail server without a filter"
+    expect "a mail server alone is told where its filter is" "$host/.env" MAIA_SCAN_HOST 10.0.0.2
+    host=$(new_host web-only)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
+        MAIA_IMAP_HOST=ssl://mail.example.com MAIA_SMTP_HOST=mail.example.com >/dev/null 2>&1 \
+        || fail "setup for a second web interface"
+    if grep -q -e '^COMPOSE_FILE=' -e '^MAIA_INTERNAL_ADDRESS=' "$host/.env"; then
+        fail "a web interface alone publishes ports for other hosts"
+    else
+        ok "a web interface alone publishes nothing for other hosts"
+    fi
+
+    note "[${shell[*]}] starting the containers"
+    host=$(new_host start)
+    if DOCKER_LOG="$host/docker.log" setup --yes --up --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" >"$host/out" 2>&1 \
+            && grep -q -F "docker compose up -d (in $host)" "$host/docker.log"; then
+        ok "--up runs docker compose up -d in the folder that has compose.yaml"
+    else
+        fail "--up did not start the containers"; cat "$host/out"
+    fi
+    if grep -q 'Start the containers' "$host/out"; then fail "the next steps still say to start the containers"; else ok "and the next steps no longer mention starting"; fi
+    : >"$host/docker.log"
+    setup --yes --dir "$host" >/dev/null 2>&1
+    if grep -q 'compose up' "$host/docker.log"; then fail "--yes alone started the containers"; else ok "--yes alone starts nothing"; fi
+    if DOCKER_UP=1 setup --yes --up --dir "$host" MAIA_DELIVER_PORT=10025 >"$host/out" 2>&1; then
+        fail "a failed start was reported as success"
+    elif grep -q 'did not finish' "$host/out" && [ "$(value "$host/.env" MAIA_DELIVER_PORT)" = 10025 ]; then
+        ok "when the start fails, that is said, and .env is written all the same"
+    else
+        fail "a failed start: $(tail -n 3 "$host/out")"
+    fi
+    if DOCKER_COMPOSE=missing setup --yes --up --dir "$host" >"$host/out" 2>&1; then
+        fail "--up without Docker Compose was reported as success"
+    elif grep -q 'Docker Compose was not found' "$host/out"; then
+        ok "without Docker Compose on the host, --up says so"
+    else
+        fail "--up without Docker Compose: $(tail -n 3 "$host/out")"
+    fi
+    # Asked as plain text: every answer kept with Enter, then "Start Maia now?".
+    : >"$host/docker.log"
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    if grep -q 'Start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
+        ok "the last question offers to start the containers, and \"no\" starts nothing"
+    else
+        fail "the offer to start: $(tail -n 5 "$host/out")"
+    fi
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    if grep -q -F "docker compose up -d (in $host)" "$host/docker.log"; then
+        ok "Enter at that question starts them"
+    else
+        fail "Enter at the offer to start did not start the containers: $(tail -n 5 "$host/out")"
+    fi
+
+    note "[${shell[*]}] the questions as plain text, answered through a pipe"
+    host=$(new_host plain)
+    # Enter takes what is offered. Answers, in order: layout; server name
+    # (one that cannot be used, then a good one); domain; final server; its
+    # port; web address; logins; IMAP server; login name (by number); outgoing
+    # server; encryption; port; login; password; sender; time zone; write.
+    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "https://mail.example.org/maia" "" "" "2" \
+            "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
+            | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
+        ok "the questions can be answered one after the other"
+    else
+        fail "plain questions"; tail -n 20 "$host/out"
+    fi
+    if grep -q 'That answer cannot be used' "$host/out" && grep -q "'mx' must be a full name" "$host/out"; then
+        ok "an answer that cannot be used is explained and asked again"
+    else
+        fail "the wrong answer was not explained"
+    fi
+    expect "the second answer is the one kept" "$host/.env" MAIA_MX_HOSTNAME mx.example.org
+    expect "a typed answer" "$host/.env" MAIA_DELIVER_PORT 10025
+    expect "a choice by its number" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 0
+    expect "Enter takes what is offered" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.org
+    expect "a password with a space" "$host/.env" MAIA_SMTP_PASSWORD "pass word"
+    # Again: everything stays except the login for outgoing mail, which "-" removes.
+    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
+            | setup --no-up --dir "$host" >"$host/out" 2>&1; then
+        ok "run again, the current answers are offered and Enter keeps them"
+    else
+        fail "second run of the plain questions"; tail -n 20 "$host/out"
+    fi
+    expect "a server name kept" "$host/.env" MAIA_MX_HOSTNAME mx.example.org
+    expect "\"-\" removes an answer that may be left out" "$host/.env" MAIA_SMTP_USER ""
+    expect "and the password that went with it" "$host/.env" MAIA_SMTP_PASSWORD ""
+    before=$(cat "$host/.env")
+    if printf '%s\n' "" "mx9.example.org" | setup --no-up --dir "$host" >"$host/out" 2>&1; then
+        fail "setup went on although the answers ran out"
+    elif [ "$(cat "$host/.env")" = "$before" ] && grep -q 'Nothing was written' "$host/out"; then
+        ok "when the answers stop early, nothing is written"
+    else
+        fail "after the answers ran out: $(tail -n 3 "$host/out")"
+    fi
+    # The parts chosen by name, and "no" at the last question.
+    host=$(new_host plain-pick)
+    if printf '%s\n' "3" "database nonsense" "web database cron" "https://mailcp.example.org/maia" "2" "mail.example.org" "3" "" "" \
+            "postmaster@example.org" "10.0.0.1" "10.0.0.2" "10.0.0.2" "UTC" "n" \
+            | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
+        fail "\"no\" at the last question still wrote the file"
+    elif [ ! -e "$host/.env" ] && grep -q "'nonsense' is not one of" "$host/out" \
+            && grep -q 'On this host: database, web interface, maintenance scripts' "$host/out" \
+            && grep -q 'Outgoing mail: mail.example.org port 25 (none)' "$host/out"; then
+        ok "the parts can be named, the answers are shown before writing, and \"no\" writes nothing"
+    else
+        fail "choosing the parts as plain text"; tail -n 25 "$host/out"
+    fi
+}
+
+for candidate in "dash" "bash" "busybox sh"; do
+    read -r -a shell <<<"$candidate"
+    if ! command -v "${shell[0]}" >/dev/null 2>&1; then
+        echo "(no ${shell[0]} on this machine; skipped)"
+        continue
+    fi
+    if "${shell[@]}" -n "$root/maia-setup"; then ok "[$candidate] reads the script"; else fail "[$candidate] does not read the script"; fi
+    run_suite
+done
+
+note "result for maia-setup"
+if [ "$failures" -gt 0 ]; then
+    echo "$failures check(s) failed"
+    exit 1
+fi
+echo "all checks passed"

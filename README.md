@@ -39,16 +39,26 @@ own to put in front of the filter.
 
 ## Quick start
 
-Everything on one host, from [`compose.yaml`](compose.yaml):
+On the host that will run it, in a checkout of this repository:
+
+```sh
+./maia-setup
+```
+
+It asks what should run on this host and a few things about your mail, writes
+the answers to `.env`, and offers to start the containers. Everything on one
+host takes about fifteen short questions, most of them answered with Enter.
+[The setup tool](#the-setup-tool) below says more.
+
+By hand instead:
 
 ```sh
 cp .env.example .env        # then edit .env
-docker compose build
 docker compose up -d
 ```
 
-The first start takes a few minutes: the database sets itself up, and the mail
-filter downloads ClamAV's signatures. Then:
+The first start takes several minutes: the images are built, the database
+sets itself up, and the mail filter downloads ClamAV's signatures. Then:
 
 1. **Become the administrator.** Open
    `http://localhost:8080/maia/login.php?super=register` and log in with the
@@ -62,8 +72,8 @@ filter downloads ClamAV's signatures. Then:
 
 Good to know:
 
-- **Logins.** `.env.example` has people log in with their mailbox password,
-  which Maia checks with your IMAP server (`MAIA_AUTH_METHOD=imap`). With
+- **Logins.** Unless you choose otherwise, people log in with their mailbox
+  password, which Maia checks with your IMAP server (`MAIA_AUTH_METHOD=imap`). With
   `MAIA_AUTH_METHOD=internal` Maia keeps passwords of its own, and step 1 is
   a command that prints the administrator's password:
   `docker compose exec maia-web maia-create-admin you@example.com`.
@@ -77,6 +87,35 @@ Good to know:
 - **Your own files** (mail templates, extra settings, the mail server's
   certificate) live in `/opt/maia`, which the first start fills with starter
   files. See [Your own files](#your-own-files).
+
+### The setup tool
+
+[`maia-setup`](maia-setup) is a shell script that runs on the host itself,
+with nothing but the standard tools every Linux has.
+
+- **What it asks.** First what runs on this host: everything, or the filter
+  and web interface beside a database and a Postfix you already have, or a
+  choice of parts for one host of several. Then only what that layout needs.
+  It makes up the database password itself.
+- **Menus or plain text.** With `whiptail` installed (it is on Debian and
+  Ubuntu) the questions come as menus; otherwise, or with `--plain`, as plain
+  text, and the tool names the package that would bring the menus. Every
+  answer is checked the way the containers check it at start.
+- **Run it again** to change an answer. Your current answers are offered, the
+  previous `.env` is kept beside the new one as a backup, and settings you
+  added to `.env` yourself stay.
+- **Without questions.** Every answer is a setting from this README and can be
+  given on the command line; `--yes` then asks nothing, and names what is
+  still missing:
+
+  ```sh
+  ./maia-setup --yes --up MAIA_MX_HOSTNAME=mx.example.com \
+      MAIA_BASE_URL=https://mailcp.example.com/maia
+  ```
+
+- **What it changes.** `.env`, the folders under `/opt/maia`, and, if you say
+  yes at the end or give `--up`, it runs `docker compose up -d`. `--print`
+  shows the `.env` it would write and changes nothing.
 
 ### Adding a domain
 
@@ -210,13 +249,14 @@ COMPOSE_PROFILES=database,mx,scan,web,cron
 
 Remove names to run less there. What you leave out has to exist somewhere
 else, and `.env` says where (`MAIA_DB_HOST`, `MAIA_SCAN_HOST`, ...).
-[`examples/`](examples) has `.env` files for three layouts:
+`maia-setup` writes all of this from its first question, on each host in
+turn. Common layouts:
 
-| File | Layout |
+| On the host | Layout |
 |---|---|
-| [`own-database-and-postfix.env`](examples/own-database-and-postfix.env) | Web interface, maintenance scripts and filter, with a database server and a Postfix you already have |
-| [`split-database-web-cron.env`](examples/split-database-web-cron.env) | One host of several: database, web interface, maintenance scripts |
-| [`split-mx-scan.env`](examples/split-mx-scan.env) | One host of several: a mail server and a filter. Use it on as many hosts as you have MX records |
+| `scan,web,cron` | Filter, web interface and maintenance scripts, with a database server and a Postfix you already have |
+| `database,web,cron` | One host of several: database, web interface, maintenance scripts |
+| `mx,scan` | One host of several: a mail server and a filter. Use it on as many hosts as you have MX records |
 
 Hosts reach each other through three ports that are otherwise not published.
 [`compose.multihost.yaml`](compose.multihost.yaml) publishes them, on one
@@ -656,8 +696,8 @@ What to know before the first start:
 #### A Postfix of your own in place of maia-mx
 
 Leave `mx` out of `COMPOSE_PROFILES` and publish the filter's port with
-`compose.multihost.yaml`, as in
-[`examples/own-database-and-postfix.env`](examples/own-database-and-postfix.env).
+`compose.multihost.yaml`; `maia-setup` does both when told that you have a
+Postfix already.
 Your Postfix then needs upstream's settings, with the addresses changed for a
 filter that is not on `127.0.0.1`. In `main.cf`, send mail to the filter:
 
@@ -730,10 +770,16 @@ fresh database and exercises the images against it:
 - for `maia-database`, a restart, a replacement container on the same volume,
   and a changed password.
 
-`tests/compose.sh` checks the settings files in `examples/`, brings up
-`compose.yaml` on one host as its instructions say, and then runs two Compose
-projects that stand in for two hosts and reach each other through published
-ports. On the one host it also follows the folder for your own files: filled
+`tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
+BusyBox: what it writes for each layout, what it refuses, what it keeps when
+run again, and its plain-text questions answered through a pipe. Its menus
+need a terminal and are tried by hand.
+
+`tests/compose.sh` checks that Docker Compose accepts what `maia-setup`
+writes for each layout, brings up `compose.yaml` on one host as its
+instructions say, and then runs two Compose projects, both set up by
+`maia-setup`, that stand in for two hosts and reach each other through
+published ports. On the one host it also follows the folder for your own files: filled
 at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
@@ -746,7 +792,9 @@ workflow").
 
 ## Planned
 
-- Published images.
+- Published images. `maia-setup` and `compose.yaml` will then be delivered
+  into `/opt/maia` by an image, so that no checkout of this repository is
+  needed.
 
 ## Licence
 
