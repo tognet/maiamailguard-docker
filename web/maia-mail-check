@@ -7,7 +7,7 @@
 #   - rescued mail, which always goes to the server in System Configuration
 #
 #   docker compose exec maia-web maia-mail-check
-#   docker compose exec maia-web maia-mail-check --send you@example.org
+#   docker compose exec maia-web maia-mail-check --send you@example.com
 #
 # --send delivers a test message the first way, --send-rescue the second way.
 # The maia-cron container has a command of the same name for digests and

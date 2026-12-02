@@ -159,9 +159,9 @@ RUN set -eux; \
                /usr/local/bin/maia-mx-healthcheck; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.
-    MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.org \
-        MAIA_DELIVER_HOST=mail.example.org MAIA_MX_TRUSTED=192.0.2.0/24 \
-        MAIA_MX_RBLS=rbl.example.org maia-mx-configure; \
+    MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
+        MAIA_DELIVER_HOST=mail.example.com MAIA_MX_TRUSTED=192.0.2.0/24 \
+        MAIA_MX_RBLS=rbl.example.com maia-mx-configure; \
     postfix check; \
     postconf -n >/dev/null; \
     postconf -M >/dev/null; \

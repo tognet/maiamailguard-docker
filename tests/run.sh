@@ -115,7 +115,7 @@ case "$kind" in
         start_database() {
             docker run -d --name "$db" --network "$net" -v "$db_volume:/var/lib/mysql" \
                 -e MAIA_DB_PASSWORD="$1" \
-                -e MAIA_ADMIN_EMAIL="maia@example.org" -e MAIA_BASE_URL="https://mail.example.org/mail/" \
+                -e MAIA_ADMIN_EMAIL="maia@example.com" -e MAIA_BASE_URL="https://mail.example.com/mail/" \
                 -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
                 "$DATABASE_IMAGE" >/dev/null
         }
@@ -156,8 +156,8 @@ cron_extra=()
 cron() {
     docker run -i --rm --network "$net" \
         -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
-        -e MAIA_BASE_URL="https://mail.example.org/mail/" -e MAIA_BAYES_USER="$bayes_user" \
-        -e MAIA_ADMIN_EMAIL="maia@example.org" \
+        -e MAIA_BASE_URL="https://mail.example.com/mail/" -e MAIA_BAYES_USER="$bayes_user" \
+        -e MAIA_ADMIN_EMAIL="maia@example.com" \
         -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
         "${mail_env[@]}" "${cron_extra[@]}" \
         "$CRON_IMAGE" "$@"
@@ -196,7 +196,7 @@ if [ "${tables:-0}" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fai
 
 row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM maia_config WHERE id = 0;" \
     | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
-want="maia@example.org https://mail.example.org/mail/login.php smtp.test 2525"
+want="maia@example.com https://mail.example.com/mail/login.php smtp.test 2525"
 if [ "$row" = "$want" ]; then ok "starting values were written"; else fail "starting values: got '$row'"; fi
 
 if [ "$kind" = maia-database ]; then
@@ -341,7 +341,7 @@ esac
 # The first administrator, created from the command line, can log in and
 # reach the administration pages.
 note "first administrator (maia-create-admin)"
-admin=admin@example.org
+admin=admin@example.com
 if created=$(docker exec "$web" maia-create-admin --path /hosted-mail "$admin" 2>&1); then
     ok "maia-create-admin"
 else
@@ -363,7 +363,7 @@ case "$got" in
     *) fail "admindex.php returned HTTP $got for the administrator" ;;
 esac
 rm -f "$jar"
-if docker exec "$web" maia-create-admin second@example.org >/dev/null 2>&1; then
+if docker exec "$web" maia-create-admin second@example.com >/dev/null 2>&1; then
     fail "a second maia-create-admin should be refused"
 else
     ok "a second maia-create-admin is refused"
@@ -526,7 +526,7 @@ chmod 0755 "$signatures"
 chmod 0644 "$signatures"/*
 scan_env=(
     -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass"
-    -e MAIA_BAYES_USER="$bayes_user" -e MAIA_MAIL_DOMAIN=example.org
+    -e MAIA_BAYES_USER="$bayes_user" -e MAIA_MAIL_DOMAIN=example.com
     -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1
     -e MAIA_SCAN_LOG_LEVEL=2
     -v "$signatures:/var/lib/clamav"
@@ -669,7 +669,7 @@ if [ "$scan_up" = 1 ]; then
     # Two domains, added the way an administrator would from the command line.
     # The second has a destination of its own (the Transport setting of the
     # web interface): the test mail server's other port.
-    if cron maia-cron-run maiadbtool.pl --add-domain @example.org,@routed.example </dev/null; then
+    if cron maia-cron-run maiadbtool.pl --add-domain @example.com,@routed.example </dev/null; then
         ok "maiadbtool.pl --add-domain"
     else
         fail "maiadbtool.pl --add-domain"
@@ -689,7 +689,7 @@ if [ "$scan_up" = 1 ]; then
     chmod 0644 "$mx_local"
     docker run -d --name "$mx" --network "$net" --ip "$mx_ip" \
         -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
-        -e MAIA_MX_HOSTNAME=mx.example.org -e MAIA_MAIL_DOMAIN=example.org \
+        -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_MAIL_DOMAIN=example.com \
         -e MAIA_SCAN_HOST="$scan2_ip" -e MAIA_MX_TRUSTED="$scan2_ip" \
         -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
         -e MAIA_MESSAGE_SIZE_LIMIT=1M \
@@ -726,11 +726,11 @@ if [ "$scan_up" = 1 ]; then
         fi
 
         expect 550 "a recipient the final mail server does not know is refused at once" \
-            --to nouser@example.org --subject "Maia MX unknown test" --retries 10
+            --to nouser@example.com --subject "Maia MX unknown test" --retries 10
         expect 554 "a domain that is not in Maia is refused" \
             --to someone@elsewhere.example --subject "Maia MX relay test"
         expect 554 "a subdomain of a Maia domain is refused" \
-            --to "admin@sub.example.org" --subject "Maia MX subdomain test"
+            --to "admin@sub.example.com" --subject "Maia MX subdomain test"
         expect 552 "a message over the size limit is refused" \
             --to "$admin" --subject "Maia MX size test" --pad-kb 1500
 

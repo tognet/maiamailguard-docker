@@ -4,7 +4,7 @@
 # Creates Maia's first administrator (the "super-administrator") with a new
 # password, and prints the password once. Run it in the maia-web container:
 #
-#   docker compose exec maia-web maia-create-admin you@example.org
+#   docker compose exec maia-web maia-create-admin you@example.com
 #
 # It works for an instance that uses Maia's own passwords (MAIA_AUTH_METHOD is
 # "internal", the default). --path picks the instance when the interface is

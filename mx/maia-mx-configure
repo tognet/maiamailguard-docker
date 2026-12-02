@@ -73,7 +73,7 @@ fi
 host_ok "$hostname" || die "MAIA_MX_HOSTNAME ('$hostname') is not a host name"
 case "$hostname" in
     *.*) ;;
-    *) die "MAIA_MX_HOSTNAME ('$hostname') must be a full host name such as mx.example.org" ;;
+    *) die "MAIA_MX_HOSTNAME ('$hostname') must be a full host name such as mx.example.com" ;;
 esac
 [ -n "$domain" ] || domain=${hostname#*.}
 host_ok "$domain" || die "MAIA_MAIL_DOMAIN ('$domain') is not a domain name"
@@ -197,7 +197,7 @@ else
 fi
 
 # --- the two lookups in Maia's database ------------------------------------------------
-# Maia stores a domain as "@example.org", in lower case.
+# Maia stores a domain as "@example.com", in lower case.
 write_map() {
     local file=$1 query=$2
     ( umask 027

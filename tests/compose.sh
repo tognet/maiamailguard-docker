@@ -129,7 +129,7 @@ else
     compose "$one" logs --no-color maia-web | tail -n 30
 fi
 
-if created=$(compose "$one" exec -T maia-web maia-create-admin admin@example.org 2>&1) \
+if created=$(compose "$one" exec -T maia-web maia-create-admin admin@example.com 2>&1) \
         && grep -q '^  Password:  ' <<<"$created"; then
     ok "maia-create-admin"
 else
@@ -165,9 +165,9 @@ fi
 
 # A domain added in Maia is a domain the mail server accepts mail for.
 relay_lookup() { compose "$1" exec -T maia-mx postmap -q "$2" mysql:/etc/postfix/maia-relay-domains.cf 2>&1; }
-before=$(relay_lookup "$one" example.org || true)
-compose "$one" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.org || fail "maiadbtool.pl --add-domain"
-after=$(relay_lookup "$one" example.org || true)
+before=$(relay_lookup "$one" example.com || true)
+compose "$one" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com || fail "maiadbtool.pl --add-domain"
+after=$(relay_lookup "$one" example.com || true)
 if [ -z "$before" ] && [ "$after" = 1 ]; then
     ok "the mail server accepts a domain once it is added in Maia"
 else
@@ -177,7 +177,7 @@ fi
 # Mail released from the quarantine goes back through the mail server's port
 # 10025, which the web interface reaches over the private network and where it
 # is trusted without any setting.
-if check=$(compose "$one" exec -T maia-web maia-mail-check --send-rescue admin@example.org 2>&1); then
+if check=$(compose "$one" exec -T maia-web maia-mail-check --send-rescue admin@example.com 2>&1); then
     ok "maia-web may hand released mail to maia-mx"
 else
     fail "maia-mail-check --send-rescue in maia-web found problems:"
@@ -252,8 +252,8 @@ fi
 if reachable "$address" 3306; then ok "the database is published on $address:3306"; else fail "the database is not reachable on $address:3306"; fi
 if reachable 127.0.0.1 3306; then fail "the database is also published on 127.0.0.1"; else ok "and on no other address"; fi
 
-compose "$a" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.org || fail "maiadbtool.pl --add-domain"
-found=$(relay_lookup "$b" example.org || true)
+compose "$a" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com || fail "maiadbtool.pl --add-domain"
+found=$(relay_lookup "$b" example.com || true)
 if [ "$found" = 1 ]; then
     ok "the mail server on host b finds the domain in the database on host a"
 else

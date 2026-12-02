@@ -45,7 +45,7 @@ Everything on one host, from [`compose.yaml`](compose.yaml):
 cp .env.example .env        # then edit .env
 docker compose build
 docker compose up -d
-docker compose exec maia-web maia-create-admin you@example.org
+docker compose exec maia-web maia-create-admin you@example.com
 ```
 
 The last command prints the administrator's password. Then:
@@ -229,7 +229,7 @@ changed later under System Configuration in the web interface.
 and prints the password once:
 
 ```sh
-docker compose exec maia-web maia-create-admin you@example.org
+docker compose exec maia-web maia-create-admin you@example.com
 ```
 
 It is for an instance that uses Maia's own passwords (`MAIA_AUTH_METHOD=internal`,
@@ -279,9 +279,9 @@ goes, checks the settings, and with `--send` delivers a test message the same
 way the real mail is sent:
 
 ```sh
-docker compose exec maia-cron maia-mail-check --send you@example.org
-docker compose exec maia-web  maia-mail-check --send you@example.org
-docker compose exec maia-web  maia-mail-check --send-rescue you@example.org
+docker compose exec maia-cron maia-mail-check --send you@example.com
+docker compose exec maia-web  maia-mail-check --send you@example.com
+docker compose exec maia-web  maia-mail-check --send-rescue you@example.com
 ```
 
 ### maia-mx
@@ -290,11 +290,11 @@ Postfix, configured at every start from the settings below. It keeps no list
 of domains of its own: it looks them up in Maia's database.
 
 - **Which domains.** A domain added on Maia's Domains page (or with
-  `maia-cron-run maiadbtool.pl --add-domain example.org` in `maia-cron`) is
+  `maia-cron-run maiadbtool.pl --add-domain example.com` in `maia-cron`) is
   accepted from that moment. Only the exact name counts, not its subdomains.
 - **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
   of its own: on the domain's settings page, the administrator can enter a
-  Postfix destination such as `smtp:[mail2.example.org]:25`.
+  Postfix destination such as `smtp:[mail2.example.com]:25`.
 - **Which recipients.** Before accepting mail for an address, Postfix asks the
   final mail server whether it exists and remembers the answer (7 days for
   yes, 8 hours for no). Mail for an unknown address is refused during the
@@ -370,7 +370,7 @@ against the same database:
 MAIA_URL_PATH=/mail
 MAIA_EXTRA_PATHS=/hostedmail
 MAIA_AUTH_METHOD=imap
-MAIA_IMAP_HOST=ssl://mail.example.org
+MAIA_IMAP_HOST=ssl://mail.example.com
 MAIA_INSTANCE_HOSTEDMAIL_AUTH_METHOD=internal
 ```
 
@@ -420,7 +420,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_ALLOW` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may hand mail to the filter, separated by spaces: your mail server(s). Everything else is refused |
 | `MAIA_MAIL_DOMAIN` | | The domain part of your e-mail addresses |
 | `MAIA_HOSTNAME` | container name + domain | Full host name the filter gives in mail headers |
-| `MAIA_LOCAL_DOMAINS` | | Sets maiad's `@local_domains_acl`, e.g. `.example.org` |
+| `MAIA_LOCAL_DOMAINS` | | Sets maiad's `@local_domains_acl`, e.g. `.example.com` |
 | `MAIA_SCAN_PROCESSES` | `3` | Messages filtered at the same time |
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
