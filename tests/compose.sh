@@ -103,6 +103,17 @@ check_services() {
 check_services "$(make_host check-example "$root/.env.example")" ".env.example" \
     "maia-cron maia-database maia-mx maia-scan maia-web"
 
+# A fresh checkout has no .env. Docker Compose then refuses every command,
+# and the refusal has to say what to do.
+dir=$(make_host check-fresh)
+if answer=$(compose "$dir" build 2>&1); then
+    fail "docker compose build went ahead without a .env"
+elif grep -q 'run ./maia-setup' <<<"$answer"; then
+    ok "without a .env, Docker Compose says to run ./maia-setup"
+else
+    fail "without a .env, Docker Compose said: $(tail -n 2 <<<"$answer")"
+fi
+
 # The layouts maia-setup offers, each from the answers it cannot do without.
 dir=$(make_host check-all)
 setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \

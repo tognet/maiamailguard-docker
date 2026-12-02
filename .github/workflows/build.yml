@@ -26,6 +26,7 @@ jobs:
       - name: Test maia-setup
         run: |
           command -v busybox >/dev/null || sudo apt-get install -y --no-install-recommends busybox-static
+          command -v whiptail >/dev/null || sudo apt-get install -y --no-install-recommends whiptail
           tests/setup.sh
 
       - name: Build maia-database
