@@ -58,7 +58,7 @@ if (!defined $hostname) {
     $hostname = hostname();
     $hostname = "$hostname.$domain" unless $hostname =~ /\./;
 }
-die "maia: MAIA_HOSTNAME ('$hostname') must be a full host name such as scan.example.org\n"
+die "maia: MAIA_HOSTNAME ('$hostname') must be a full host name such as scan.example.com\n"
     unless $hostname =~ /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
 my @local_domains = grep { $_ ne '' } split /[\s,]+/, env_value('MAIA_LOCAL_DOMAINS', '');

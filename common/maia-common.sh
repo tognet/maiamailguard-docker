@@ -48,11 +48,18 @@ maia_db_env() {
 # maia_smtp_env
 #   Checks the outgoing mail settings (MAIA_SMTP_*), fills in the port that goes
 #   with the kind of encryption, and says in the log where mail will go.
+#   MAIA_SMTP_HOST is required: it is the server digests, reminders and
+#   new-account mail are sent through. The inbound mail server (maia-mx) is not
+#   for that; only mail released from the quarantine goes back through it.
 maia_smtp_env() {
     maia_file_env MAIA_SMTP_PASSWORD
     if [ -z "${MAIA_SMTP_HOST:-}" ]; then
-        echo "maia: outgoing mail: all of it through the server in Maia's System Configuration (MAIA_SMTP_HOST is not set)" >&2
-        return 0
+        echo "maia: MAIA_SMTP_HOST is not set. It names the mail server Maia sends its own mail" >&2
+        echo "      through, and is necessary in order to send out digests, reminders and" >&2
+        echo "      new-account mail. Set it together with MAIA_SMTP_SECURITY (starttls, ssl or" >&2
+        echo "      none), MAIA_SMTP_PORT and, if the server wants a login, MAIA_SMTP_USER and" >&2
+        echo "      MAIA_SMTP_PASSWORD." >&2
+        exit 1
     fi
     MAIA_SMTP_SECURITY=$(printf '%s' "${MAIA_SMTP_SECURITY:-starttls}" | tr '[:upper:]' '[:lower:]')
     case "$MAIA_SMTP_SECURITY" in
@@ -65,7 +72,7 @@ maia_smtp_env() {
             ;;
     esac
     export MAIA_SMTP_HOST MAIA_SMTP_SECURITY MAIA_SMTP_PORT
-    echo "maia: outgoing mail: Maia's own mail through ${MAIA_SMTP_HOST} port ${MAIA_SMTP_PORT} (${MAIA_SMTP_SECURITY}${MAIA_SMTP_USER:+, login as ${MAIA_SMTP_USER}}); rescued mail through the server in System Configuration" >&2
+    echo "maia: outgoing mail: digests, reminders and new-account mail through ${MAIA_SMTP_HOST} port ${MAIA_SMTP_PORT} (${MAIA_SMTP_SECURITY}${MAIA_SMTP_USER:+, login as ${MAIA_SMTP_USER}}); mail released from the quarantine through the server in System Configuration" >&2
     if [ "$MAIA_SMTP_SECURITY" = none ] && [ -n "${MAIA_SMTP_USER:-}" ]; then
         echo "maia: warning: MAIA_SMTP_SECURITY=none sends the mail login without encryption" >&2
     fi
