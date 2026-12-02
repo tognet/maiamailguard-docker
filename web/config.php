@@ -5,8 +5,9 @@
  * Settings are layered:
  *   1. config.php.dist             upstream defaults (protection levels, auth_* ...)
  *   2. environment variables       MAIA_* (see the README)
- *   3. /etc/maia/config.local.php  optional mounted file, for anything else
- *                                  (e.g. LDAP settings, protection levels)
+ *   3. config.local.php            your own file, for anything else (e.g.
+ *                                  LDAP settings, protection levels):
+ *                                  /opt/maia/web/config.local.php on the host
  *
  * One copy of the code can be served at several URL paths: MAIA_URL_PATH and,
  * optionally, MAIA_EXTRA_PATHS. A request under an extra path, say /hostedmail,
@@ -96,7 +97,7 @@ $purifier_cache = '/var/www/cache';
 // --- Authentication --------------------------------------------------------
 // internal (Maia's own passwords, upstream's default) | imap | pop3 | ldap |
 // exchange | sql | external. Anything beyond imap and pop3 needs its settings
-// in /etc/maia/config.local.php.
+// in config.local.php.
 $auth_method = $maia_env('MAIA_AUTH_METHOD', $auth_method);
 
 // How the e-mail address typed at the login page becomes the mail server login:
@@ -163,6 +164,17 @@ unset($maia_env, $maia_env_bool, $maia_db_host, $maia_db_type, $maia_script, $ma
 // --- Local overrides -------------------------------------------------------
 // $maia_instance (the URL path name) and $maia_instance_is_extra are available
 // here for per-instance settings.
-if (is_readable('/etc/maia/config.local.php')) {
-    require '/etc/maia/config.local.php';
+// The first is the copy maia-web's entrypoint makes at start. The others are
+// where the file itself is mounted, for commands run without that entrypoint
+// (docker compose run maia-web ...).
+foreach ([
+    '/var/lib/maia/config.local.php',
+    '/etc/maia/web/config.local.php',
+    '/etc/maia/config.local.php',
+] as $maia_local_file) {
+    if (is_readable($maia_local_file)) {
+        require $maia_local_file;
+        break;
+    }
 }
+unset($maia_local_file);

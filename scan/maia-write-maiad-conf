@@ -4,18 +4,20 @@
 #
 # The file is upstream's maiad.conf template, unchanged, followed by the
 # settings below: in a Perl configuration file the last assignment wins, so
-# everything the template says that is not overridden here still applies. If
-# /etc/maia/maiad.local.conf is mounted, its contents are appended last and
-# override everything else (banned-file rules, @local_domains_acl, ...).
+# everything the template says that is not overridden here still applies.
+# Your own maiad.local.conf, in the mounted folder /etc/maia/scan
+# (/opt/maia/scan on the host), is appended last and overrides everything else
+# (banned-file rules, @local_domains_acl, ...).
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer db_settings perl_quote write_private);
+use MaiaDocker qw(env_value env_bool env_integer db_settings perl_quote write_private
+                  local_file host_path);
 use Sys::Hostname qw(hostname);
 
 my $template = '/usr/share/maia/maiad.conf.tmpl';
 my $target   = '/etc/maia/maiad.conf';
-my $local    = '/etc/maia/maiad.local.conf';
+my $local    = local_file('scan', 'maiad.local.conf', 'maiad.local.conf');
 
 my $db = db_settings();
 
@@ -137,11 +139,14 @@ if (@local_domains) {
 }
 $conf .= join("\n", @lines) . "\n";
 
-if (-e $local) {
+if (defined $local) {
     open(my $lf, '<', $local) or die "maia: cannot read $local: $!\n";
     my $extra = do { local $/; <$lf> };
     close($lf);
-    $conf .= "\n# --- from $local ---\n$extra\n";
+    $conf .= "\n# --- from " . host_path($local) . " ---\n$extra\n";
+    # A starter file nobody has edited holds only comments.
+    print STDERR "maia: using your filter settings, " . host_path($local) . "\n"
+        if $extra =~ /^\s*[^#\s]/m;
 }
 $conf .= "\n1;  # ensure a defined return\n";
 

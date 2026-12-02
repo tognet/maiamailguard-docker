@@ -19,8 +19,11 @@
 #   MAIA_MX_TRUSTED      who may use port 10025: the other Maia containers
 #   MAIA_MESSAGE_SIZE_LIMIT, MAIA_MX_RBLS, MAIA_MX_VERIFY_RECIPIENTS, ...
 #
-# /etc/maia/postfix-main.local.cf    your own main.cf settings, applied last
-# /etc/maia/postfix-master.local.cf  your own master.cf entries, appended
+# Your own files, in the mounted folder /etc/maia/mx (/opt/maia/mx on the host):
+#   main.local.cf      main.cf settings, applied last
+#   master.local.cf    master.cf entries, appended
+# (Mounted by themselves they were /etc/maia/postfix-main.local.cf and
+# /etc/maia/postfix-master.local.cf; those still work.)
 set -euo pipefail
 
 . "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
@@ -193,7 +196,8 @@ elif [ -n "${MAIA_MX_TLS_CERT:-}" ] || [ -n "${MAIA_MX_TLS_KEY:-}" ] || [ -e "$t
 else
     smtpd_tls="smtpd_tls_security_level = none"
     tls_note="no certificate, STARTTLS not offered"
-    warn "no TLS certificate in $etc/tls (fullchain.pem, privkey.pem): incoming mail is not encrypted"
+    # MAIA_MX_TLS_DIR, when .env sets it, is where that folder is on the host.
+    warn "no TLS certificate in ${MAIA_MX_TLS_DIR:-$(maia_host_path "$etc/tls")} (fullchain.pem, privkey.pem): incoming mail is not encrypted"
 fi
 
 # --- the two lookups in Maia's database ------------------------------------------------
@@ -257,7 +261,7 @@ fi
 # --- main.cf ---------------------------------------------------------------------------------
 cat >"$conf/main.cf" <<EOF
 # Written at container start by maia-mx-configure. Do not edit: put your own
-# settings into /etc/maia/postfix-main.local.cf, which is applied last.
+# settings into $(maia_host_path "$etc/mx/main.local.cf"), which is applied last.
 
 compatibility_level = 3.6
 myhostname = $hostname
@@ -333,20 +337,23 @@ postconf -c "$conf" -M "maia/unix = maia unix - - n - $filter_concurrency lmtp -
 postconf -c "$conf" -M "10025/inet = 10025 inet n - n - - smtpd -o syslog_name=postfix/reinject -o content_filter= -o smtpd_delay_reject=no -o smtpd_client_restrictions=permit_mynetworks,reject -o smtpd_helo_restrictions= -o smtpd_sender_restrictions= -o smtpd_relay_restrictions= -o smtpd_recipient_restrictions=permit_mynetworks,reject -o smtpd_data_restrictions=reject_unauth_pipelining -o smtpd_end_of_data_restrictions= -o smtpd_restriction_classes= -o mynetworks=$trusted -o smtpd_authorized_xforward_hosts=$trusted -o smtpd_error_sleep_time=0 -o smtpd_soft_error_limit=1001 -o smtpd_hard_error_limit=1000 -o smtpd_client_connection_count_limit=0 -o smtpd_client_connection_rate_limit=0 -o receive_override_options=no_header_body_checks,no_unknown_recipient_checks,no_milters,no_address_mappings -o local_header_rewrite_clients= -o smtpd_milters= -o local_recipient_maps= -o relay_recipient_maps= -o smtpd_tls_security_level=none"
 
 # --- your own settings ---------------------------------------------------------------------------
-if [ -f "$etc/postfix-main.local.cf" ]; then
+# A starter file nobody has edited holds only comments and changes nothing.
+main_local=$(maia_local mx main.local.cf postfix-main.local.cf)
+if [ -n "$main_local" ] && maia_has_settings "$main_local"; then
     # Read the file the way Postfix would, then set each parameter in turn.
     scratch=$(mktemp -d)
-    cp "$etc/postfix-main.local.cf" "$scratch/main.cf"
+    cp "$main_local" "$scratch/main.cf"
     cp "$conf/master.cf" "$scratch/master.cf"
     postconf -c "$scratch" -n 2>/dev/null | while IFS= read -r setting; do
         postconf -c "$conf" -e "$setting"
     done
     rm -rf "$scratch"
-    warn "using your postfix-main.local.cf"
+    warn "using your main.cf settings, $(maia_host_path "$main_local")"
 fi
-if [ -f "$etc/postfix-master.local.cf" ]; then
-    { echo; echo "# --- from $etc/postfix-master.local.cf ---"; cat "$etc/postfix-master.local.cf"; } >>"$conf/master.cf"
-    warn "using your postfix-master.local.cf"
+master_local=$(maia_local mx master.local.cf postfix-master.local.cf)
+if [ -n "$master_local" ] && maia_has_settings "$master_local"; then
+    { echo; echo "# --- from $(maia_host_path "$master_local") ---"; cat "$master_local"; } >>"$conf/master.cf"
+    warn "using your master.cf entries, $(maia_host_path "$master_local")"
 fi
 
 warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"

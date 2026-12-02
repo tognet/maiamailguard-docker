@@ -19,30 +19,32 @@ fi
 
 install -d -o maia -g maia -m 0755 /run/maia
 
+# Your own files: /opt/maia/cron, /opt/maia/templates and
+# /opt/maia/spamassassin on the host. What is missing there is put there now;
+# what is there is used.
+maia_populate cron maia.local.conf
+maia_populate cron crontab
+
 # maia.conf, and SpamAssassin's Bayes settings (the Maia database by default).
 maia-write-conf
 
-# Mail templates: Maia's own, plus any *.tpl from a folder mounted at
-# /etc/maia/templates.
+# Mail templates: Maia's own, with yours on top.
 maia-install-templates
 
-# Your own SpamAssassin settings, if mounted. The file may be root-only on the
-# host; the copy is readable by the maia user the scripts run as. SpamAssassin
-# reads it after the generated Bayes settings, so its lines win.
-if [ -f /etc/maia/spamassassin-local.cf ]; then
-    install -o root -g maia -m 0640 /etc/maia/spamassassin-local.cf /etc/spamassassin/local.cf
-    echo "maia: using your spamassassin-local.cf" >&2
-fi
+maia_spamassassin_local
 
 if [ "${1:-cron}" != "cron" ]; then
     exec "$@"
 fi
 
-crontab_file=/usr/share/maia/crontab.default
-if [ -f /etc/maia/crontab ]; then
-    crontab_file=/etc/maia/crontab
+crontab_file=$(maia_local cron crontab crontab)
+if [ -z "$crontab_file" ]; then
+    crontab_file=/usr/share/maia/local/cron/crontab
 fi
-echo "maia: installing $crontab_file" >&2
-crontab -u root "$crontab_file"
+echo "maia: schedule from $(maia_host_path "$crontab_file")" >&2
+if ! crontab -u root "$crontab_file"; then
+    echo "maia: $(maia_host_path "$crontab_file") is not a schedule cron accepts (see above)" >&2
+    exit 1
+fi
 
 exec cron -f
