@@ -99,13 +99,14 @@ from:
 ```
 192.0.2.20:10025 inet n - n - - smtpd
     -o content_filter=
+    -o relay_recipient_maps=
+    -o smtpd_restriction_classes=
     -o smtpd_delay_reject=no
     -o smtpd_client_restrictions=permit_mynetworks,reject
     -o smtpd_helo_restrictions=
     -o smtpd_sender_restrictions=permit_mynetworks,reject
     -o smtpd_recipient_restrictions=permit_mynetworks,reject
-    -o mynetworks=127.0.0.0/8,192.0.2.0/24
-    -o smtpd_restriction_classes=
+    -o mynetworks=192.0.2.0/24
     -o strict_rfc821_envelopes=yes
     -o smtpd_error_sleep_time=0
     -o smtpd_soft_error_limit=1001
@@ -116,17 +117,12 @@ from:
 
 **Unknown recipients and that port.** Before accepting mail for an address,
 `maia-mx` asks the server the mail will be delivered to whether the address
-exists, on the same host and port. That only works if the port answers
-honestly. A listener that also sets `local_recipient_maps=` or
-`relay_recipient_maps=` to nothing accepts every address, and `maia-mx` would
-then accept mail for people who do not exist. Either leave those two settings
-out of the listener, or have the questions asked on port 25 instead, with
-these lines in a mounted `postfix-main.local.cf`:
-
-```
-address_verify_transport_maps =
-address_verify_relay_transport = relay:[mail.example.com]:25
-```
+exists, on the same host and port. The listener above answers honestly for
+the mailboxes that server holds, because it leaves `local_recipient_maps`
+alone: an unknown user is refused there, and so `maia-mx` refuses the mail
+during the SMTP session. Do not add `-o local_recipient_maps=` to it. With
+that line the listener accepts every address, and `maia-mx` would accept mail
+for people who do not exist.
 
 ### Behind a reverse proxy
 
