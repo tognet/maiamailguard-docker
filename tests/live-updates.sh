@@ -29,9 +29,22 @@ tls=$(mktemp -d)
     # There is no final mail server here to ask about recipients.
     echo "MAIA_MX_VERIFY_RECIPIENTS=0"
 } >>.env
+# The test message comes "from" example.net, a domain that publishes that it
+# accepts no mail, and the mail server rightly refuses such senders. For this
+# test only, that check is relaxed with a settings file of the administrator's
+# own, mounted the way examples/compose.override.yaml shows.
+printf '%s\n' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$tls/postfix-main.local.cf"
+chmod 0755 "$tls"
+chmod 0644 "$tls/postfix-main.local.cf"
+cat >compose.override.yaml <<YAML
+services:
+  maia-mx:
+    volumes:
+      - $tls/postfix-main.local.cf:/etc/maia/postfix-main.local.cf:ro
+YAML
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$root/.env"
+    rm -f "$root/.env" "$root/compose.override.yaml" "$tls/postfix-main.local.cf"
     rmdir "$tls" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -74,7 +87,7 @@ for attempt in $(seq 1 30); do
     if [ "$found" = 1 ]; then break; fi
     sleep 2
 done
-docker compose logs --no-color --tail 12 maia-mx
+docker compose logs --no-color --tail 25 maia-mx
 docker compose logs --no-color --tail 12 maia-scan
 if [ "$found" = 1 ]; then
     echo "ok   - sent to port 25, recognised by clamd with the real signatures, and in the virus quarantine"
