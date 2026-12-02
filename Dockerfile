@@ -302,7 +302,7 @@ RUN set -eux; \
     for m in /etc/apache2/mods-enabled/php*.load; do \
         if [ -e "$m" ]; then a2dismod -f "$(basename "$m" .load)"; fi; \
     done; \
-    a2enmod mpm_prefork "php${PHP_VERSION}" setenvif; \
+    a2enmod mpm_prefork "php${PHP_VERSION}" setenvif rewrite; \
     \
     # Apache logs to the container's stdout/stderr.
     ln -sfT /dev/stderr /var/log/apache2/error.log; \

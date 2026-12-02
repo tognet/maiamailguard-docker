@@ -8,6 +8,13 @@
 
 services:
   maia-web:
+    # A network shared with your reverse proxy's container, which then reaches
+    # the web interface at http://maia-web:80. Create it first:
+    #   docker network create proxy
+    # ("default" stays: it is how maia-web reaches the database.)
+    networks:
+      - default
+      - proxy
     volumes:
       - ./local/templates:/etc/maia/templates:ro
       - ./local/config.local.php:/etc/maia/config.local.php:ro
@@ -31,3 +38,7 @@ services:
       - 192.0.2.53
     volumes:
       - ./local/postfix-main.local.cf:/etc/maia/postfix-main.local.cf:ro
+
+networks:
+  proxy:
+    external: true

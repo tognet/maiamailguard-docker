@@ -53,10 +53,8 @@ The last command prints the administrator's password. Then:
 1. **Log in.** The web interface is at `http://localhost:8080/maia/`,
    reachable from that host only; put a reverse proxy with TLS in front of it
    and give its public address as `MAIA_BASE_URL`.
-2. **Add your domains** under the administrator's Domains page. A domain
-   added there is a domain the mail server accepts mail for; nothing else is
-   needed. Mail is delivered to `MAIA_DELIVER_HOST`, or to the domain's own
-   Transport setting if you give it one.
+2. **Add your domain, right away.** Until a domain is added in Maia, the mail
+   server refuses mail for it. See [Adding a domain](#adding-a-domain) below.
 3. **Set a protection level.** A new Maia installation lets everything
    through until you do.
 4. **Point the MX records** of those domains at this host.
@@ -66,6 +64,128 @@ filter downloads ClamAV's signatures.
 
 The five containers talk to each other on a private Docker network. Only port
 25 and the web interface (on `127.0.0.1:8080`) are published.
+
+### Adding a domain
+
+`maia-mx` accepts mail only for domains that exist in Maia, so this is the
+first thing to do after logging in as the administrator.
+
+1. Open **Admin**, then **Domains**.
+2. Under **Add Domain**, enter the domain (`example.com`) and press
+   **Add Domain**. From this moment the mail server accepts mail for it.
+3. Click the new domain in the list. You are now acting as that domain.
+4. Open **Settings** and go to the **Domain Transport** tab.
+5. Enter where this domain's mail is to be delivered and press **Set SMTP
+   Transport**. A working entry looks like this:
+
+   ```
+   smtp:[mail.example.com]:10025
+   ```
+
+   The square brackets mean "this host itself", without looking up its MX
+   record. Without a port, 25 is used.
+
+Steps 3 to 5 can be skipped for domains that all go to one server: a domain
+without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
+from `.env`.
+
+**Which port on the final mail server?** Mail that leaves `maia-mx` has
+already been filtered, so the final mail server should take it on a port that
+does not filter it again and accepts it only from your mail filters. Port
+10025 is the usual choice. In that server's `master.cf`, with `192.0.2.20`
+standing for its own address and `192.0.2.0/24` for where `maia-mx` connects
+from:
+
+```
+192.0.2.20:10025 inet n - n - - smtpd
+    -o content_filter=
+    -o relay_recipient_maps=
+    -o smtpd_restriction_classes=
+    -o smtpd_delay_reject=no
+    -o smtpd_client_restrictions=permit_mynetworks,reject
+    -o smtpd_helo_restrictions=
+    -o smtpd_sender_restrictions=permit_mynetworks,reject
+    -o smtpd_recipient_restrictions=permit_mynetworks,reject
+    -o mynetworks=192.0.2.0/24
+    -o strict_rfc821_envelopes=yes
+    -o smtpd_error_sleep_time=0
+    -o smtpd_soft_error_limit=1001
+    -o smtpd_hard_error_limit=1000
+    -o smtpd_client_connection_count_limit=0
+    -o smtpd_client_connection_rate_limit=0
+```
+
+**Unknown recipients and that port.** Before accepting mail for an address,
+`maia-mx` asks the server the mail will be delivered to whether the address
+exists, on the same host and port. The listener above answers honestly for
+the mailboxes that server holds, because it leaves `local_recipient_maps`
+alone: an unknown user is refused there, and so `maia-mx` refuses the mail
+during the SMTP session. Do not add `-o local_recipient_maps=` to it. With
+that line the listener accepts every address, and `maia-mx` would accept mail
+for people who do not exist.
+
+### Behind a reverse proxy
+
+The web interface speaks plain http and expects a reverse proxy with TLS in
+front of it. A proxy on the host itself can use `http://127.0.0.1:8080`. A
+proxy in a container, such as Nginx Proxy Manager, cannot: `localhost` there
+is the proxy's own container. Give the two a small network of their own:
+
+1. Create the network, once:
+
+   ```sh
+   docker network create proxy
+   ```
+
+2. Join the proxy to it. For a proxy that is already running:
+
+   ```sh
+   docker ps --format '{{.Names}}\t{{.Image}}'      # find its container's name
+   docker network connect proxy nginxproxymanager-app-1
+   ```
+
+   To make that survive the proxy being re-created, add the network to the
+   proxy's own Compose file as well:
+
+   ```yaml
+   services:
+     app:
+       networks:
+         - default
+         - proxy
+
+   networks:
+     proxy:
+       external: true
+   ```
+
+3. Join `maia-web` to it, in a `compose.override.yaml` next to `compose.yaml`:
+
+   ```yaml
+   services:
+     maia-web:
+       networks:
+         - default
+         - proxy
+
+   networks:
+     proxy:
+       external: true
+   ```
+
+   then `docker compose up -d maia-web`. Keep `default` in that list: it is
+   how `maia-web` reaches the database.
+
+4. In the proxy, the destination is **`http://maia-web:80`**. Set
+   `MAIA_BASE_URL` in `.env` to the public address, for example
+   `https://mailcp.example.com/maia`.
+
+`maia-web` recognises the proxy's `X-Forwarded-Proto: https` header, so its
+links and redirects come out as https.
+
+Do not attach the proxy to Maia's own network (`maia_default`) instead.
+Everything on that network is trusted by the mail filter and by port 10025 of
+the mail server.
 
 ### Running part of it, or on several hosts
 
@@ -293,8 +413,8 @@ of domains of its own: it looks them up in Maia's database.
   `maia-cron-run maiadbtool.pl --add-domain example.com` in `maia-cron`) is
   accepted from that moment. Only the exact name counts, not its subdomains.
 - **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
-  of its own: on the domain's settings page, the administrator can enter a
-  Postfix destination such as `smtp:[mail2.example.com]:25`.
+  of its own, such as `smtp:[mail.example.com]:10025`.
+  [Adding a domain](#adding-a-domain) has the steps.
 - **Which recipients.** Before accepting mail for an address, Postfix asks the
   final mail server whether it exists and remembers the answer (7 days for
   yes, 8 hours for no). Mail for an unknown address is refused during the
