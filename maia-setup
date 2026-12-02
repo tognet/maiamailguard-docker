@@ -18,8 +18,8 @@
 # Options:
 #   --plain       plain text questions, no menus
 #   --yes         no questions: command line, current .env and defaults decide
-#   --up          start the containers afterwards without asking
-#   --no-up       do not offer to start them
+#   --up          build and start the containers afterwards without asking
+#   --no-up       do not offer to build and start them
 #   --print       show the .env that would be written, and write nothing
 #   --dir DIR     where compose.yaml is and .env goes (default: beside this script)
 #
@@ -119,6 +119,16 @@ ok_url() {
         http://?* | https://?*) return 0 ;;
     esac
     problem="'$1' is not a web address such as https://mailcp.example.com/maia."
+    return 1
+}
+# The web interface: a public host name, or a full address typed out.
+ok_web() {
+    need "$1" || return 1
+    case "$1" in
+        http://* | https://*) ok_url "$1" && return 0 ;;
+        *.*) ok_host "$1" && return 0 ;;
+    esac
+    problem="'$1' is neither a host name such as mailcp.example.com nor a full address such as https://mailcp.example.com/maia."
     return 1
 }
 ok_address() {
@@ -297,7 +307,9 @@ ui_menu() {
     shift 3
     case "$mode" in
         whiptail)
+            # A long list scrolls within twelve rows.
             _count=$(($# / 2))
+            [ "$_count" -gt 12 ] && _count=12
             wt --title "$_title" --default-item "$_default" --notags \
                 --menu "$_text" "$(box_height "$_text" $((8 + _count)))" 74 "$_count" "$@" || return 1
             ;;
@@ -732,9 +744,34 @@ fi
 # as a starting value when the database is set up. The web interface itself
 # does not need to be told.
 if here cron || here database; then
-    ask MAIA_BASE_URL ok_url "" "Address of the web interface" "The public address people will open, as it is reached through your reverse proxy, for example https://mailcp.example.com/maia. Links in the mail Maia sends start with it."
-    # The mail templates add the page name, so no slash at the end.
-    put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')"
+    # Asked for as a host name. The address is https://, that name, and the
+    # path the web interface is served at (MAIA_URL_PATH, /maia unless .env
+    # says otherwise). An address of another shape is typed out in full, and
+    # one that is in .env already is offered again as it is.
+    url_path=/maia
+    if has_cli MAIA_URL_PATH; then url_path=$(cli MAIA_URL_PATH); elif has_old MAIA_URL_PATH; then url_path=$(old MAIA_URL_PATH); fi
+    url_path=/$(printf '%s' "$url_path" | sed -e 's|^/*||' -e 's|/*$||')
+    [ "$url_path" = / ] && url_path=""
+    if has_old MAIA_BASE_URL; then
+        case "$(old MAIA_BASE_URL)" in
+            https://*)
+                _rest=$(old MAIA_BASE_URL | sed -e 's|^https://||' -e 's|/*$||')
+                _host=${_rest%%/*}
+                if [ "$_rest" = "$_host$url_path" ] && ok_web "$_host"; then
+                    o_MAIA_BASE_URL=$_host
+                fi
+                ;;
+        esac
+    fi
+    ask MAIA_BASE_URL ok_web "" "Public name of the web interface" "The host name people will open in their browser, as it reaches your reverse proxy, for example mailcp.example.com.
+
+Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail it sends start with that. An address of another shape can be typed out in full, starting with http:// or https://."
+    case "$(get MAIA_BASE_URL)" in
+        "") ;;
+        # The mail templates add the page name, so no slash at the end.
+        http://* | https://*) put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')" ;;
+        *) put MAIA_BASE_URL "https://$(get MAIA_BASE_URL)$url_path" ;;
+    esac
 fi
 if here web || here cron; then
     choose MAIA_AUTH_METHOD imap "How people log in" "Maia can check a login with your mail server, so that people use the password of their mailbox, or keep passwords of its own." \
@@ -810,7 +847,79 @@ elif [ -L /etc/localtime ]; then
     _default=$(readlink /etc/localtime | sed -n 's|.*/zoneinfo/||p')
 fi
 ok_tz "$_default" || _default=UTC
-ask TZ ok_tz "$_default" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York."
+host_zone=$_default
+
+# The names this host knows, one per line, from its own time zone data.
+zone_names() {
+    for _tab in /usr/share/zoneinfo/zone1970.tab /usr/share/zoneinfo/zone.tab; do
+        if [ -r "$_tab" ]; then
+            awk -F '\t' '!/^#/ && $3 ~ /\// { print $3 }' "$_tab" | LC_ALL=C sort -u
+            return 0
+        fi
+    done
+    return 1
+}
+# pick_zone CURRENT: region, then city, from menus. Prints the zone; fails
+# when the first menu is left, so that the caller can go back.
+pick_zone() {
+    _zones=$(zone_names)
+    _was=$1
+    _region=${1%%/*}
+    while :; do
+        set --
+        for _r in $(printf '%s\n' "$_zones" | sed 's|/.*||' | LC_ALL=C sort -u); do
+            set -- "$@" "$_r" "$_r"
+        done
+        _region=$(ui_menu "Time zone: region" "The part of the world this host's clock should follow. Typing a letter jumps to it." "$_region" "$@") || return 1
+        set --
+        for _z in $(printf '%s\n' "$_zones" | grep "^$_region/"); do
+            set -- "$@" "$_z" "$(printf '%s' "${_z#*/}" | tr '_' ' ')"
+        done
+        if _zone=$(ui_menu "Time zone: $_region" "The city nearest to you that keeps the same time. Typing a letter jumps to it. Cancel goes back to the regions." "$_was" "$@"); then
+            printf '%s' "$_zone"
+            return 0
+        fi
+    done
+}
+
+if has_cli TZ || [ "$mode" != whiptail ]; then
+    ask TZ ok_tz "$host_zone" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
+
+The names are listed by: timedatectl list-timezones
+and on Wikipedia under \"List of tz database time zones\"."
+else
+    # Menus: what is set now, UTC, or region and city from this host's list.
+    _current=$host_zone
+    _label="This host's time zone: $host_zone"
+    if has_old TZ && ok_tz "$(old TZ)"; then
+        _current=$(old TZ)
+        _label="Keep $_current"
+    fi
+    while :; do
+        set -- keep "$_label"
+        case "$_current" in
+            UTC | Etc/UTC) ;;
+            *) set -- "$@" utc "UTC" ;;
+        esac
+        zone_names >/dev/null 2>&1 && set -- "$@" list "Choose from a list: region, then city"
+        set -- "$@" type "Type the name"
+        _how=$(ui_menu "Time zone" "The time zone for logs and for the times in the schedule." keep "$@") || leave
+        case "$_how" in
+            keep) put TZ "$_current"; break ;;
+            utc) put TZ UTC; break ;;
+            list)
+                if _zone=$(pick_zone "$_current"); then
+                    put TZ "$_zone"
+                    break
+                fi
+                ;;
+            type)
+                ask TZ ok_tz "$_current" "Time zone" "The name of the time zone, for example America/New_York or Europe/Berlin."
+                break
+                ;;
+        esac
+    done
+fi
 settle MAIA_DIR ok_dir /opt/maia
 
 # COMPOSE_FILE: compose.multihost.yaml publishes the ports named above. Any
@@ -857,7 +966,7 @@ line() {
 }
 write_env() {
     echo "# Written by maia-setup. To change an answer, run maia-setup again or edit"
-    echo "# this file, then: docker compose up -d"
+    echo "# this file, then: docker compose up -d --build"
     echo "# Docker Compose reads this file, and every line is also handed to the"
     echo "# containers. .env.example and the README describe every setting."
     echo
@@ -1034,16 +1143,16 @@ if [ "$want_up" = ask ]; then
         want_up=no
     elif compose_ready; then
         _text="This runs, in $dir:
-  docker compose up -d
+  docker compose up -d --build
 
-The first time, the images are built and the mail filter downloads ClamAV's signatures; that takes several minutes. Later it restarts only what your answers changed."
+The first time, building the images takes several minutes, and the mail filter then downloads ClamAV's signatures. Later it rebuilds only what changed in this checkout and restarts only what changed."
         if ! here database; then
             _text="$_text
 
 If your database is new and empty, answer No and run this first, once:
   docker compose run --rm maia-cron maia-db-init"
         fi
-        if ui_yesno "Start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
+        if ui_yesno "Build the images and start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
     else
         want_up=no
         no_compose=1
@@ -1100,12 +1209,12 @@ fi
 if [ "$want_up" = yes ]; then
     compose_ready || die "Docker Compose was not found on this host; .env is written, nothing was started"
     say ""
-    say "Starting: docker compose up -d"
-    if ( cd "$dir" && docker compose up -d ); then
+    say "Building and starting: docker compose up -d --build"
+    if ( cd "$dir" && docker compose up -d --build ); then
         started=1
     else
         say ""
-        say "docker compose up -d did not finish. .env is written; look at the messages above, and at: docker compose logs"
+        say "docker compose up -d --build did not finish. .env is written; look at the messages above, and at: docker compose logs"
         exit 1
     fi
 fi
@@ -1120,7 +1229,8 @@ fi
             echo "     cd $dir && docker compose run --rm maia-cron maia-db-init"
             _n=$((_n + 1))
         fi
-        echo "  $_n. Start the containers:  cd $dir && docker compose up -d"
+        echo "  $_n. Build the images and start the containers:"
+        echo "     cd $dir && docker compose up -d --build"
         _n=$((_n + 1))
     fi
     if here mx; then
