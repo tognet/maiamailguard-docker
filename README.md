@@ -1,12 +1,12 @@
 # maiamailguard-docker
 
 Container images for [Maia Mailguard 1.05](https://github.com/einheit/maia_mailguard_1.05),
-the actively maintained einheit fork: a spam and virus quarantine with a web
-interface that sits beside your mail server.
+the actively maintained einheit fork: a mail server that filters spam and
+viruses in front of your own, with a quarantine and a web interface.
 
-**Status: work in progress.** The four images build from this repository and
-pass its tests; nothing is published to a registry yet, and the mail filter
-has not yet carried real mail.
+**Status: work in progress.** The five images build from this repository and
+pass its tests; nothing is published to a registry yet, and the mail server
+and filter have not yet carried real mail.
 
 ## Images
 
@@ -14,25 +14,27 @@ All images are stages of one `Dockerfile` and share a base layer.
 
 | Image | What it runs | State |
 |---|---|---|
+| `maia-mx` | The mail server your MX records point to: Postfix, which accepts mail for the domains added in Maia | builds, tested |
+| `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin | builds, tested |
 | `maia-database` | MariaDB 11.8, which loads Maia's schema into an empty volume by itself | builds, tested |
 | `maia-web` | The web interface: Apache and PHP 8.6 | builds, tested |
 | `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail | builds, tested |
-| `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin | builds, tested |
-
-`maia-database` is for those who do not already run a database server. The
-other three also work with a MariaDB, MySQL or PostgreSQL server of your own;
-`maia-database` is then left out. Your mail server and DNS resolver stay
-outside in every case.
 
 ```
-                    port 10024 (LMTP)
-  your mail server ──────────────────▶ maia-scan ──┐
-        ▲   ▲                              │       │
-        │   └──────────────────────────────┘       ├──▶ database
-        │      filtered mail, to port 10025        │
-        │                                          │
-        └── digests, rescued mail ── maia-cron, maia-web
+                 port 25              LMTP, port 10024
+  the Internet ──────────▶ maia-mx ───────────────────▶ maia-scan
+                            │  ▲                            │
+       your mail server ◀───┘  └────────────────────────────┘
+       (the mailboxes)           filtered mail, port 10025
+
+  maia-web, maia-cron ──▶ maia-mx, port 10025   (rescued mail, digests)
+  all of them ──────────▶ maia-database
 ```
+
+What stays yours: the mail server that holds the mailboxes, and a DNS
+resolver. Any of the five can be left out: `maia-database` if you run
+MariaDB, MySQL or PostgreSQL already, `maia-mx` if you have a Postfix of your
+own to put in front of the filter.
 
 ## Quick start
 
@@ -45,22 +47,88 @@ docker compose up -d
 docker compose exec maia-web maia-create-admin you@example.org
 ```
 
-The last command prints the administrator's password. The web interface is
-then at `http://localhost:8080/maia/`, reachable from that host only; put a
-reverse proxy with TLS in front of it.
+The last command prints the administrator's password. Then:
+
+1. **Log in.** The web interface is at `http://localhost:8080/maia/`,
+   reachable from that host only; put a reverse proxy with TLS in front of it.
+2. **Add your domains** under the administrator's Domains page. A domain
+   added there is a domain the mail server accepts mail for; nothing else is
+   needed. Mail is delivered to `MAIA_DELIVER_HOST`, or to the domain's own
+   Transport setting if you give it one.
+3. **Set a protection level.** A new Maia installation lets everything
+   through until you do.
+4. **Point the MX records** of those domains at this host.
 
 The first start takes a few minutes: the database sets itself up, and the mail
-filter downloads ClamAV's signatures. To run without the mail filter on this
-host, `docker compose up -d maia-web maia-cron`.
+filter downloads ClamAV's signatures.
 
-[`examples/existing-database`](examples/existing-database) is the same without
-the database container, for a MariaDB, MySQL or PostgreSQL server you already
-run.
+The five containers talk to each other on a private Docker network. Only port
+25 and the web interface (on `127.0.0.1:8080`) are published.
+
+### Running part of it, or on several hosts
+
+`COMPOSE_PROFILES` in `.env` lists what runs on a host:
+
+```
+COMPOSE_PROFILES=database,mx,scan,web,cron
+```
+
+Remove names to run less there. What you leave out has to exist somewhere
+else, and `.env` says where (`MAIA_DB_HOST`, `MAIA_SCAN_HOST`, ...).
+[`examples/`](examples) has `.env` files for three layouts:
+
+| File | Layout |
+|---|---|
+| [`own-database-and-postfix.env`](examples/own-database-and-postfix.env) | Web interface, maintenance scripts and filter, with a database server and a Postfix you already have |
+| [`split-database-web-cron.env`](examples/split-database-web-cron.env) | One host of several: database, web interface, maintenance scripts |
+| [`split-mx-scan.env`](examples/split-mx-scan.env) | One host of several: a mail server and a filter. Use it on as many hosts as you have MX records |
+
+Hosts reach each other through three ports that are otherwise not published.
+[`compose.multihost.yaml`](compose.multihost.yaml) publishes them, on one
+address of the host:
+
+```
+COMPOSE_FILE=compose.yaml:compose.multihost.yaml
+MAIA_INTERNAL_ADDRESS=10.0.0.2          # this host, on the network between your hosts
+MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3    # the other Maia hosts
+```
+
+| Port | Service | Who connects |
+|---|---|---|
+| 3306 | `maia-database` | every other Maia container |
+| 10024 | `maia-scan` | the mail servers |
+| 10025 | `maia-mx` | the filters, the web interface, the maintenance scripts |
+
+Rules for several hosts:
+
+- **A private network between them.** None of these connections is encrypted.
+  Docker's published ports are not held back by a host firewall such as ufw,
+  so `MAIA_INTERNAL_ADDRESS` should be an address the Internet cannot reach.
+- **Ports 10024 and 10025 trust by address.** They accept the host's own
+  containers and the hosts in `MAIA_TRUSTED_HOSTS`, and nobody else. Port
+  10025 delivers whatever it is given, so list only Maia hosts.
+- **Containers on the same host use each other's names**, never the published
+  ports.
+- **Filtered mail goes back to the mail server it came from**, so any mail
+  server can use any filter. To share filters, point `MAIA_SCAN_HOST` at one
+  name that resolves to all of them. `MAIA_SCAN_REINJECT_HOST` pins a filter
+  to one mail server instead.
+- **One `maia-cron`, one database.** Two `maia-cron` containers would send
+  every digest twice. `maia-web` and `maia-mx` plus `maia-scan` can run on as
+  many hosts as you like.
+
+### Your own files
+
+Every line of `.env` is also handed to the containers, so any setting in this
+README can go there. For files (mail templates, local configuration, a DNS
+resolver) copy [`examples/compose.override.yaml`](examples/compose.override.yaml)
+next to `compose.yaml` and keep what you need.
 
 ## Building
 
 ```sh
 docker build --target maia-database -t maia-database .
+docker build --target maia-mx       -t maia-mx       .
 docker build --target maia-web      -t maia-web      .
 docker build --target maia-cron     -t maia-cron     .
 docker build --target maia-scan     -t maia-scan     .
@@ -80,12 +148,15 @@ Build arguments:
 Every setting is an environment variable. All images read the database
 settings; the rest belong to the image named.
 
-### Database (maia-web, maia-cron, maia-scan)
+In `compose.yaml` the ones with a default there are noted; everything else
+is read from `.env` as it is.
+
+### Database (maia-mx, maia-scan, maia-web, maia-cron)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `MAIA_DB_TYPE` | `mysql` | `mysql` for MariaDB or MySQL, `pgsql` for PostgreSQL |
-| `MAIA_DB_HOST` | (required) | Database server |
+| `MAIA_DB_HOST` | (required; `maia-database` in `compose.yaml`) | Database server |
 | `MAIA_DB_PORT` | `3306` or `5432` | |
 | `MAIA_DB_NAME` | `maia` | |
 | `MAIA_DB_USER` | `maia` | |
@@ -209,6 +280,63 @@ docker compose exec maia-web  maia-mail-check --send you@example.org
 docker compose exec maia-web  maia-mail-check --send-rescue you@example.org
 ```
 
+### maia-mx
+
+Postfix, configured at every start from the settings below. It keeps no list
+of domains of its own: it looks them up in Maia's database.
+
+- **Which domains.** A domain added on Maia's Domains page (or with
+  `maia-cron-run maiadbtool.pl --add-domain example.org` in `maia-cron`) is
+  accepted from that moment. Only the exact name counts, not its subdomains.
+- **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
+  of its own: on the domain's settings page, the administrator can enter a
+  Postfix destination such as `smtp:[mail2.example.org]:25`.
+- **Which recipients.** Before accepting mail for an address, Postfix asks the
+  final mail server whether it exists and remembers the answer (7 days for
+  yes, 8 hours for no). Mail for an unknown address is refused during the
+  SMTP session, so no bounce is ever sent for it.
+- **Everything is filtered.** Mail from port 25 goes to `maia-scan` and comes
+  back on port 10025. While the filter is away, mail waits in the queue.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_MX_HOSTNAME` | | The name your MX record points to |
+| `MAIA_MAIL_DOMAIN` | from the host name | The domain part of your e-mail addresses |
+| `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
+| `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
+| `MAIA_MX_RBLS` | | DNS blocklists, separated by spaces; each becomes a `reject_rbl_client` in `smtpd_client_restrictions` |
+| `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
+| `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
+| `MAIA_SCAN_PROCESSES` | `3` | The filter's process count; Postfix hands it one message fewer at a time |
+| `MAIA_MX_TRUSTED` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may use port 10025 |
+| `MAIA_POSTMASTER` | `postmaster@` your domain | Where mail for postmaster at this host goes |
+| `MAIA_MX_TLS_CERT`, `MAIA_MX_TLS_KEY` | `/etc/maia/tls/fullchain.pem`, `privkey.pem` | Certificate and key for STARTTLS |
+| `MAIA_MX_INET_PROTOCOLS` | detected | `all`, `ipv4` or `ipv6` |
+
+Files and volumes:
+
+| Path in the container | Purpose |
+|---|---|
+| `/var/spool/postfix` | Volume: the mail queue |
+| `/var/lib/postfix` | Volume: the recipient cache, the self-signed certificate |
+| `/etc/maia/tls/` | `fullchain.pem` and `privkey.pem`; `./tls` beside `compose.yaml` unless `MAIA_MX_TLS_DIR` says otherwise. They must be real files: Let's Encrypt's `live` folder holds links that do not work inside the container |
+| `/etc/maia/postfix-main.local.cf` | Your own `main.cf` settings, applied last |
+| `/etc/maia/postfix-master.local.cf` | Your own `master.cf` entries, appended |
+
+What to know:
+
+- **Port 25 only.** It is an inbound mail server: no submission port, no
+  relaying for your users.
+- **Without a certificate** the server signs one itself. Other mail servers
+  still encrypt; they cannot check who they are talking to.
+- **DNS.** Blocklists in `MAIA_MX_RBLS` need a resolver of your own, as the
+  filter's do; the big public resolvers are refused by most blocklists.
+- **IPv6.** Docker publishes port 25 on IPv4 by default. Published on IPv6
+  without an IPv6 Docker network, every IPv6 client would appear to come from
+  Docker's own address, which spoils the filter's sender checks.
+- **Look inside:** `docker compose exec maia-mx postqueue -p` shows the queue,
+  `docker compose exec maia-mx postconf -n` the configuration in use.
+
 ### maia-web
 
 | Variable | Default | Meaning |
@@ -279,9 +407,9 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAIA_REINJECT_HOST` | (required) | Your mail server's listener that accepts filtered mail without filtering it again |
-| `MAIA_REINJECT_PORT` | `10025` | |
-| `MAIA_SCAN_ALLOW` | | Addresses or networks that may hand mail to the filter, separated by spaces: your mail server(s). Everything else is refused |
+| `MAIA_REINJECT_HOST` | `*` | Where filtered mail goes. `*`: back to the mail server it came from. A name or address: always to that server. (`MAIA_SCAN_REINJECT_HOST` in `compose.yaml`) |
+| `MAIA_REINJECT_PORT` | `10025` | The port there that takes mail without filtering it again |
+| `MAIA_SCAN_ALLOW` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may hand mail to the filter, separated by spaces: your mail server(s). Everything else is refused |
 | `MAIA_MAIL_DOMAIN` | | The domain part of your e-mail addresses |
 | `MAIA_HOSTNAME` | container name + domain | Full host name the filter gives in mail headers |
 | `MAIA_LOCAL_DOMAINS` | | Sets maiad's `@local_domains_acl`, e.g. `.example.org` |
@@ -319,16 +447,19 @@ What to know before the first start:
   Compose), or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **When a part fails.** `clamd` is the only virus scanner; there is no slower
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
-  Docker's restart policy starts it again. Meanwhile your mail server keeps
+  Docker's restart policy starts it again. Meanwhile the mail server keeps
   the mail in its queue.
 - **Two of maiad's features are off for good**: its BerkeleyDB statistics
   database and the scan-result cache shared between its processes
   (`$enable_db`, `$enable_global_cache`). With them on, maiad misbehaves.
 
-#### Connecting Postfix
+#### A Postfix of your own in place of maia-mx
 
-These are upstream's settings with the addresses changed for a filter that is
-not on `127.0.0.1`. In `main.cf`, send mail to the filter:
+Leave `mx` out of `COMPOSE_PROFILES` and publish the filter's port with
+`compose.multihost.yaml`, as in
+[`examples/own-database-and-postfix.env`](examples/own-database-and-postfix.env).
+Your Postfix then needs upstream's settings, with the addresses changed for a
+filter that is not on `127.0.0.1`. In `main.cf`, send mail to the filter:
 
 ```
 content_filter = maia:[192.0.2.20]:10024
@@ -375,28 +506,39 @@ anything from `mynetworks` and delivers it unfiltered, so keep that list to
 the Maia containers and keep the port away from everyone else. For the same
 reason `MAIA_SCAN_ALLOW` should name only your mail server.
 
-When Postfix runs on the Docker host itself, connections to a published port
-reach the filter from the Docker network's gateway address, and the filter's
-connections reach Postfix from the container's address;
-`docker network inspect maia_default` shows the network both belong to.
+When Postfix runs on the Docker host itself and connects to `127.0.0.1:10024`,
+the filter sees it as the private network's first address (`10.25.25.1`), and
+sends filtered mail back there; Postfix has to listen on that address too.
 
 ## Tests
 
 `tests/run.sh` takes `maia-database`, `mariadb` or `postgres`: the project's own
 database container, or a stock server set up with `maia-db-init`. It starts a
-fresh database and exercises the images against it, including a login
-by a newly created administrator, mail sent over STARTTLS and SSL to a test
-mail server, and three messages through the filter: a clean one that must come
-out the other side, the GTUBE spam test and the EICAR virus test, which must
-end up in the quarantine. For `maia-database` it also
-checks a restart, a replacement container on the same volume, and a changed
-password. `tests/compose.sh` brings up `compose.yaml` as its instructions say.
-GitHub Actions runs all of it on every pull request.
+fresh database and exercises the images against it:
+
+- a login by a newly created administrator;
+- mail sent over STARTTLS and SSL to a test mail server;
+- three messages straight into the filter: a clean one that must come out the
+  other side, the GTUBE spam test and the EICAR virus test, which must end up
+  in the quarantine;
+- the whole path through `maia-mx`: a clean message in on port 25 and out at
+  the final mail server, an unknown recipient, a foreign domain, a subdomain
+  and an oversized message refused, a domain with its own Transport delivered
+  there, and the EICAR test quarantined. The mail server and filter know each
+  other by address only, as on two hosts;
+- for `maia-database`, a restart, a replacement container on the same volume,
+  and a changed password.
+
+`tests/compose.sh` checks the settings files in `examples/`, brings up
+`compose.yaml` on one host as its instructions say, and then runs two Compose
+projects that stand in for two hosts and reach each other through published
+ports. GitHub Actions runs all of it on every pull request.
 
 In those tests the filter is kept off the Internet: `clamd` gets one hand-made
 signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`
-starts it the way a new installation does, with ClamAV's real signature
-download; it runs only when started by hand (Actions, "build", "Run
+starts all five containers the way a new installation does, with ClamAV's real
+signature download, and sends the EICAR test to port 25; it runs only when
+started by hand (Actions, "build", "Run
 workflow").
 
 ## Planned
