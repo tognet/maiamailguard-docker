@@ -5,7 +5,8 @@
 # named by DATABASE_IMAGE, MX_IMAGE, WEB_IMAGE, CRON_IMAGE and SCAN_IMAGE
 # (defaults: maia-database:ci and so on).
 #
-#   1. Every settings file in examples/ selects the services it says it does.
+#   1. .env.example, and the .env files maia-setup writes for each layout,
+#      select the services they should.
 #   2. compose.yaml as a complete installation on one host, started with
 #      .env.example as it is. The folder for your own files (/opt/maia; a
 #      temporary folder here) is filled on first start, a file in it is never
@@ -14,7 +15,7 @@
 #      tests/run.sh already exercises it.
 #   3. Two Compose projects standing in for two hosts: database, web interface
 #      and maintenance scripts in one, a mail server in the other, reaching
-#      the database through its published port.
+#      the database through its published port. Both are set up by maia-setup.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -31,16 +32,24 @@ fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 
 work=$(mktemp -d)
 hosts=()
-# make_host NAME SETTINGS: a folder laid out like a checkout of this project on
-# one host, with SETTINGS as its .env. Each "host" gets a folder of its own in
-# place of /opt/maia. Prints the folder.
+# make_host NAME [SETTINGS]: a folder laid out like a checkout of this project
+# on one host, with SETTINGS as its .env, or with none yet. Each "host" gets a
+# folder of its own in place of /opt/maia. Prints the folder.
 make_host() {
     local dir=$work/$1
     mkdir -p "$dir"
     cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
-    cp "$2" "$dir/.env"
-    printf '\nMAIA_DIR=%s\n' "$dir/opt-maia" >>"$dir/.env"
+    if [ -n "${2:-}" ]; then
+        cp "$2" "$dir/.env"
+        printf '\nMAIA_DIR=%s\n' "$dir/opt-maia" >>"$dir/.env"
+    fi
     echo "$dir"
+}
+# setup_host FOLDER ANSWERS...: maia-setup writes that host's .env, unasked.
+setup_host() {
+    local dir=$1
+    shift
+    "$root/maia-setup" --yes --no-up --dir "$dir" MAIA_DIR="$dir/opt-maia" "$@"
 }
 # compose FOLDER ARGS...: Docker Compose, run in that folder as a user would.
 compose() {
@@ -81,21 +90,43 @@ wait_until() {
 
 # --- 1. the settings files -------------------------------------------------------
 note "the settings files"
-# services FILE: the services that file selects, sorted, on one line.
+# check_services FOLDER TEXT WANT: the services that folder's .env selects.
 check_services() {
-    local file=$1 want=$2 dir got
-    dir=$(make_host "check-$(basename "$file")" "$root/$file")
+    local dir=$1 text=$2 want=$3 got
     if ! compose "$dir" config --quiet; then
-        fail "$file is not accepted by Docker Compose"
+        fail "$text: the .env is not accepted by Docker Compose"
         return
     fi
     got=$(compose "$dir" config --services 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//')
-    if [ "$got" = "$want" ]; then ok "$file selects: $got"; else fail "$file selects '$got', expected '$want'"; fi
+    if [ "$got" = "$want" ]; then ok "$text selects: $got"; else fail "$text selects '$got', expected '$want'"; fi
 }
-check_services .env.example "maia-cron maia-database maia-mx maia-scan maia-web"
-check_services examples/own-database-and-postfix.env "maia-cron maia-scan maia-web"
-check_services examples/split-database-web-cron.env "maia-cron maia-database maia-web"
-check_services examples/split-mx-scan.env "maia-mx maia-scan"
+check_services "$(make_host check-example "$root/.env.example")" ".env.example" \
+    "maia-cron maia-database maia-mx maia-scan maia-web"
+
+# The layouts maia-setup offers, each from the answers it cannot do without.
+dir=$(make_host check-all)
+setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \
+    || fail "maia-setup for everything on one host"
+check_services "$dir" "maia-setup, everything on one host," "maia-cron maia-database maia-mx maia-scan maia-web"
+
+dir=$(make_host check-own)
+setup_host "$dir" COMPOSE_PROFILES=scan,web,cron MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret \
+    MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_IMAP_HOST=ssl://mail.example.com \
+    MAIA_SMTP_HOST=mail.example.com MAIA_INTERNAL_ADDRESS=127.0.0.1 >/dev/null 2>&1 \
+    || fail "maia-setup for a database and a Postfix of your own"
+check_services "$dir" "maia-setup, with a database and a Postfix of your own," "maia-cron maia-scan maia-web"
+if grep -q 'published: "10024"' <<<"$(compose "$dir" config 2>/dev/null)"; then
+    ok "and publishes the filter's port for that Postfix"
+else
+    fail "the filter's port 10024 is not published for a Postfix of your own"
+fi
+
+dir=$(make_host check-mail)
+setup_host "$dir" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com \
+    MAIA_INTERNAL_ADDRESS=10.0.0.2 "MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3" >/dev/null 2>&1 \
+    || fail "maia-setup for a mail host"
+check_services "$dir" "maia-setup, a mail server and filter of several," "maia-mx maia-scan"
+
 dir=$(make_host check-override "$root/.env.example")
 cp "$root/examples/compose.override.yaml" "$dir/compose.override.yaml"
 if compose "$dir" config --quiet; then
@@ -380,24 +411,28 @@ note "two hosts: database, web and cron on one; a mail server on the other"
 address=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 echo "this machine's address: $address"
 
-a=$(make_host host-a "$root/examples/split-database-web-cron.env")
+# Each host's .env comes from maia-setup. Two real hosts would both be called
+# "maia"; on one machine they need names (COMPOSE_PROJECT_NAME), which also
+# shows that a setting the tool does not ask about is passed on.
+smtp_password='p@ss w#rd$1 "x"'
+a=$(make_host host-a)
 hosts+=("$a")
-sed -i -e "s/^MAIA_INTERNAL_ADDRESS=.*/MAIA_INTERNAL_ADDRESS=$address/" \
-       -e "s/^MAIA_TRUSTED_HOSTS=.*/MAIA_TRUSTED_HOSTS=$address/" "$a/.env"
-# Two real hosts would both be called "maia"; on one machine they need names.
-echo "COMPOSE_PROJECT_NAME=maia-a" >>"$a/.env"
+setup_host "$a" COMPOSE_PROFILES=database,web,cron MAIA_BASE_URL=https://mailcp.example.com/maia \
+    MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com MAIA_SMTP_USER=maia "MAIA_SMTP_PASSWORD=$smtp_password" \
+    MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS="$address" MAIA_TRUSTED_HOSTS="$address" \
+    MAIA_REINJECT_HOST="$address" COMPOSE_PROJECT_NAME=maia-a >/dev/null 2>&1 || fail "maia-setup for host a"
 
-b=$(make_host host-b "$root/examples/split-mx-scan.env")
+# Host b is told the database password maia-setup made up on host a. It runs
+# a mail server only; the filter it names does not exist, and nothing in this
+# test sends mail through it.
+b=$(make_host host-b)
 hosts+=("$b")
-sed -i -e "s/^MAIA_INTERNAL_ADDRESS=.*/MAIA_INTERNAL_ADDRESS=$address/" \
-       -e "s/^MAIA_TRUSTED_HOSTS=.*/MAIA_TRUSTED_HOSTS=$address/" \
-       -e "s/^MAIA_DB_HOST=.*/MAIA_DB_HOST=$address/" \
-       -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=mx/' "$b/.env"
-{
-    echo "COMPOSE_PROJECT_NAME=maia-b"
-    echo "MAIA_NETWORK_SUBNET=10.25.26.0/24"
-    echo "MAIA_MX_LISTEN=127.0.0.1:2025"
-} >>"$b/.env"
+setup_host "$b" COMPOSE_PROFILES=mx MAIA_DB_HOST="$address" \
+    MAIA_DB_PASSWORD="$(sed -n 's/^MAIA_DB_PASSWORD=//p' "$a/.env")" \
+    MAIA_MX_HOSTNAME=mx1.example.com MAIA_SCAN_HOST="$address" \
+    MAIA_INTERNAL_ADDRESS="$address" MAIA_TRUSTED_HOSTS="$address" \
+    COMPOSE_PROJECT_NAME=maia-b MAIA_NETWORK_SUBNET=10.25.26.0/24 MAIA_MX_LISTEN=127.0.0.1:2025 >/dev/null 2>&1 \
+    || fail "maia-setup for host b"
 
 if compose "$a" up --detach --no-build && compose "$b" up --detach --no-build; then
     ok "both projects start; the mail server does not wait for a database of its own"
@@ -412,6 +447,15 @@ if [ "$(compose "$b" ps --services | sort | tr '\n' ' ')" = "maia-mx " ]; then
     ok "host b runs the mail server and nothing else"
 else
     fail "host b should run only maia-mx"
+fi
+
+# A password with a space, #, $ and " went through maia-setup's .env and
+# Docker Compose; the container must hold it exactly as it was given.
+got=$(compose "$a" exec -T maia-web printenv MAIA_SMTP_PASSWORD 2>&1) || true
+if [ "$got" = "$smtp_password" ]; then
+    ok "a password with special characters reaches the container unchanged"
+else
+    fail "MAIA_SMTP_PASSWORD in the container is '$got', expected '$smtp_password'"
 fi
 
 if reachable "$address" 3306; then ok "the database is published on $address:3306"; else fail "the database is not reachable on $address:3306"; fi
