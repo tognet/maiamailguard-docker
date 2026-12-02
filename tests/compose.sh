@@ -151,6 +151,18 @@ else
     compose "$one" logs --no-color maia-mx | tail -n 30
 fi
 
+# No certificate was given, so the mail server must not offer STARTTLS (and
+# must not make up a certificate of its own).
+starttls=$(python3 -c 'import smtplib, sys
+with smtplib.SMTP(sys.argv[1], int(sys.argv[2]), timeout=10) as s:
+    s.ehlo()
+    print("offered" if s.has_extn("starttls") else "not offered")' 127.0.0.1 2025 2>&1) || true
+if [ "$starttls" = "not offered" ]; then
+    ok "without a certificate, STARTTLS is not offered"
+else
+    fail "without a certificate STARTTLS should not be offered; got: $starttls"
+fi
+
 # A domain added in Maia is a domain the mail server accepts mail for.
 relay_lookup() { compose "$1" exec -T maia-mx postmap -q "$2" mysql:/etc/postfix/maia-relay-domains.cf 2>&1; }
 before=$(relay_lookup "$one" example.org || true)

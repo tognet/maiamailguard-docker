@@ -177,29 +177,23 @@ if is_true "${MAIA_MX_VERIFY_RECIPIENTS:-1}"; then
 fi
 
 # --- TLS for incoming connections ----------------------------------------------------
+# With a certificate and key, STARTTLS is offered. Without, it is not offered
+# at all: a certificate this server signed itself would make some sending
+# servers give up, where plain delivery works.
 tls_cert=${MAIA_MX_TLS_CERT:-$etc/tls/fullchain.pem}
 tls_key=${MAIA_MX_TLS_KEY:-$etc/tls/privkey.pem}
 if [ -r "$tls_cert" ] && [ -r "$tls_key" ]; then
-    :
+    smtpd_tls="smtpd_tls_security_level = may
+smtpd_tls_cert_file = $tls_cert
+smtpd_tls_key_file = $tls_key
+smtpd_tls_loglevel = 1"
+    tls_note="STARTTLS offered"
 elif [ -n "${MAIA_MX_TLS_CERT:-}" ] || [ -n "${MAIA_MX_TLS_KEY:-}" ] || [ -e "$tls_cert" ] || [ -e "$tls_key" ]; then
-    die "cannot read the TLS certificate ($tls_cert) and key ($tls_key)"
+    die "cannot read the TLS certificate ($tls_cert) and key ($tls_key); both are needed"
 else
-    # No certificate given: one this server signs itself. Other mail servers
-    # still encrypt with it; they just cannot check who they are talking to.
-    tls_cert=$data/maia-selfsigned-$hostname.crt
-    tls_key=$data/maia-selfsigned-$hostname.key
-    if [ ! -s "$tls_cert" ] || [ ! -s "$tls_key" ]; then
-        mkdir -p "$data"
-        ( umask 077
-          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-              -subj "/CN=$hostname" -addext "subjectAltName=DNS:$hostname" \
-              -keyout "$tls_key" -out "$tls_cert" 2>/dev/null ) \
-            || die "could not create a self-signed TLS certificate"
-        chmod 0644 "$tls_cert"
-    fi
-    # Postfix wants everything in its data directory to be its own.
-    chown postfix:postfix "$tls_cert" "$tls_key"
-    warn "no TLS certificate in $etc/tls (fullchain.pem, privkey.pem): using a self-signed one"
+    smtpd_tls="smtpd_tls_security_level = none"
+    tls_note="no certificate, STARTTLS not offered"
+    warn "no TLS certificate in $etc/tls (fullchain.pem, privkey.pem): incoming mail is not encrypted"
 fi
 
 # --- the two lookups in Maia's database ------------------------------------------------
@@ -320,11 +314,9 @@ address_verify_negative_cache = yes
 address_verify_negative_expire_time = 8h
 address_verify_negative_refresh_time = 6h
 
-# Encryption is offered to, and used with, every server that can do it.
-smtpd_tls_security_level = may
-smtpd_tls_cert_file = $tls_cert
-smtpd_tls_key_file = $tls_key
-smtpd_tls_loglevel = 1
+# Incoming: STARTTLS only with a certificate of yours. Outgoing: encryption
+# is used with every server that offers it.
+$smtpd_tls
 smtp_tls_security_level = may
 smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
 smtp_tls_loglevel = 1
@@ -357,4 +349,4 @@ if [ -f "$etc/postfix-master.local.cf" ]; then
     warn "using your postfix-master.local.cf"
 fi
 
-warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off)"
+warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"

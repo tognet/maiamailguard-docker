@@ -11,8 +11,7 @@ if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/$TZ" ]; then
     echo "$TZ" >/etc/timezone
 fi
 
-# The queue and Postfix's own data (recipient cache, self-signed certificate)
-# live in volumes.
+# The queue and Postfix's own data (the recipient cache) live in volumes.
 install -d -o postfix -g postfix -m 0700 /var/lib/postfix
 chown postfix:postfix /var/lib/postfix
 

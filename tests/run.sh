@@ -663,6 +663,8 @@ if [ "$scan_up" = 1 ]; then
         -e MAIA_SCAN_ALLOW="$mx_ip" \
         "$SCAN_IMAGE" >/dev/null
 
+    # The mail server is given a certificate (the test mail server's will do),
+    # so it offers STARTTLS.
     # A setting of the administrator's own, applied last: here it keeps the test
     # from depending on DNS outside the test network.
     mx_local=$(mktemp)
@@ -675,6 +677,8 @@ if [ "$scan_up" = 1 ]; then
         -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
         -e MAIA_MESSAGE_SIZE_LIMIT=1M \
         -v "$mx_local:/etc/maia/postfix-main.local.cf:ro" \
+        -v "$certs/server.crt:/etc/maia/tls/fullchain.pem:ro" \
+        -v "$certs/server.key:/etc/maia/tls/privkey.pem:ro" \
         "$MX_IMAGE" >/dev/null
 
     mx_answers() { docker exec "$sink" python -c "import socket; socket.create_connection(('$mx_ip', 25), 3).close()" 2>/dev/null; }

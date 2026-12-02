@@ -139,13 +139,12 @@ FROM base AS maia-mx
 ARG DEBIAN_FRONTEND=noninteractive
 
 # Postfix with its MariaDB/MySQL and PostgreSQL lookup tables, for reading
-# Maia's list of domains. openssl makes a self-signed certificate when none is
-# mounted. Debian is told not to write a main.cf of its own: the configuration
-# is written at container start (maia-mx-configure).
+# Maia's list of domains. Debian is told not to write a main.cf of its own: the
+# configuration is written at container start (maia-mx-configure).
 RUN set -eux; \
     echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections; \
     apt-get update; \
-    apt-get install -y --no-install-recommends postfix postfix-mysql postfix-pgsql openssl; \
+    apt-get install -y --no-install-recommends postfix postfix-mysql postfix-pgsql; \
     rm -rf /var/lib/apt/lists/*; \
     # Debian's master.cf as shipped; maia-mx-configure starts from it.
     install -m 0644 /usr/share/postfix/master.cf.dist /usr/share/maia/postfix-master.cf; \
@@ -171,12 +170,12 @@ RUN set -eux; \
     done; \
     postconf -h mail_version; \
     # Nothing from the check stays in the image.
-    rm -f /var/lib/postfix/maia-selfsigned-* /etc/postfix/maia-* /etc/postfix/main.cf
+    rm -f /etc/postfix/maia-* /etc/postfix/main.cf
 
 # 25: mail from the Internet. 10025: filtered mail back from maia-scan, and
 # mail from maia-web and maia-cron; never to be reachable from outside.
 EXPOSE 25 10025
-# The mail queue; the recipient cache and the self-signed certificate.
+# The mail queue; the recipient cache.
 VOLUME ["/var/spool/postfix", "/var/lib/postfix"]
 STOPSIGNAL SIGTERM
 

@@ -90,7 +90,7 @@ services:
       - maia-mx-queue:/var/spool/postfix
       - maia-mx-data:/var/lib/postfix
       # fullchain.pem and privkey.pem for STARTTLS (real files, not links).
-      # Without them the server signs a certificate itself.
+      # Without them the server does not offer encryption.
       - ${MAIA_MX_TLS_DIR:-./tls}:/etc/maia/tls:ro
     depends_on: *maia-needs-database
 

@@ -310,7 +310,7 @@ of domains of its own: it looks them up in Maia's database.
 | `MAIA_SCAN_PROCESSES` | `3` | The filter's process count; Postfix hands it one message fewer at a time |
 | `MAIA_MX_TRUSTED` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may use port 10025 |
 | `MAIA_POSTMASTER` | `postmaster@` your domain | Where mail for postmaster at this host goes |
-| `MAIA_MX_TLS_CERT`, `MAIA_MX_TLS_KEY` | `/etc/maia/tls/fullchain.pem`, `privkey.pem` | Certificate and key for STARTTLS |
+| `MAIA_MX_TLS_CERT`, `MAIA_MX_TLS_KEY` | `/etc/maia/tls/fullchain.pem`, `privkey.pem` | Certificate and key for STARTTLS; without them it is not offered |
 | `MAIA_MX_INET_PROTOCOLS` | detected | `all`, `ipv4` or `ipv6` |
 
 Files and volumes:
@@ -318,7 +318,7 @@ Files and volumes:
 | Path in the container | Purpose |
 |---|---|
 | `/var/spool/postfix` | Volume: the mail queue |
-| `/var/lib/postfix` | Volume: the recipient cache, the self-signed certificate |
+| `/var/lib/postfix` | Volume: the recipient cache |
 | `/etc/maia/tls/` | `fullchain.pem` and `privkey.pem`; `./tls` beside `compose.yaml` unless `MAIA_MX_TLS_DIR` says otherwise. They must be real files: Let's Encrypt's `live` folder holds links that do not work inside the container |
 | `/etc/maia/postfix-main.local.cf` | Your own `main.cf` settings, applied last |
 | `/etc/maia/postfix-master.local.cf` | Your own `master.cf` entries, appended |
@@ -327,8 +327,11 @@ What to know:
 
 - **Port 25 only.** It is an inbound mail server: no submission port, no
   relaying for your users.
-- **Without a certificate** the server signs one itself. Other mail servers
-  still encrypt; they cannot check who they are talking to.
+- **TLS needs your certificate.** With `fullchain.pem` and `privkey.pem` in
+  place, STARTTLS is offered to sending servers. Without them it is not
+  offered at all and mail arrives unencrypted; the server never makes up a
+  certificate of its own, because some senders refuse those. Mail it sends on
+  is encrypted whenever the receiving server offers it.
 - **DNS.** Blocklists in `MAIA_MX_RBLS` need a resolver of your own, as the
   filter's do; the big public resolvers are refused by most blocklists.
 - **IPv6.** Docker publishes port 25 on IPv4 by default. Published on IPv6
