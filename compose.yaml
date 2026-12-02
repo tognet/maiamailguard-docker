@@ -1,125 +1,160 @@
-# Maia Mailguard, complete: database, web interface, maintenance scripts and
-# mail filter on one host.
+# Maia Mailguard, complete, on one host: inbound mail server, mail filter,
+# database, web interface and maintenance scripts.
 #
 #   cp .env.example .env      and edit .env
 #   docker compose build
 #   docker compose up -d
 #   docker compose exec maia-web maia-create-admin you@example.org
 #
-# The web interface is then at http://localhost:8080/maia/ on this host. Put a
-# reverse proxy with TLS in front of it before anyone else uses it.
+# The containers talk to each other on a private network. Only two ports are
+# published: 25, for mail from the Internet, and the web interface on
+# 127.0.0.1:8080, for your reverse proxy.
 #
 # The first start takes a few minutes: the database sets itself up, and the
 # mail filter downloads ClamAV's signatures.
 #
-# Parts can run elsewhere. To leave the mail filter out here, name the rest:
-#   docker compose up -d maia-web maia-cron
-# For a database server you already run, see examples/existing-database.
+# Running only some of it on a host, or spreading it over several hosts:
+#   - COMPOSE_PROFILES in .env lists what runs on this host
+#   - compose.multihost.yaml publishes the ports the other hosts need
+# The README explains both, and examples/ has .env files for common layouts.
+#
+# Every line of .env is also handed to the containers, so any setting from the
+# README can go there. For files of your own (templates, local configuration)
+# see examples/compose.override.yaml.
 #
 # The images are built from this repository for now (the "build" sections);
 # once images are published, those sections go away.
 
 name: maia
 
-# Settings every Maia container needs. Other MAIA_* settings from the README
-# can be added to a service's "environment".
+# What every Maia container is given. Everything else comes straight from
+# .env (the env_file line).
+x-maia-common: &maia-common
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+
 x-maia-environment: &maia-environment
-  MAIA_DB_TYPE: mysql
-  MAIA_DB_HOST: maia-database
+  MAIA_DB_TYPE: ${MAIA_DB_TYPE:-mysql}
+  MAIA_DB_HOST: ${MAIA_DB_HOST:-maia-database}
   MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
-  MAIA_BASE_URL: ${MAIA_BASE_URL:?Set MAIA_BASE_URL in .env}
-  # Optional: a mail server with encryption and a login for the mail Maia
-  # writes itself. Left empty, that mail goes the way rescued mail does.
-  MAIA_SMTP_HOST: ${MAIA_SMTP_HOST:-}
-  MAIA_SMTP_PORT: ${MAIA_SMTP_PORT:-}
-  MAIA_SMTP_SECURITY: ${MAIA_SMTP_SECURITY:-}
-  MAIA_SMTP_USER: ${MAIA_SMTP_USER:-}
-  MAIA_SMTP_PASSWORD: ${MAIA_SMTP_PASSWORD:-}
   TZ: ${TZ:-UTC}
+
+# On a host that runs no maia-database, the others start without waiting for one.
+x-maia-needs-database: &maia-needs-database
+  maia-database:
+    condition: service_healthy
+    required: false
 
 services:
   # MariaDB, prepared for Maia. On an empty volume it loads Maia's schema and
-  # the starting values below; a volume that already holds a database is left
-  # as it is. It reports healthy once the schema is in place, and the other
+  # its starting values; a volume that already holds a database is left as it
+  # is. It reports healthy once the schema is in place, and the other
   # containers wait for that.
   maia-database:
+    <<: *maia-common
+    profiles: [database]
     image: ${MAIA_DATABASE_IMAGE:-maia-database}
     build:
       context: .
       target: maia-database
-    restart: unless-stopped
     stop_grace_period: 1m
     environment:
       MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
-      # Starting values, used only when the schema is first loaded.
-      MAIA_ADMIN_EMAIL: ${MAIA_ADMIN_EMAIL:-}
-      MAIA_BASE_URL: ${MAIA_BASE_URL:?Set MAIA_BASE_URL in .env}
-      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-}
-      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
+      # Starting value, used only when the schema is first loaded: where the
+      # web interface and the maintenance scripts send mail.
+      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-maia-mx}
       TZ: ${TZ:-UTC}
     volumes:
       - maia-database:/var/lib/mysql
 
-  maia-web:
-    image: ${MAIA_WEB_IMAGE:-maia-web}
+  # The mail server your MX records point to. It accepts mail for the domains
+  # added in Maia's web interface, has it filtered by maia-scan, and delivers
+  # it to MAIA_DELIVER_HOST (or the domain's own Transport setting).
+  maia-mx:
+    <<: *maia-common
+    profiles: [mx]
+    image: ${MAIA_MX_IMAGE:-maia-mx}
     build:
       context: .
-      target: maia-web
-    restart: unless-stopped
+      target: maia-mx
     environment:
       <<: *maia-environment
+      # Port 10025 delivers anything it is given: for Maia's own containers
+      # and hosts only.
+      MAIA_MX_TRUSTED: ${MAIA_NETWORK_SUBNET:-10.25.25.0/24} ${MAIA_TRUSTED_HOSTS:-}
     ports:
-      # Reachable from this host only.
-      - "127.0.0.1:8080:80"
-    depends_on:
-      maia-database:
-        condition: service_healthy
+      - "${MAIA_MX_LISTEN:-0.0.0.0:25}:25"
+    volumes:
+      - maia-mx-queue:/var/spool/postfix
+      - maia-mx-data:/var/lib/postfix
+      # fullchain.pem and privkey.pem for STARTTLS (real files, not links).
+      # Without them the server does not offer encryption.
+      - ${MAIA_MX_TLS_DIR:-./tls}:/etc/maia/tls:ro
+    depends_on: *maia-needs-database
 
-  maia-cron:
-    image: ${MAIA_CRON_IMAGE:-maia-cron}
-    build:
-      context: .
-      target: maia-cron
-    restart: unless-stopped
-    environment:
-      <<: *maia-environment
-    depends_on:
-      maia-database:
-        condition: service_healthy
-
-  # The mail filter. Your mail server hands mail to port 10024 and gets the
-  # filtered mail back on its own re-injection listener; the README has the
-  # Postfix settings. The first start downloads ClamAV's signatures; clamd
-  # then needs about 1 GB of memory, and for a moment twice that when it
-  # reloads after an update.
+  # The mail filter: maiad with ClamAV and SpamAssassin. The first start
+  # downloads ClamAV's signatures; clamd then needs about 1 GB of memory, and
+  # for a moment twice that when it reloads after an update.
   maia-scan:
+    <<: *maia-common
+    profiles: [scan]
     image: ${MAIA_SCAN_IMAGE:-maia-scan}
     build:
       context: .
       target: maia-scan
-    restart: unless-stopped
     environment:
       <<: *maia-environment
-      MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:?Set MAIA_REINJECT_HOST in .env}
-      MAIA_REINJECT_PORT: ${MAIA_REINJECT_PORT:-10025}
-      MAIA_SCAN_ALLOW: ${MAIA_SCAN_ALLOW:-}
-      MAIA_MAIL_DOMAIN: ${MAIA_MAIL_DOMAIN:-}
-    ports:
-      - "${MAIA_SCAN_LISTEN:-127.0.0.1}:10024:10024"
-    # SpamAssassin's blocklist lookups need a DNS resolver of your own; the big
-    # public ones are refused by most blocklists.
-    # dns:
-    #   - 192.0.2.53
+      # Who may hand mail to the filter: Maia's own containers and hosts.
+      MAIA_SCAN_ALLOW: ${MAIA_NETWORK_SUBNET:-10.25.25.0/24} ${MAIA_TRUSTED_HOSTS:-}
+      # "*": filtered mail goes back to the mail server it came from.
+      MAIA_REINJECT_HOST: "${MAIA_SCAN_REINJECT_HOST:-*}"
     volumes:
       - maia-clamav:/var/lib/clamav
       - maia-spamassassin:/var/lib/spamassassin
       - maia-razor:/var/lib/maia/.razor
-    depends_on:
-      maia-database:
-        condition: service_healthy
+    depends_on: *maia-needs-database
+
+  maia-web:
+    <<: *maia-common
+    profiles: [web]
+    image: ${MAIA_WEB_IMAGE:-maia-web}
+    build:
+      context: .
+      target: maia-web
+    environment:
+      <<: *maia-environment
+    ports:
+      # Reachable from this host only, for a reverse proxy with TLS.
+      - "${MAIA_WEB_LISTEN:-127.0.0.1:8080}:80"
+    depends_on: *maia-needs-database
+
+  # Run this one on exactly one host: two would send every digest twice.
+  maia-cron:
+    <<: *maia-common
+    profiles: [cron]
+    image: ${MAIA_CRON_IMAGE:-maia-cron}
+    build:
+      context: .
+      target: maia-cron
+    environment:
+      <<: *maia-environment
+    depends_on: *maia-needs-database
+
+networks:
+  # The private network the containers share. Its addresses are fixed because
+  # the filter and the mail server trust exactly this network; change
+  # MAIA_NETWORK_SUBNET if it clashes with a network you already use.
+  default:
+    ipam:
+      config:
+        - subnet: ${MAIA_NETWORK_SUBNET:-10.25.25.0/24}
 
 volumes:
   maia-database:
+  maia-mx-queue:
+  maia-mx-data:
   maia-clamav:
   maia-spamassassin:
   maia-razor:

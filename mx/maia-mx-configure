@@ -1,0 +1,352 @@
+#!/bin/bash
+# maia-mx-configure
+#
+# Writes Postfix's configuration for the Maia inbound mail server (the host
+# your MX records point to) from environment variables:
+#
+#   main.cf, master.cf                 from the settings below
+#   maia-relay-domains.cf              which domains to accept mail for: the
+#                                      domains added in Maia's web interface
+#   maia-transport.cf                  where to deliver each domain: the
+#                                      domain's "Transport" setting in Maia
+#
+# Mail comes in on port 25, goes to the mail filter (maia-scan) over LMTP,
+# comes back on port 10025 and is delivered to the final mail server.
+#
+# Settings (see the README for the full list):
+#   MAIA_MX_HOSTNAME     the name your MX record points to
+#   MAIA_DELIVER_HOST    final mail server for domains without a Transport
+#   MAIA_MX_TRUSTED      who may use port 10025: the other Maia containers
+#   MAIA_MESSAGE_SIZE_LIMIT, MAIA_MX_RBLS, MAIA_MX_VERIFY_RECIPIENTS, ...
+#
+# /etc/maia/postfix-main.local.cf    your own main.cf settings, applied last
+# /etc/maia/postfix-master.local.cf  your own master.cf entries, appended
+set -euo pipefail
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+
+conf=${MAIA_POSTFIX_DIR:-/etc/postfix}
+data=${MAIA_POSTFIX_DATA:-/var/lib/postfix}
+master_base=${MAIA_POSTFIX_MASTER:-/usr/share/maia/postfix-master.cf}
+etc=${MAIA_ETC_DIR:-/etc/maia}
+
+die()  { echo "maia: $*" >&2; exit 1; }
+warn() { echo "maia: $*" >&2; }
+
+is_true() {
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        1 | true | yes | on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# host_ok NAME: letters, digits, dots, hyphens (a host name or an IPv4 address)
+host_ok() {
+    case "$1" in
+        "" | *[!A-Za-z0-9.-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+port_ok() {
+    case "$1" in
+        "" | *[!0-9]*) return 1 ;;
+        *) [ "$1" -ge 1 ] && [ "$1" -le 65535 ] ;;
+    esac
+}
+
+maia_file_env MAIA_DB_PASSWORD
+maia_db_env
+
+# --- names ---------------------------------------------------------------------
+domain=${MAIA_MAIL_DOMAIN:-}
+hostname=${MAIA_MX_HOSTNAME:-}
+if [ -z "$hostname" ]; then
+    hostname=$(hostname)
+    case "$hostname" in
+        *.*) ;;
+        *) hostname="$hostname.${domain:-localdomain}" ;;
+    esac
+    warn "MAIA_MX_HOSTNAME is not set; this mail server will call itself $hostname."
+    warn "      Set it to the name your MX record points to."
+fi
+host_ok "$hostname" || die "MAIA_MX_HOSTNAME ('$hostname') is not a host name"
+case "$hostname" in
+    *.*) ;;
+    *) die "MAIA_MX_HOSTNAME ('$hostname') must be a full host name such as mx.example.org" ;;
+esac
+[ -n "$domain" ] || domain=${hostname#*.}
+host_ok "$domain" || die "MAIA_MAIL_DOMAIN ('$domain') is not a domain name"
+
+# --- the mail filter -------------------------------------------------------------
+scan_host=${MAIA_SCAN_HOST:-maia-scan}
+scan_port=${MAIA_SCAN_PORT:-10024}
+host_ok "$scan_host" || die "MAIA_SCAN_HOST ('$scan_host') is not a host name"
+port_ok "$scan_port" || die "MAIA_SCAN_PORT ('$scan_port') is not a port number"
+# Messages handed to the filter at the same time: one fewer than the filter
+# has processes, so its health check always finds one free.
+scan_processes=${MAIA_SCAN_PROCESSES:-3}
+case "$scan_processes" in
+    "" | *[!0-9]*) die "MAIA_SCAN_PROCESSES must be a whole number (got '$scan_processes')" ;;
+esac
+filter_concurrency=$((scan_processes > 1 ? scan_processes - 1 : 1))
+
+# --- final delivery ---------------------------------------------------------------
+deliver_host=${MAIA_DELIVER_HOST:-}
+deliver_port=${MAIA_DELIVER_PORT:-25}
+relay_transport=""
+if [ -n "$deliver_host" ]; then
+    host_ok "$deliver_host" || die "MAIA_DELIVER_HOST ('$deliver_host') is not a host name"
+    port_ok "$deliver_port" || die "MAIA_DELIVER_PORT ('$deliver_port') is not a port number"
+    relay_transport="relay:[$deliver_host]:$deliver_port"
+else
+    warn "MAIA_DELIVER_HOST is not set: every domain needs its own Transport in Maia's web"
+    warn "      interface, or its mail cannot be delivered."
+fi
+
+# --- who may use port 10025 -------------------------------------------------------
+# That port takes mail without filtering it and delivers it anywhere, so only
+# the other Maia containers may connect: the filter (filtered mail), the web
+# interface (rescued mail) and the maintenance scripts (digests, reminders).
+trusted="127.0.0.0/8"
+for entry in $(printf '%s' "${MAIA_MX_TRUSTED:-}" | tr ',' ' '); do
+    entry=${entry#[}
+    entry=${entry/]/}
+    case "$entry" in
+        *[!0-9A-Fa-f.:/]*) die "MAIA_MX_TRUSTED: '$entry' is not an address or network such as 192.0.2.10 or 10.0.0.0/8" ;;
+        *:*)
+            # Postfix wants IPv6 addresses in brackets.
+            case "$entry" in
+                */*) entry="[${entry%/*}]/${entry#*/}" ;;
+                *) entry="[$entry]" ;;
+            esac
+            ;;
+    esac
+    trusted="$trusted,$entry"
+done
+if [ "$trusted" = "127.0.0.0/8" ]; then
+    warn "MAIA_MX_TRUSTED is not set: nothing but this container may use port 10025, so the"
+    warn "      mail filter cannot hand filtered mail back. Set it to the Maia containers' network."
+fi
+
+# --- IPv4, IPv6 -------------------------------------------------------------------
+# Docker gives a container IPv6 only when its network has it. Without, Postfix
+# is kept to IPv4 so it does not try addresses it cannot reach.
+protocols=${MAIA_MX_INET_PROTOCOLS:-}
+if [ -z "$protocols" ]; then
+    if [ -r /proc/net/if_inet6 ] && grep -qv ' lo$' /proc/net/if_inet6; then
+        protocols=all
+    else
+        protocols=ipv4
+    fi
+fi
+case "$protocols" in
+    all | ipv4 | ipv6) ;;
+    *) die "MAIA_MX_INET_PROTOCOLS must be all, ipv4 or ipv6 (got '$protocols')" ;;
+esac
+
+# --- limits and checks --------------------------------------------------------------
+# MAIA_MESSAGE_SIZE_LIMIT: bytes, or a number followed by K, M or G.
+size=${MAIA_MESSAGE_SIZE_LIMIT:-50M}
+size_number=$(printf '%s' "$size" | tr '[:lower:]' '[:upper:]' | sed -e 's/B$//')
+[[ "$size_number" =~ ^[0-9]+[KMG]?$ ]] \
+    || die "MAIA_MESSAGE_SIZE_LIMIT ('$size') must be a size such as 50M or 52428800"
+case "$size_number" in
+    *K) size_bytes=$((${size_number%K} * 1024)) ;;
+    *M) size_bytes=$((${size_number%M} * 1024 * 1024)) ;;
+    *G) size_bytes=$((${size_number%G} * 1024 * 1024 * 1024)) ;;
+    *) size_bytes=$size_number ;;
+esac
+
+# MAIA_MX_RBLS: DNS blocklists asked about every connecting client, in order.
+client_restrictions="permit_mynetworks"
+for rbl in $(printf '%s' "${MAIA_MX_RBLS:-}" | tr ',' ' '); do
+    case "$rbl" in
+        *[!A-Za-z0-9._=-]*) die "MAIA_MX_RBLS: '$rbl' is not a blocklist name such as zen.spamhaus.org" ;;
+    esac
+    client_restrictions="$client_restrictions, reject_rbl_client $rbl"
+done
+
+# Ask the final mail server whether a recipient exists before accepting mail
+# for it, and remember the answer.
+recipient_restrictions="reject_non_fqdn_recipient, reject_unauth_destination"
+verify=0
+if is_true "${MAIA_MX_VERIFY_RECIPIENTS:-1}"; then
+    verify=1
+    recipient_restrictions="$recipient_restrictions, reject_unverified_recipient"
+fi
+
+# --- TLS for incoming connections ----------------------------------------------------
+# With a certificate and key, STARTTLS is offered. Without, it is not offered
+# at all: a certificate this server signed itself would make some sending
+# servers give up, where plain delivery works.
+tls_cert=${MAIA_MX_TLS_CERT:-$etc/tls/fullchain.pem}
+tls_key=${MAIA_MX_TLS_KEY:-$etc/tls/privkey.pem}
+if [ -r "$tls_cert" ] && [ -r "$tls_key" ]; then
+    smtpd_tls="smtpd_tls_security_level = may
+smtpd_tls_cert_file = $tls_cert
+smtpd_tls_key_file = $tls_key
+smtpd_tls_loglevel = 1"
+    tls_note="STARTTLS offered"
+elif [ -n "${MAIA_MX_TLS_CERT:-}" ] || [ -n "${MAIA_MX_TLS_KEY:-}" ] || [ -e "$tls_cert" ] || [ -e "$tls_key" ]; then
+    die "cannot read the TLS certificate ($tls_cert) and key ($tls_key); both are needed"
+else
+    smtpd_tls="smtpd_tls_security_level = none"
+    tls_note="no certificate, STARTTLS not offered"
+    warn "no TLS certificate in $etc/tls (fullchain.pem, privkey.pem): incoming mail is not encrypted"
+fi
+
+# --- the two lookups in Maia's database ------------------------------------------------
+# Maia stores a domain as "@example.org", in lower case.
+write_map() {
+    local file=$1 query=$2
+    ( umask 027
+      {
+          echo "# Written at container start by maia-mx-configure."
+          if [ "$MAIA_DB_TYPE" = mysql ]; then
+              echo "hosts = inet:$MAIA_DB_HOST:$MAIA_DB_PORT"
+              echo "option_file = $conf/maia-mysql-client.cnf"
+              echo "option_group = client"
+          elif [ -n "${MAIA_DB_SSLMODE:-}" ]; then
+              echo "hosts = postgresql://$MAIA_DB_HOST:$MAIA_DB_PORT/$MAIA_DB_NAME?sslmode=$MAIA_DB_SSLMODE"
+          else
+              echo "hosts = $MAIA_DB_HOST:$MAIA_DB_PORT"
+          fi
+          echo "user = $MAIA_DB_USER"
+          echo "password = ${MAIA_DB_PASSWORD:-}"
+          echo "dbname = $MAIA_DB_NAME"
+          echo "query = $query"
+      } >"$file" )
+    chgrp postfix "$file"
+}
+host_ok "$MAIA_DB_HOST" || die "MAIA_DB_HOST ('$MAIA_DB_HOST') is not a host name"
+case "$MAIA_DB_NAME$MAIA_DB_USER" in
+    *[!A-Za-z0-9_.-]*) die "MAIA_DB_NAME and MAIA_DB_USER may only contain letters, digits and . _ -" ;;
+esac
+map_type=$MAIA_DB_TYPE
+write_map "$conf/maia-relay-domains.cf" \
+    "SELECT 1 FROM maia_domains WHERE domain = '@%s'"
+# ':' (Maia's default) and an empty Transport mean "no special route".
+write_map "$conf/maia-transport.cf" \
+    "SELECT transport FROM maia_domains WHERE domain = '@%s' AND transport <> ':' AND transport <> ''"
+# Like Maia's other database connections, this one does not check the
+# database server's certificate.
+printf '[client]\nssl-verify-server-cert=0\n' >"$conf/maia-mysql-client.cnf"
+
+# --- postmaster ---------------------------------------------------------------------------
+postmaster=${MAIA_POSTMASTER:-}
+if [ -z "$postmaster" ] && [ -n "${MAIA_MAIL_DOMAIN:-}" ]; then
+    postmaster="postmaster@$MAIA_MAIL_DOMAIN"
+fi
+virtual_alias_maps=""
+if [ -n "$postmaster" ]; then
+    case "$postmaster" in
+        *[!A-Za-z0-9@._+-]* | *@*@* | @* | *@) die "MAIA_POSTMASTER ('$postmaster') is not an e-mail address" ;;
+        *@*) ;;
+        *) die "MAIA_POSTMASTER ('$postmaster') is not an e-mail address" ;;
+    esac
+    {
+        echo "# Written at container start by maia-mx-configure."
+        echo "postmaster@$hostname $postmaster"
+        echo "abuse@$hostname $postmaster"
+        echo "root@$hostname $postmaster"
+    } >"$conf/maia-virtual"
+    virtual_alias_maps="texthash:$conf/maia-virtual"
+fi
+
+# --- main.cf ---------------------------------------------------------------------------------
+cat >"$conf/main.cf" <<EOF
+# Written at container start by maia-mx-configure. Do not edit: put your own
+# settings into /etc/maia/postfix-main.local.cf, which is applied last.
+
+compatibility_level = 3.6
+myhostname = $hostname
+mydomain = $domain
+myorigin = \$myhostname
+smtpd_banner = \$myhostname ESMTP
+biff = no
+append_dot_mydomain = no
+inet_interfaces = all
+inet_protocols = $protocols
+maillog_file = /dev/stdout
+
+# This server stores no mail of its own.
+mydestination =
+local_transport = error:5.1.1 no mailboxes on this host
+alias_maps =
+alias_database =
+mynetworks = $([ "$protocols" = ipv4 ] && echo '127.0.0.0/8' || echo '127.0.0.0/8 [::1]/128')
+virtual_alias_maps = $virtual_alias_maps
+
+# Which domains to accept mail for, and where each one goes: Maia's own list
+# of domains. Only the exact names in it count, not their subdomains.
+relay_domains = proxy:$map_type:$conf/maia-relay-domains.cf
+transport_maps = proxy:$map_type:$conf/maia-transport.cf
+parent_domain_matches_subdomains =
+relay_transport = ${relay_transport:-relay}
+# Container names are looked up the way the rest of the container does it.
+smtp_host_lookup = dns, native
+lmtp_host_lookup = dns, native
+
+# Everything that comes in goes through the mail filter.
+content_filter = maia:[$scan_host]:$scan_port
+always_add_missing_headers = yes
+
+message_size_limit = $size_bytes
+mailbox_size_limit = 0
+
+# Who may send what.
+smtpd_helo_required = yes
+disable_vrfy_command = yes
+smtpd_client_restrictions = $client_restrictions
+smtpd_helo_restrictions = permit_mynetworks, reject_invalid_helo_hostname
+smtpd_sender_restrictions = reject_non_fqdn_sender, reject_unknown_sender_domain
+smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
+smtpd_recipient_restrictions = $recipient_restrictions
+
+# Address verification: what the final mail server said about a recipient is
+# remembered in \$data_directory/verify_cache.
+unverified_recipient_reject_code = 550
+unverified_recipient_defer_code = 450
+address_verify_positive_expire_time = 7d
+address_verify_positive_refresh_time = 6d
+address_verify_negative_cache = yes
+address_verify_negative_expire_time = 8h
+address_verify_negative_refresh_time = 6h
+
+# Incoming: STARTTLS only with a certificate of yours. Outgoing: encryption
+# is used with every server that offers it.
+$smtpd_tls
+smtp_tls_security_level = may
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtp_tls_loglevel = 1
+EOF
+
+# --- master.cf -------------------------------------------------------------------------------
+# Debian's own master.cf, with three changes: nothing runs chrooted (the
+# container is the jail), the "maia" transport that talks to the filter, and
+# the listener that takes filtered mail back (both as in upstream Maia's
+# master.cf).
+cp "$master_base" "$conf/master.cf"
+postconf -c "$conf" -F '*/*/chroot = n'
+postconf -c "$conf" -M "maia/unix = maia unix - - n - $filter_concurrency lmtp -o lmtp_data_done_timeout=1200 -o lmtp_send_xforward_command=yes"
+postconf -c "$conf" -M "10025/inet = 10025 inet n - n - - smtpd -o syslog_name=postfix/reinject -o content_filter= -o smtpd_delay_reject=no -o smtpd_client_restrictions=permit_mynetworks,reject -o smtpd_helo_restrictions= -o smtpd_sender_restrictions= -o smtpd_relay_restrictions= -o smtpd_recipient_restrictions=permit_mynetworks,reject -o smtpd_data_restrictions=reject_unauth_pipelining -o smtpd_end_of_data_restrictions= -o smtpd_restriction_classes= -o mynetworks=$trusted -o smtpd_authorized_xforward_hosts=$trusted -o smtpd_error_sleep_time=0 -o smtpd_soft_error_limit=1001 -o smtpd_hard_error_limit=1000 -o smtpd_client_connection_count_limit=0 -o smtpd_client_connection_rate_limit=0 -o receive_override_options=no_header_body_checks,no_unknown_recipient_checks,no_milters,no_address_mappings -o local_header_rewrite_clients= -o smtpd_milters= -o local_recipient_maps= -o relay_recipient_maps= -o smtpd_tls_security_level=none"
+
+# --- your own settings ---------------------------------------------------------------------------
+if [ -f "$etc/postfix-main.local.cf" ]; then
+    # Read the file the way Postfix would, then set each parameter in turn.
+    scratch=$(mktemp -d)
+    cp "$etc/postfix-main.local.cf" "$scratch/main.cf"
+    cp "$conf/master.cf" "$scratch/master.cf"
+    postconf -c "$scratch" -n 2>/dev/null | while IFS= read -r setting; do
+        postconf -c "$conf" -e "$setting"
+    done
+    rm -rf "$scratch"
+    warn "using your postfix-main.local.cf"
+fi
+if [ -f "$etc/postfix-master.local.cf" ]; then
+    { echo; echo "# --- from $etc/postfix-master.local.cf ---"; cat "$etc/postfix-master.local.cf"; } >>"$conf/master.cf"
+    warn "using your postfix-master.local.cf"
+fi
+
+warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"

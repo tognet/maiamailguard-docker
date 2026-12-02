@@ -4,8 +4,13 @@
 It listens on three ports at once:
 
   --plain-port     no encryption, no login   (stands in for a re-injection port)
+  --alt-port       the same on another port  (stands in for a second mail server)
   --starttls-port  STARTTLS, then login      (stands in for port 587)
   --ssl-port       TLS from the start, login (stands in for port 465)
+
+Recipients whose address starts with --unknown-prefix (default "nouser") do
+not exist here: they are refused with 550, as a real mail server refuses
+unknown users.
 
 On the two encrypted ports nothing is accepted before TLS is up and the client
 has logged in with --user / --password. Every message received is printed as
@@ -64,7 +69,7 @@ class Handler(socketserver.StreamRequestHandler):
             print(f"# {self.mode}: connection ended: {error}", file=sys.stderr, flush=True)
 
     def may_send(self):
-        if self.mode == "plain":
+        if self.mode in ("plain", "alt"):
             return True
         if not self.tls:
             self.reply("530 5.7.0 Must issue a STARTTLS command first")
@@ -91,7 +96,7 @@ class Handler(socketserver.StreamRequestHandler):
                 features = ["smtp.test", "8BITMIME", "SIZE 10485760"]
                 if self.mode == "starttls" and not self.tls:
                     features.append("STARTTLS")
-                if self.mode != "plain" and self.tls:
+                if self.mode not in ("plain", "alt") and self.tls:
                     features.append("AUTH PLAIN LOGIN")
                 for feature in features[:-1]:
                     self.reply("250-" + feature)
@@ -103,7 +108,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.reply("220 2.0.0 Ready to start TLS")
                 self.start_tls()
             elif verb == "AUTH":
-                if self.mode == "plain" or not self.tls:
+                if self.mode in ("plain", "alt") or not self.tls:
                     self.reply("530 5.7.0 Must issue a STARTTLS command first")
                     continue
                 parts = rest.split(" ", 1)
@@ -130,8 +135,12 @@ class Handler(socketserver.StreamRequestHandler):
                     self.reply("250 2.1.0 Ok")
             elif verb == "RCPT":
                 if self.may_send():
-                    recipients.append(rest.split(":", 1)[1].strip().split(" ")[0].strip("<>"))
-                    self.reply("250 2.1.5 Ok")
+                    recipient = rest.split(":", 1)[1].strip().split(" ")[0].strip("<>")
+                    if recipient.lower().startswith(ARGS.unknown_prefix):
+                        self.reply("550 5.1.1 User unknown")
+                    else:
+                        recipients.append(recipient)
+                        self.reply("250 2.1.5 Ok")
             elif verb == "DATA":
                 if not self.may_send():
                     continue
@@ -184,6 +193,8 @@ def main():
     parser.add_argument("--plain-port", type=int, default=2525)
     parser.add_argument("--starttls-port", type=int, default=2587)
     parser.add_argument("--ssl-port", type=int, default=2465)
+    parser.add_argument("--alt-port", type=int, default=2526)
+    parser.add_argument("--unknown-prefix", default="nouser")
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     parser.add_argument("--user", default="maia")
@@ -195,12 +206,14 @@ def main():
     TLS_CONTEXT.load_cert_chain(ARGS.cert, ARGS.key)
 
     servers = []
-    for mode, port in (("plain", ARGS.plain_port), ("starttls", ARGS.starttls_port), ("ssl", ARGS.ssl_port)):
+    for mode, port in (("plain", ARGS.plain_port), ("starttls", ARGS.starttls_port),
+                       ("ssl", ARGS.ssl_port), ("alt", ARGS.alt_port)):
         handler = type("Handler_" + mode, (Handler,), {"mode": mode})
         server = Server((ARGS.bind, port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
-    print(f"# listening: plain {ARGS.plain_port}, starttls {ARGS.starttls_port}, ssl {ARGS.ssl_port}",
+    print(f"# listening: plain {ARGS.plain_port}, starttls {ARGS.starttls_port}, ssl {ARGS.ssl_port}, "
+          f"alt {ARGS.alt_port}",
           file=sys.stderr, flush=True)
     threading.Event().wait()
 

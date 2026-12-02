@@ -1,0 +1,33 @@
+# Files and settings of your own, kept out of compose.yaml. Copy this file
+# next to compose.yaml, remove what you do not need, and Docker Compose picks
+# it up by itself. (If .env sets COMPOSE_FILE, add compose.override.yaml to
+# that list.)
+#
+# The paths on the left are yours; the paths on the right are where the
+# containers look. The README says what each file may contain.
+
+services:
+  maia-web:
+    volumes:
+      - ./local/templates:/etc/maia/templates:ro
+      - ./local/config.local.php:/etc/maia/config.local.php:ro
+
+  maia-cron:
+    volumes:
+      - ./local/templates:/etc/maia/templates:ro
+      - ./local/maia.local.conf:/etc/maia/maia.local.conf:ro
+      - ./local/spamassassin-local.cf:/etc/maia/spamassassin-local.cf:ro
+
+  maia-scan:
+    # A DNS resolver of your own, for SpamAssassin's blocklist tests.
+    dns:
+      - 192.0.2.53
+    volumes:
+      - ./local/maiad.local.conf:/etc/maia/maiad.local.conf:ro
+      - ./local/spamassassin-local.cf:/etc/maia/spamassassin-local.cf:ro
+
+  maia-mx:
+    dns:
+      - 192.0.2.53
+    volumes:
+      - ./local/postfix-main.local.cf:/etc/maia/postfix-main.local.cf:ro

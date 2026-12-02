@@ -19,6 +19,7 @@ kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres}
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
+MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
@@ -31,6 +32,14 @@ db=maia-test-$kind-db
 web=maia-test-$kind-web
 sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
+scan2=maia-test-$kind-scan2
+mx=maia-test-$kind-mx
+# The test network has addresses of its own choosing, so that the mail server
+# and the second filter can be told about each other by address, the way two
+# hosts would be.
+test_subnet=10.89.77.0/24
+scan2_ip=10.89.77.24
+mx_ip=10.89.77.25
 db_volume=maia-test-$kind-data
 pass=maia-test-password
 bayes_user=testscan
@@ -43,12 +52,14 @@ fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 secret=""
 certs=""
 signatures=""
+mx_local=""
 cleanup() {
-    docker rm -f "$web" "$db" "$sink" "$scan" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
+    if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi
     # clamd's own user ends up owning this directory; a container removes it.
     if [ -n "$signatures" ]; then
         docker run --rm -v "$signatures:/signatures" "$PYTHON_IMAGE" sh -c 'rm -rf /signatures/*' >/dev/null 2>&1 || true
@@ -57,7 +68,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cleanup
-docker network create "$net" >/dev/null
+docker network create --subnet "$test_subnet" "$net" >/dev/null
 
 # --- a mail server to send to ----------------------------------------------------
 # tests/smtp-sink.py, known to the containers as smtp.test: port 2525 takes mail
@@ -75,7 +86,7 @@ openssl x509 -req -in "$certs/server.csr" -CA "$certs/ca.crt" -CAkey "$certs/ca.
 chmod 0755 "$certs"
 chmod 0644 "$certs"/*
 docker run -d --name "$sink" --network "$net" --network-alias smtp.test \
-    -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$root/tests/lmtp-send.py:/lmtp-send.py:ro" \
+    -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$root/tests/send-mail.py:/send-mail.py:ro" \
     -v "$certs:/certs:ro" \
     "$PYTHON_IMAGE" python /smtp-sink.py --cert /certs/server.crt --key /certs/server.key >/dev/null
 
@@ -496,28 +507,43 @@ signatures=$(mktemp -d)
 printf '44d88612fea8a8f36de82e1278abb02f:68:Maia-Test-Eicar\n' >"$signatures/maia-test.hdb"
 chmod 0755 "$signatures"
 chmod 0644 "$signatures"/*
-subnet=$(docker network inspect "$net" -f '{{(index .IPAM.Config 0).Subnet}}')
-docker run -d --name "$scan" --network "$net" \
-    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
-    -e MAIA_BAYES_USER="$bayes_user" \
+scan_env=(
+    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass"
+    -e MAIA_BAYES_USER="$bayes_user" -e MAIA_MAIL_DOMAIN=example.org
+    -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1
+    -e MAIA_SCAN_LOG_LEVEL=2
+    -v "$signatures:/var/lib/clamav"
+)
+# wait_for_scan NAME: until clamd and maiad both answer, or the container stops.
+wait_for_scan() {
+    local attempt
+    for attempt in $(seq 1 90); do
+        if docker exec "$1" maia-scan-healthcheck 2>/dev/null; then return 0; fi
+        if [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" != "true" ]; then return 1; fi
+        sleep 2
+    done
+    return 1
+}
+# wait_until SECONDS COMMAND...: until the command succeeds.
+wait_until() {
+    local seconds=$1 waited=0
+    shift
+    until "$@"; do
+        waited=$((waited + 2))
+        if [ "$waited" -ge "$seconds" ]; then return 1; fi
+        sleep 2
+    done
+}
+
+# This first filter hands its mail straight to the test mail server, a fixed
+# address, as with a Postfix of your own.
+docker run -d --name "$scan" --network "$net" "${scan_env[@]}" \
     -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
-    -e MAIA_SCAN_ALLOW="$subnet" -e MAIA_MAIL_DOMAIN=example.org \
-    -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1 \
-    -e MAIA_SCAN_LOG_LEVEL=2 \
-    -v "$signatures:/var/lib/clamav" \
+    -e MAIA_SCAN_ALLOW="$test_subnet" \
     "$SCAN_IMAGE" >/dev/null
 
 scan_up=0
-for attempt in $(seq 1 90); do
-    if docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
-        scan_up=1
-        break
-    fi
-    if [ "$(docker inspect -f '{{.State.Running}}' "$scan" 2>/dev/null)" != "true" ]; then
-        break
-    fi
-    sleep 2
-done
+if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
     ok "clamd and maiad are up"
 
@@ -530,7 +556,7 @@ UPDATE policy SET virus_lover = 'N', spam_lover = 'N', banned_files_lover = 'N',
  WHERE id = (SELECT policy_id FROM users WHERE email = '$admin');
 SQL
 
-    lmtp() { docker exec "$sink" python /lmtp-send.py --host "$scan" --to "$admin" "$@"; }
+    lmtp() { docker exec "$sink" python /send-mail.py --host "$scan" --to "$admin" "$@"; }
     lmtp --kind clean --subject "Maia clean test" || fail "the clean message could not be handed over"
     lmtp --kind spam  --subject "Maia GTUBE test" || fail "the spam message could not be handed over"
     lmtp --kind virus --subject "Maia EICAR test" || fail "the virus message could not be handed over"
@@ -611,6 +637,140 @@ fi
 if [ "$failures" -gt 0 ] || [ "$scan_up" != 1 ]; then
     echo "--- maia-scan log"
     docker logs "$scan" 2>&1 | tail -n 80
+fi
+
+# --- maia-mx: the inbound mail server ---------------------------------------------------
+# The whole path a message takes: in by SMTP on port 25 of maia-mx, over LMTP to
+# a filter, back to maia-mx on port 10025, and on to the final mail server (the
+# test mail server again, on its plain port).
+#
+# The mail server and the filter know each other by address only and trust
+# nobody else, as on two hosts; the filter is not told where to send filtered
+# mail and has to hand it back to where it came from.
+note "the inbound mail server (maia-mx)"
+if [ "$scan_up" = 1 ]; then
+    # Two domains, added the way an administrator would from the command line.
+    # The second has a destination of its own (the Transport setting of the
+    # web interface): the test mail server's other port.
+    if cron maia-cron-run maiadbtool.pl --add-domain @example.org,@routed.example </dev/null; then
+        ok "maiadbtool.pl --add-domain"
+    else
+        fail "maiadbtool.pl --add-domain"
+    fi
+    echo "UPDATE maia_domains SET transport = 'smtp:[smtp.test]:2526' WHERE domain = '@routed.example';" | sql
+
+    docker run -d --name "$scan2" --network "$net" --ip "$scan2_ip" "${scan_env[@]}" \
+        -e MAIA_SCAN_ALLOW="$mx_ip" \
+        "$SCAN_IMAGE" >/dev/null
+
+    # The mail server is given a certificate (the test mail server's will do),
+    # so it offers STARTTLS.
+    # A setting of the administrator's own, applied last: here it keeps the test
+    # from depending on DNS outside the test network.
+    mx_local=$(mktemp)
+    printf '%s\n' '# test settings' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$mx_local"
+    chmod 0644 "$mx_local"
+    docker run -d --name "$mx" --network "$net" --ip "$mx_ip" \
+        -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+        -e MAIA_MX_HOSTNAME=mx.example.org -e MAIA_MAIL_DOMAIN=example.org \
+        -e MAIA_SCAN_HOST="$scan2_ip" -e MAIA_MX_TRUSTED="$scan2_ip" \
+        -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
+        -e MAIA_MESSAGE_SIZE_LIMIT=1M \
+        -v "$mx_local:/etc/maia/postfix-main.local.cf:ro" \
+        -v "$certs/server.crt:/etc/maia/tls/fullchain.pem:ro" \
+        -v "$certs/server.key:/etc/maia/tls/privkey.pem:ro" \
+        "$MX_IMAGE" >/dev/null
+
+    mx_answers() { docker exec "$sink" python -c "import socket; socket.create_connection(('$mx_ip', 25), 3).close()" 2>/dev/null; }
+    if wait_for_scan "$scan2" && wait_until 60 mx_answers; then
+        ok "maia-mx and its filter are up"
+
+        # smtp ARGS...: one message to port 25, from a host that is nobody special.
+        smtp() { docker exec "$sink" python /send-mail.py --protocol smtp --host "$mx_ip" "$@"; }
+        # expect CODE TEXT ARGS...: the answer to that message starts with CODE.
+        expect() {
+            local code=$1 text=$2 answer
+            shift 2
+            answer=$(smtp "$@" 2>&1) || true
+            case "$answer" in
+                "answer: $code"*) ok "$text" ;;
+                *) fail "$text; got: $answer" ;;
+            esac
+        }
+        # arrived SUBJECT MODE: the final mail server got it, on that port.
+        arrived() { [ -n "$(docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$1\"" | grep -F "\"mode\": \"$2\"")" ]; }
+
+        expect 250 "a clean message for a known recipient is accepted, over STARTTLS" \
+            --to "$admin" --subject "Maia MX clean test" --starttls --retries 10
+        if wait_until 90 arrived "Maia MX clean test" plain; then
+            ok "it went through the filter and reached the final mail server"
+        else
+            fail "the clean message did not reach the final mail server"
+        fi
+
+        expect 550 "a recipient the final mail server does not know is refused at once" \
+            --to nouser@example.org --subject "Maia MX unknown test" --retries 10
+        expect 554 "a domain that is not in Maia is refused" \
+            --to someone@elsewhere.example --subject "Maia MX relay test"
+        expect 554 "a subdomain of a Maia domain is refused" \
+            --to "admin@sub.example.org" --subject "Maia MX subdomain test"
+        expect 552 "a message over the size limit is refused" \
+            --to "$admin" --subject "Maia MX size test" --pad-kb 1500
+
+        expect 250 "a message for the domain with its own Transport is accepted" \
+            --to someone@routed.example --subject "Maia MX routed test" --retries 10
+        if wait_until 90 arrived "Maia MX routed test" alt; then
+            ok "it was delivered to that domain's own destination"
+        else
+            fail "the message for routed.example did not reach its own destination"
+        fi
+
+        expect 250 "a message with the EICAR test file is accepted for filtering" \
+            --to "$admin" --subject "Maia MX EICAR test" --kind virus --retries 10
+        in_virus_quarantine() { [ "$(quarantined 'Maia MX EICAR test' "'V'")" = 1 ]; }
+        if wait_until 90 in_virus_quarantine; then
+            ok "the filter quarantined it"
+        else
+            fail "the EICAR message is not in the virus quarantine"
+        fi
+        if sink_subject "Maia MX EICAR test"; then fail "the EICAR message was delivered"; else ok "and it was not delivered"; fi
+
+        # Port 10025 delivers anything, so it must be closed to everyone but the
+        # filter; and the filter must be closed to everyone but the mail server.
+        expect 554 "port 10025 refuses a host that is not trusted" \
+            --port 10025 --to "$admin" --subject "Maia MX 10025 test"
+        if docker exec "$sink" python /send-mail.py --host "$scan2_ip" --to "$admin" \
+                --subject "Maia MX filter test" >/dev/null 2>&1; then
+            fail "the filter took mail from a host that is not its mail server"
+        else
+            ok "the filter refuses a host that is not its mail server"
+        fi
+
+        mx_log=$(docker logs "$mx" 2>&1)
+        if grep -E ' (fatal|panic):' <<<"$mx_log"; then
+            fail "fatal errors in the maia-mx log (above)"
+        else
+            ok "no fatal errors in the maia-mx log"
+        fi
+        if grep -E ' warning:' <<<"$mx_log" | sed -E 's/^.*postfix/postfix/' | sort | uniq -c | head -n 15; then
+            echo "note - warnings in the maia-mx log (above); not counted as a failure"
+        fi
+
+        docker stop --time 30 "$mx" >/dev/null
+        code=$(docker inspect -f '{{.State.ExitCode}}' "$mx")
+        if [ "$code" = 0 ]; then ok "the mail server stops cleanly"; else fail "the mail server stopped with status $code"; fi
+    else
+        fail "maia-mx or its filter did not come up"
+    fi
+    if [ "$failures" -gt 0 ]; then
+        echo "--- maia-mx log"
+        docker logs "$mx" 2>&1 | tail -n 80
+        echo "--- second maia-scan log"
+        docker logs "$scan2" 2>&1 | grep -v -e '-> Limits:' -e 'support enabled' | tail -n 60
+    fi
+    docker rm -f -v "$mx" "$scan2" >/dev/null 2>&1 || true
+else
+    fail "skipped, because the mail filter did not come up"
 fi
 
 # --- a damaged database is left alone ----------------------------------------------

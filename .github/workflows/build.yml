@@ -25,6 +25,10 @@ jobs:
         id: database
         run: docker build --target maia-database -t maia-database:ci .
 
+      - name: Build maia-mx
+        id: mx
+        run: docker build --target maia-mx -t maia-mx:ci .
+
       - name: Build maia-web
         id: web
         run: docker build --target maia-web -t maia-web:ci .
@@ -48,16 +52,16 @@ jobs:
       # itself, as when you bring your own. Each runs even if an earlier test
       # failed, so one run shows every result.
       - name: Test with a separate MariaDB server
-        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh mariadb
 
       - name: Test with a separate PostgreSQL server
-        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh postgres
 
-      # The compose examples, brought up the way their instructions say.
-      - name: Test the examples
-        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
+      # The Compose files: everything on one host, then spread over two.
+      - name: Test the Compose files
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/compose.sh
 
   # Started by hand only (Actions, "build", "Run workflow"): the mail filter
@@ -72,6 +76,7 @@ jobs:
       - name: Build the images
         run: |
           docker build --target maia-database -t maia-database:ci .
+          docker build --target maia-mx       -t maia-mx:ci       .
           docker build --target maia-web      -t maia-web:ci      .
           docker build --target maia-cron     -t maia-cron:ci     .
           docker build --target maia-scan     -t maia-scan:ci     .

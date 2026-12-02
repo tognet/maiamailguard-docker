@@ -1,0 +1,5 @@
+#!/bin/sh
+# Container health check: Postfix's master process is running. (Asking
+# "postfix status" would write a line to the log every time.)
+pid=$(sed 's/[^0-9]//g' /var/spool/postfix/pid/master.pid 2>/dev/null) || exit 1
+[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null

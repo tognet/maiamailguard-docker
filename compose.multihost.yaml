@@ -1,0 +1,30 @@
+# Added to compose.yaml on a host that is one of several running Maia:
+#
+#   COMPOSE_FILE=compose.yaml:compose.multihost.yaml        (in .env)
+#
+# It publishes the ports the other hosts need to reach, on one address of this
+# host, MAIA_INTERNAL_ADDRESS. Use an address on a private network between
+# your hosts: none of these connections is encrypted, and Docker's published
+# ports are not held back by a host firewall such as ufw.
+#
+#   3306   the database, for every other Maia container
+#   10024  the mail filter, for the mail servers
+#   10025  the mail server's unfiltered entrance, for the filters, the web
+#          interface and the maintenance scripts
+#
+# Only the services this host actually runs (COMPOSE_PROFILES) are affected.
+# Name the other hosts in MAIA_TRUSTED_HOSTS; ports 10024 and 10025 refuse
+# everyone else.
+
+services:
+  maia-database:
+    ports:
+      - "${MAIA_INTERNAL_ADDRESS:?Set MAIA_INTERNAL_ADDRESS in .env}:3306:3306"
+
+  maia-scan:
+    ports:
+      - "${MAIA_INTERNAL_ADDRESS:?Set MAIA_INTERNAL_ADDRESS in .env}:10024:10024"
+
+  maia-mx:
+    ports:
+      - "${MAIA_INTERNAL_ADDRESS:?Set MAIA_INTERNAL_ADDRESS in .env}:10025:10025"

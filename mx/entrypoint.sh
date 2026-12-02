@@ -1,0 +1,29 @@
+#!/bin/bash
+# Entrypoint for the Maia inbound mail server (Postfix).
+#   mx            (default) write the configuration, then run Postfix
+#   anything else run that command after writing the configuration, e.g.
+#                 docker compose exec maia-mx postqueue -p   needs no entrypoint,
+#                 docker compose run --rm maia-mx postconf -n   goes through it
+set -euo pipefail
+
+if [ -n "${TZ:-}" ] && [ -f "/usr/share/zoneinfo/$TZ" ]; then
+    ln -sfn "/usr/share/zoneinfo/$TZ" /etc/localtime
+    echo "$TZ" >/etc/timezone
+fi
+
+# The queue and Postfix's own data (the recipient cache) live in volumes.
+install -d -o postfix -g postfix -m 0700 /var/lib/postfix
+chown postfix:postfix /var/lib/postfix
+
+maia-mx-configure
+
+if [ "${1:-mx}" != "mx" ]; then
+    exec "$@"
+fi
+
+# Creates whatever is missing in an empty queue volume and checks the rest.
+postfix check
+# A container that was killed leaves its lock behind.
+rm -f /var/spool/postfix/pid/master.pid
+
+exec postfix start-fg

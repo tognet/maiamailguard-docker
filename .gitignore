@@ -1,4 +1,7 @@
-# Local settings made from the examples; they hold passwords.
-.env
-examples/*/.env
-examples/*/maia.env
+# Local settings; they hold passwords.
+/.env
+/compose.override.yaml
+# Your own files for the containers, and the mail server's certificate.
+/local/
+/tls/
+__pycache__/
