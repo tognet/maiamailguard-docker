@@ -6,7 +6,7 @@
 # or by hand:
 #
 #   cp .env.example .env      and edit .env
-#   docker compose up -d
+#   docker compose up -d --build
 #
 # then log in at /maia/login.php?super=register; the README's quick start has
 # the rest.
@@ -49,7 +49,7 @@ x-maia-environment: &maia-environment
   MAIA_DIR: ${MAIA_DIR:-/opt/maia}
   MAIA_DB_TYPE: ${MAIA_DB_TYPE:-mysql}
   MAIA_DB_HOST: ${MAIA_DB_HOST:-maia-database}
-  MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
+  MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?run ./maia-setup, which writes .env (or copy .env.example to .env and edit it)}
   TZ: ${TZ:-UTC}
 
 # On a host that runs no maia-database, the others start without waiting for one.
@@ -72,7 +72,7 @@ services:
       target: maia-database
     stop_grace_period: 1m
     environment:
-      MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
+      MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?run ./maia-setup, which writes .env (or copy .env.example to .env and edit it)}
       # Starting value, used only when the schema is first loaded: where mail
       # released from the quarantine is handed back for delivery.
       MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-maia-mx}

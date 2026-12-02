@@ -6,8 +6,9 @@
 # a pipe. Everything runs once for each shell found on this machine that
 # /bin/sh could be: dash, bash and BusyBox's sh.
 #
-# (The menus need a terminal and are not covered here. tests/compose.sh
-# starts containers from files this tool wrote.)
+# Its menus are driven through a pseudo-terminal by tests/setup-menus.py, when
+# whiptail and python3 are on this machine. tests/compose.sh starts containers
+# from files this tool wrote.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,7 +28,7 @@ setup() { "${shell[@]}" "$root/maia-setup" "$@"; }
 # starting the containers can be tested without starting any.
 #   DOCKER_LOG      where it writes each call and the folder it was made in
 #   DOCKER_COMPOSE  "missing": behave like a host without Docker Compose
-#   DOCKER_UP       exit status of "docker compose up -d"
+#   DOCKER_UP       exit status of "docker compose up -d --build"
 stub=$work/stub
 mkdir -p "$stub"
 cat >"$stub/docker" <<'STUB'
@@ -35,7 +36,7 @@ cat >"$stub/docker" <<'STUB'
 echo "docker $* (in $PWD)" >>"${DOCKER_LOG:-/dev/null}"
 case "$*" in
     "compose version") [ "${DOCKER_COMPOSE:-}" = missing ] && exit 1; exit 0 ;;
-    "compose up -d") exit "${DOCKER_UP:-0}" ;;
+    "compose up -d --build") exit "${DOCKER_UP:-0}" ;;
 esac
 exit 0
 STUB
@@ -170,7 +171,8 @@ run_suite() {
     note "[${shell[*]}] answers that cannot be used"
     host=$(new_host bad)
     refused "a mail server name without a dot" "MAIA_MX_HOSTNAME.*full name" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx MAIA_BASE_URL=https://x.example.com
-    refused "a web address without http" "MAIA_BASE_URL.*web address" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=mailcp.example.com/maia
+    refused "a web address that is neither a host name nor a full address" "MAIA_BASE_URL.*neither a host name" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=mailcp.example.com/maia
+    refused "a web interface name without a dot" "MAIA_BASE_URL.*neither a host name" --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=mailcp
     refused "a port out of range" "MAIA_DELIVER_PORT.*port number" --yes --print --dir "$host" "${all[@]}" MAIA_DELIVER_PORT=70000
     refused "an unknown kind of encryption" "MAIA_SMTP_SECURITY must be one of" --yes --print --dir "$host" "${all[@]}" MAIA_SMTP_SECURITY=tls
     refused "an unknown part" "COMPOSE_PROFILES.*not one of" --yes --print --dir "$host" "${all[@]}" COMPOSE_PROFILES=web,mail
@@ -183,6 +185,22 @@ run_suite() {
     if [ ! -e "$host/.env" ]; then ok "--print and refused runs write nothing"; else fail "a .env was written"; fi
     out=$(setup --yes --print --dir "$host" "${all[@]}" MAIA_BASE_URL=https://mailcp.example.com/maia/// 2>&1)
     if grep -q '^MAIA_BASE_URL=https://mailcp.example.com/maia$' <<<"$out"; then ok "slashes at the end of the web address are dropped"; else fail "MAIA_BASE_URL: $(grep BASE_URL <<<"$out")"; fi
+
+    note "[${shell[*]}] the web interface, given as a host name"
+    host=$(new_host web)
+    # web_address ANSWERS...: the address written for those answers.
+    web_address() { setup --yes --print --dir "$host" MAIA_MX_HOSTNAME=mx.example.com "$@" 2>&1 | sed -n 's/^MAIA_BASE_URL=//p'; }
+    out=$(web_address MAIA_BASE_URL=mailcp.example.com)
+    if [ "$out" = https://mailcp.example.com/maia ]; then ok "a host name becomes https://, the name and /maia"; else fail "from a host name: '$out'"; fi
+    out=$(web_address MAIA_BASE_URL=mailcp.example.com MAIA_URL_PATH=/mail/)
+    if [ "$out" = https://mailcp.example.com/mail ]; then ok "with the path from MAIA_URL_PATH, when there is one"; else fail "with MAIA_URL_PATH=/mail/: '$out'"; fi
+    out=$(web_address MAIA_BASE_URL=mailcp.example.com MAIA_URL_PATH=/)
+    if [ "$out" = https://mailcp.example.com ]; then ok "and none for the top level"; else fail "with MAIA_URL_PATH=/: '$out'"; fi
+    out=$(web_address MAIA_BASE_URL=http://10.0.0.5:8080/maia)
+    if [ "$out" = http://10.0.0.5:8080/maia ]; then ok "an address typed out in full is taken as it is"; else fail "a full address: '$out'"; fi
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=http://10.0.0.5:8080/maia >/dev/null 2>&1
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 >/dev/null 2>&1
+    expect "and stays as it is when the tool runs again" "$host/.env" MAIA_BASE_URL http://10.0.0.5:8080/maia
 
     note "[${shell[*]}] a database and a Postfix of your own"
     host=$(new_host own)
@@ -249,12 +267,12 @@ run_suite() {
     note "[${shell[*]}] starting the containers"
     host=$(new_host start)
     if DOCKER_LOG="$host/docker.log" setup --yes --up --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" >"$host/out" 2>&1 \
-            && grep -q -F "docker compose up -d (in $host)" "$host/docker.log"; then
-        ok "--up runs docker compose up -d in the folder that has compose.yaml"
+            && grep -q -F "docker compose up -d --build (in $host)" "$host/docker.log"; then
+        ok "--up runs docker compose up -d --build in the folder that has compose.yaml"
     else
         fail "--up did not start the containers"; cat "$host/out"
     fi
-    if grep -q 'Start the containers' "$host/out"; then fail "the next steps still say to start the containers"; else ok "and the next steps no longer mention starting"; fi
+    if grep -q 'start the containers' "$host/out"; then fail "the next steps still say to start the containers"; else ok "and the next steps no longer mention starting"; fi
     : >"$host/docker.log"
     setup --yes --dir "$host" >/dev/null 2>&1
     if grep -q 'compose up' "$host/docker.log"; then fail "--yes alone started the containers"; else ok "--yes alone starts nothing"; fi
@@ -272,16 +290,16 @@ run_suite() {
     else
         fail "--up without Docker Compose: $(tail -n 3 "$host/out")"
     fi
-    # Asked as plain text: every answer kept with Enter, then "Start Maia now?".
+    # Asked as plain text: every answer kept with Enter, then the offer to build and start.
     : >"$host/docker.log"
     printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
-    if grep -q 'Start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
+    if grep -q 'Build the images and start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
         ok "the last question offers to start the containers, and \"no\" starts nothing"
     else
         fail "the offer to start: $(tail -n 5 "$host/out")"
     fi
     printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
-    if grep -q -F "docker compose up -d (in $host)" "$host/docker.log"; then
+    if grep -q -F "docker compose up -d --build (in $host)" "$host/docker.log"; then
         ok "Enter at that question starts them"
     else
         fail "Enter at the offer to start did not start the containers: $(tail -n 5 "$host/out")"
@@ -293,7 +311,7 @@ run_suite() {
     # (one that cannot be used, then a good one); domain; final server; its
     # port; web address; logins; IMAP server; login name (by number); outgoing
     # server; encryption; port; login; password; sender; time zone; write.
-    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "https://mail.example.org/maia" "" "" "2" \
+    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "mailcp.example.org" "" "" "2" \
             "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         ok "the questions can be answered one after the other"
@@ -307,6 +325,8 @@ run_suite() {
     fi
     expect "the second answer is the one kept" "$host/.env" MAIA_MX_HOSTNAME mx.example.org
     expect "a typed answer" "$host/.env" MAIA_DELIVER_PORT 10025
+    expect "the web interface's host name, made into its address" "$host/.env" MAIA_BASE_URL https://mailcp.example.org/maia
+    if grep -q 'timedatectl list-timezones' "$host/out"; then ok "the time zone question says where the names are listed"; else fail "no pointer to the time zone names"; fi
     expect "a choice by its number" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 0
     expect "Enter takes what is offered" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.org
     expect "a password with a space" "$host/.env" MAIA_SMTP_PASSWORD "pass word"
@@ -318,6 +338,8 @@ run_suite() {
         fail "second run of the plain questions"; tail -n 20 "$host/out"
     fi
     expect "a server name kept" "$host/.env" MAIA_MX_HOSTNAME mx.example.org
+    expect "the web interface's address kept" "$host/.env" MAIA_BASE_URL https://mailcp.example.org/maia
+    if grep -q -F '[mailcp.example.org]' "$host/out"; then ok "and offered again as the host name"; else fail "the web interface was not offered as its host name"; fi
     expect "\"-\" removes an answer that may be left out" "$host/.env" MAIA_SMTP_USER ""
     expect "and the password that went with it" "$host/.env" MAIA_SMTP_PASSWORD ""
     before=$(cat "$host/.env")
@@ -352,6 +374,16 @@ for candidate in "dash" "bash" "busybox sh"; do
     if "${shell[@]}" -n "$root/maia-setup"; then ok "[$candidate] reads the script"; else fail "[$candidate] does not read the script"; fi
     run_suite
 done
+
+note "the menus, driven through a pseudo-terminal"
+if command -v whiptail >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    out=$(DOCKER_LOG="$work/menus-docker.log" python3 "$root/tests/setup-menus.py" "$root/maia-setup" "$work" 2>&1) || true
+    printf '%s\n' "$out"
+    failures=$((failures + $(grep -c '^FAIL' <<<"$out" || true)))
+    grep -q '^ok' <<<"$out" || fail "the menu test printed no result"
+else
+    echo "(no whiptail or no python3 on this machine; skipped)"
+fi
 
 note "result for maia-setup"
 if [ "$failures" -gt 0 ]; then
