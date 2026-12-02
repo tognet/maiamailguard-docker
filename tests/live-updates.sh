@@ -21,31 +21,33 @@ export MAIA_MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 
 cd "$root"
 cp .env.example .env
-tls=$(mktemp -d)
+# A temporary folder in place of /opt/maia.
+maia_dir=$(mktemp -d)
+chmod 0755 "$maia_dir"
 {
     # Port 25 of the test machine is left alone.
     echo "MAIA_MX_LISTEN=127.0.0.1:2025"
-    echo "MAIA_MX_TLS_DIR=$tls"
+    echo "MAIA_DIR=$maia_dir"
     # There is no final mail server here to ask about recipients.
     echo "MAIA_MX_VERIFY_RECIPIENTS=0"
 } >>.env
+# This test has no IMAP server to log in through.
+sed -i -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' .env
 # The test message comes "from" example.net, a domain that publishes that it
 # accepts no mail, and the mail server rightly refuses such senders. For this
 # test only, that check is relaxed with a settings file of the administrator's
-# own, mounted the way examples/compose.override.yaml shows.
-printf '%s\n' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$tls/postfix-main.local.cf"
-chmod 0755 "$tls"
-chmod 0644 "$tls/postfix-main.local.cf"
-cat >compose.override.yaml <<YAML
-services:
-  maia-mx:
-    volumes:
-      - $tls/postfix-main.local.cf:/etc/maia/postfix-main.local.cf:ro
-YAML
+# own, put where the mail server looks for it before its first start.
+mkdir "$maia_dir/mx"
+printf '%s\n' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$maia_dir/mx/main.local.cf"
+chmod 0755 "$maia_dir/mx"
+chmod 0644 "$maia_dir/mx/main.local.cf"
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-    rm -f "$root/.env" "$root/compose.override.yaml" "$tls/postfix-main.local.cf"
-    rmdir "$tls" 2>/dev/null || true
+    rm -f "$root/.env"
+    # The containers wrote their starter files here as root; a container
+    # removes them.
+    docker run --rm --entrypoint sh -v "$maia_dir:/work" "$MAIA_WEB_IMAGE" -c 'rm -rf /work/*' >/dev/null 2>&1 || true
+    rmdir "$maia_dir" 2>/dev/null || true
 }
 trap cleanup EXIT
 
