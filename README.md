@@ -45,20 +45,22 @@ On the host that will run it, in a checkout of this repository:
 ./maia-setup
 ```
 
-It asks what should run on this host and a few things about your mail, writes
-the answers to `.env`, and offers to start the containers. Everything on one
-host takes about fifteen short questions, most of them answered with Enter.
-[The setup tool](#the-setup-tool) below says more.
+That one command is the whole start on a fresh checkout. It asks what should
+run on this host and a few things about your mail, writes the answers to
+`.env`, and then offers to build the images and start the containers.
+Everything on one host takes about fifteen short questions, most of them
+answered with Enter. [The setup tool](#the-setup-tool) below says more.
 
 By hand instead:
 
 ```sh
 cp .env.example .env        # then edit .env
-docker compose up -d
+docker compose up -d --build
 ```
 
-The first start takes several minutes: the images are built, the database
-sets itself up, and the mail filter downloads ClamAV's signatures. Then:
+Docker Compose does nothing, not even build, before `.env` exists. The first
+start takes several minutes: the images are built, the database sets itself
+up, and the mail filter downloads ClamAV's signatures. Then:
 
 1. **Become the administrator.** Open
    `http://localhost:8080/maia/login.php?super=register` and log in with the
@@ -101,6 +103,11 @@ with nothing but the standard tools every Linux has.
   Ubuntu) the questions come as menus; otherwise, or with `--plain`, as plain
   text, and the tool names the package that would bring the menus. Every
   answer is checked the way the containers check it at start.
+- **Short answers.** The web interface is asked for as a host name
+  (`mailcp.example.com`) and becomes `https://mailcp.example.com/maia`; an
+  address of another shape can be typed out in full. The time zone is the
+  host's own unless you pick another, in the menus from a list of regions and
+  cities.
 - **Run it again** to change an answer. Your current answers are offered, the
   previous `.env` is kept beside the new one as a backup, and settings you
   added to `.env` yourself stay.
@@ -114,8 +121,20 @@ with nothing but the standard tools every Linux has.
   ```
 
 - **What it changes.** `.env`, the folders under `/opt/maia`, and, if you say
-  yes at the end or give `--up`, it runs `docker compose up -d`. `--print`
-  shows the `.env` it would write and changes nothing.
+  yes at the end or give `--up`, it runs `docker compose up -d --build`.
+  `--print` shows the `.env` it would write and changes nothing.
+
+### Updating
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+The second command rebuilds the images from the new checkout and restarts
+what changed; without `--build` the old images would keep running. `.env` and
+your files in `/opt/maia` stay as they are. Run `./maia-setup` again only to
+change an answer.
 
 ### Adding a domain
 
@@ -772,8 +791,9 @@ fresh database and exercises the images against it:
 
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when
-run again, and its plain-text questions answered through a pipe. Its menus
-need a terminal and are tried by hand.
+run again, and its plain-text questions answered through a pipe.
+`tests/setup-menus.py` then works the menus through a pseudo-terminal, screen
+by screen: a first setup, a second run, and leaving with Esc.
 
 `tests/compose.sh` checks that Docker Compose accepts what `maia-setup`
 writes for each layout, brings up `compose.yaml` on one host as its
