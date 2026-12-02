@@ -56,16 +56,25 @@ case "$mode" in
         ;;
     apache)
         echo "# Written by maia-web-paths from MAIA_URL_PATH and MAIA_EXTRA_PATHS."
+        # redirect FROM TO: send FROM (a regular expression) to the path TO, on
+        # https when a reverse proxy says the visitor came in on https.
+        # (Apache's own Redirect would always answer with http.)
+        redirect() {
+            echo "RewriteCond %{HTTP:X-Forwarded-Proto} =https"
+            echo "RewriteRule $1 https://%{HTTP_HOST}$2 [R=302,L]"
+            echo "RewriteRule $1 $2 [R=302,L]"
+        }
+        echo "RewriteEngine On"
         # Longer paths first: Apache uses the first Alias that matches.
         for path in $extras; do
-            echo "RedirectMatch ^$path\$ $path/"
+            redirect "^$path\$" "$path/"
             echo "Alias $path/ /var/www/maia/"
         done
         if [ "$main" = / ]; then
             echo "Alias / /var/www/maia/"
         else
-            echo "RedirectMatch ^/\$ $main/"
-            echo "RedirectMatch ^$main\$ $main/"
+            redirect "^/\$" "$main/"
+            redirect "^$main\$" "$main/"
             echo "Alias $main/ /var/www/maia/"
         fi
         ;;
