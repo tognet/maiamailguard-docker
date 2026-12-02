@@ -45,25 +45,38 @@ Everything on one host, from [`compose.yaml`](compose.yaml):
 cp .env.example .env        # then edit .env
 docker compose build
 docker compose up -d
-docker compose exec maia-web maia-create-admin you@example.com
 ```
 
-The last command prints the administrator's password. Then:
+The first start takes a few minutes: the database sets itself up, and the mail
+filter downloads ClamAV's signatures. Then:
 
-1. **Log in.** The web interface is at `http://localhost:8080/maia/`,
-   reachable from that host only; put a reverse proxy with TLS in front of it
-   and give its public address as `MAIA_BASE_URL`.
+1. **Become the administrator.** Open
+   `http://localhost:8080/maia/login.php?super=register` and log in with the
+   e-mail address and password of a mailbox on your mail server. The first
+   account to log in at that address becomes Maia's administrator.
 2. **Add your domain, right away.** Until a domain is added in Maia, the mail
    server refuses mail for it. See [Adding a domain](#adding-a-domain) below.
 3. **Set a protection level.** A new Maia installation lets everything
    through until you do.
 4. **Point the MX records** of those domains at this host.
 
-The first start takes a few minutes: the database sets itself up, and the mail
-filter downloads ClamAV's signatures.
+Good to know:
 
-The five containers talk to each other on a private Docker network. Only port
-25 and the web interface (on `127.0.0.1:8080`) are published.
+- **Logins.** `.env.example` has people log in with their mailbox password,
+  which Maia checks with your IMAP server (`MAIA_AUTH_METHOD=imap`). With
+  `MAIA_AUTH_METHOD=internal` Maia keeps passwords of its own, and step 1 is
+  a command that prints the administrator's password:
+  `docker compose exec maia-web maia-create-admin you@example.com`.
+- **The web interface** is at `http://localhost:8080/maia/`, reachable from
+  that host only. Put a reverse proxy with TLS in front of it and give its
+  public address as `MAIA_BASE_URL`; see
+  [Behind a reverse proxy](#behind-a-reverse-proxy).
+- **The network.** The five containers talk to each other on a private Docker
+  network. Only port 25 and the web interface (on `127.0.0.1:8080`) are
+  published.
+- **Your own files** (mail templates, extra settings, the mail server's
+  certificate) live in `/opt/maia`, which the first start fills with starter
+  files. See [Your own files](#your-own-files).
 
 ### Adding a domain
 
@@ -241,10 +254,62 @@ Rules for several hosts:
 
 ### Your own files
 
-Every line of `.env` is also handed to the containers, so any setting in this
-README can go there. For files (mail templates, local configuration, a DNS
-resolver) copy [`examples/compose.override.yaml`](examples/compose.override.yaml)
-next to `compose.yaml` and keep what you need.
+Settings go into `.env`: every line of it is also handed to the containers, so
+any setting in this README can go there.
+
+Files go into one folder on the host, `/opt/maia`. Each container is given
+its own part of it:
+
+```
+/opt/maia/
+├── templates/               maia-web and maia-cron
+│   ├── digest.tpl             the quarantine digest mail
+│   ├── reminder.tpl           the reminder mail
+│   └── newuser.tpl            the mail a new account receives
+├── spamassassin/            maia-scan and maia-cron
+│   └── local.cf               SpamAssassin settings and rules of your own
+├── web/                     maia-web
+│   ├── config.local.php       Maia settings that have no line in .env (LDAP, ...)
+│   └── php.ini                PHP settings
+├── cron/                    maia-cron
+│   ├── maia.local.conf        settings for the maintenance scripts
+│   └── crontab                when the maintenance scripts run
+├── scan/                    maia-scan
+│   └── maiad.local.conf       settings for the mail filter
+├── mx/                      maia-mx
+│   ├── main.local.cf          Postfix main.cf settings
+│   └── master.local.cf        Postfix master.cf entries
+└── tls/                     maia-mx
+    ├── fullchain.pem          certificate and key for STARTTLS: copy both
+    └── privkey.pem            here (real files, not links)
+```
+
+- **Filled at the first start.** Docker creates the folders, and each
+  container puts into its own whatever file is missing. The templates and the
+  schedule are the stock ones, ready to edit. Every other file is a starter
+  that holds only comments and examples, and changes nothing until you edit
+  it. `tls` stays empty until you put a certificate there.
+- **Never overwritten.** A file that is there is left as it is, by every
+  start and by every later version of the images. To get a stock file back,
+  delete yours and restart.
+- **Applied at the start of a container.** After changing a file, restart the
+  containers named beside its folder, for example
+  `docker compose restart maia-web maia-cron`. The log then names each file
+  of yours that is in use.
+- **Checked where a mistake would do harm.** A `config.local.php`, `php.ini`
+  or `crontab` that cannot be read as what it is stops its container at the
+  start, with a message that names the file.
+- **On a host that runs only some of the containers**, only their folders
+  appear.
+
+`MAIA_DIR` in `.env` puts the folder somewhere else. A template you never
+edited is still your copy: when a later image brings a changed stock template,
+yours stays, and the log says it differs.
+
+A network shared with a reverse proxy and a DNS resolver of your own are
+additions to `compose.yaml` itself; for those, copy
+[`examples/compose.override.yaml`](examples/compose.override.yaml) next to it
+and keep what you need.
 
 ## Building
 
@@ -345,6 +410,11 @@ changed later under System Configuration in the web interface.
 
 ### The first administrator
 
+Where people log in through IMAP or POP3 (`.env.example` uses IMAP), the first
+account to log in at `login.php?super=register` becomes the administrator, as
+upstream describes. Maia creates the account at that login.
+
+Where Maia keeps passwords of its own (`MAIA_AUTH_METHOD=internal`),
 `maia-create-admin`, in the maia-web image, creates the first administrator
 and prints the password once:
 
@@ -352,10 +422,7 @@ and prints the password once:
 docker compose exec maia-web maia-create-admin you@example.com
 ```
 
-It is for an instance that uses Maia's own passwords (`MAIA_AUTH_METHOD=internal`,
-the default); `--path /hostedmail` picks the instance when there are several.
-Where people log in through IMAP or POP3 instead, the first account to log in
-at `login.php?super=register` becomes the administrator, as upstream describes.
+`--path /hostedmail` picks the instance when there are several.
 
 ### Outgoing mail (maia-web and maia-cron)
 
@@ -443,9 +510,9 @@ Files and volumes:
 |---|---|
 | `/var/spool/postfix` | Volume: the mail queue |
 | `/var/lib/postfix` | Volume: the recipient cache |
-| `/etc/maia/tls/` | `fullchain.pem` and `privkey.pem`; `./tls` beside `compose.yaml` unless `MAIA_MX_TLS_DIR` says otherwise. They must be real files: Let's Encrypt's `live` folder holds links that do not work inside the container |
-| `/etc/maia/postfix-main.local.cf` | Your own `main.cf` settings, applied last |
-| `/etc/maia/postfix-master.local.cf` | Your own `master.cf` entries, appended |
+| `/etc/maia/tls/` | `fullchain.pem` and `privkey.pem`; `/opt/maia/tls` on the host unless `MAIA_MX_TLS_DIR` says otherwise. They must be real files: Let's Encrypt's `live` folder holds links that do not work inside the container |
+| `/etc/maia/mx/main.local.cf` | Your own `main.cf` settings, applied last; `/opt/maia/mx` on the host |
+| `/etc/maia/mx/master.local.cf` | Your own `master.cf` entries, appended |
 
 What to know:
 
@@ -459,6 +526,8 @@ What to know:
   is encrypted whenever the receiving server offers it.
 - **DNS.** Blocklists in `MAIA_MX_RBLS` need a resolver of your own, as the
   filter's do; the big public resolvers are refused by most blocklists.
+  [`examples/compose.override.yaml`](examples/compose.override.yaml) shows
+  where to name it.
 - **IPv6.** Docker publishes port 25 on IPv4 by default. Published on IPv6
   without an IPv6 Docker network, every IPv6 client would appear to come from
   Docker's own address, which spoils the filter's sender checks.
@@ -471,8 +540,8 @@ What to know:
 |---|---|---|
 | `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level |
 | `MAIA_EXTRA_PATHS` | | More paths serving the same code, e.g. `/hostedmail` |
-| `MAIA_AUTH_METHOD` | `internal` | `internal`, `imap`, `pop3`, or another method upstream supports |
-| `MAIA_ADDRESS_REWRITING_TYPE` | `0` | How a typed e-mail address becomes a mail server login; see upstream's `config.php.dist` |
+| `MAIA_AUTH_METHOD` | `internal` (`imap` in `.env.example`) | `internal`, `imap`, `pop3`, or another method upstream supports |
+| `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
 | `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TLS_VERIFY`, `MAIA_IMAP_ALLOW_PLAINTEXT`, `MAIA_IMAP_TIMEOUT` | | Details of the IMAP connection |
@@ -494,12 +563,13 @@ MAIA_IMAP_HOST=ssl://mail.example.com
 MAIA_INSTANCE_HOSTEDMAIL_AUTH_METHOD=internal
 ```
 
-Files you can mount:
+Your own files (`/opt/maia/web` and `/opt/maia/templates` on the host):
 
 | Path in the container | Purpose |
 |---|---|
-| `/etc/maia/config.local.php` | PHP settings applied last, for anything without a variable |
-| `/etc/maia/templates/` | Your own `digest.tpl`, `newuser.tpl`, `reminder.tpl` |
+| `/etc/maia/web/config.local.php` | Maia settings applied last, for anything without a variable |
+| `/etc/maia/web/php.ini` | PHP settings, read after the image's own |
+| `/etc/maia/templates/` | `digest.tpl`, `newuser.tpl`, `reminder.tpl` |
 
 The container listens on port 80 and expects a reverse proxy in front of it
 for TLS.
@@ -515,14 +585,15 @@ for TLS.
 | `MAIA_AUTH_METHOD`, `MAIA_ADDRESS_REWRITING_TYPE`, `MAIA_ROUTING_DOMAIN` | | Same values as maia-web's main instance |
 | `MAIA_KEY_FILE` | | Only if the filter stores mail encrypted |
 
-Files you can mount:
+Your own files (`/opt/maia/cron`, `/opt/maia/templates` and
+`/opt/maia/spamassassin` on the host):
 
 | Path in the container | Purpose |
 |---|---|
-| `/etc/maia/maia.local.conf` | Perl settings appended to the generated `maia.conf` |
-| `/etc/maia/spamassassin-local.cf` | Your own SpamAssassin settings; they override the generated Bayes settings |
-| `/etc/maia/crontab` | Your own schedule, replacing [`cron/crontab`](cron/crontab) |
-| `/etc/maia/templates/` | Your own mail templates |
+| `/etc/maia/cron/maia.local.conf` | Perl settings appended to the generated `maia.conf` |
+| `/etc/maia/cron/crontab` | The schedule in use; it starts as [`opt-maia/cron/crontab`](opt-maia/cron/crontab) |
+| `/etc/maia/spamassassin/local.cf` | Your own SpamAssassin settings; they override the generated Bayes settings |
+| `/etc/maia/templates/` | The mail templates |
 
 Run one script by hand:
 
@@ -556,8 +627,8 @@ Files and volumes:
 | `/var/lib/clamav` | Volume: virus signatures |
 | `/var/lib/spamassassin` | Volume: SpamAssassin rule updates |
 | `/var/lib/maia/.razor` | Volume: the Razor identity |
-| `/etc/maia/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold |
-| `/etc/maia/spamassassin-local.cf` | Your own SpamAssassin settings |
+| `/etc/maia/scan/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold; `/opt/maia/scan` on the host |
+| `/etc/maia/spamassassin/local.cf` | Your own SpamAssassin settings and rules; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
 
 What to know before the first start:
 
@@ -572,7 +643,8 @@ What to know before the first start:
   update.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
-  Compose), or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
+  Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),
+  or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **When a part fails.** `clamd` is the only virus scanner; there is no slower
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
   Docker's restart policy starts it again. Meanwhile the mail server keeps
@@ -648,7 +720,8 @@ fresh database and exercises the images against it:
 - mail sent over STARTTLS and SSL to a test mail server;
 - three messages straight into the filter: a clean one that must come out the
   other side, the GTUBE spam test and the EICAR virus test, which must end up
-  in the quarantine;
+  in the quarantine. The filter starts with an empty folder for its own
+  settings and a `local.cf` holding one rule, which must fire;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered
@@ -660,7 +733,9 @@ fresh database and exercises the images against it:
 `tests/compose.sh` checks the settings files in `examples/`, brings up
 `compose.yaml` on one host as its instructions say, and then runs two Compose
 projects that stand in for two hosts and reach each other through published
-ports. GitHub Actions runs all of it on every pull request.
+ports. On the one host it also follows the folder for your own files: filled
+at the first start, edited, restarted, and each edit found in effect. GitHub
+Actions runs all of it on every pull request.
 
 In those tests the filter is kept off the Internet: `clamd` gets one hand-made
 signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`
