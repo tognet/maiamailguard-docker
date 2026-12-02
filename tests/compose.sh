@@ -144,10 +144,10 @@ else
 fi
 
 mx_banner() { [ -n "$(banner 127.0.0.1 2025)" ]; }
-if wait_until 60 mx_banner && [[ "$(banner 127.0.0.1 2025)" == "220 mx.example.org ESMTP"* ]]; then
+if wait_until 60 mx_banner && [[ "$(banner 127.0.0.1 2025)" == "220 mx.example.com ESMTP"* ]]; then
     ok "the mail server answers on its published port: $(banner 127.0.0.1 2025)"
 else
-    fail "the mail server does not answer as mx.example.org: '$(banner 127.0.0.1 2025)'"
+    fail "the mail server does not answer as mx.example.com: '$(banner 127.0.0.1 2025)'"
     compose "$one" logs --no-color maia-mx | tail -n 30
 fi
 
@@ -174,12 +174,13 @@ else
     fail "domain lookup: before adding '$before', after adding '$after'"
 fi
 
-# The maintenance scripts reach the mail server's port 10025 over the private
-# network, where they are trusted without any setting.
-if check=$(compose "$one" exec -T maia-cron maia-mail-check 2>&1); then
-    ok "maia-cron may hand mail to maia-mx"
+# Mail released from the quarantine goes back through the mail server's port
+# 10025, which the web interface reaches over the private network and where it
+# is trusted without any setting.
+if check=$(compose "$one" exec -T maia-web maia-mail-check --send-rescue admin@example.org 2>&1); then
+    ok "maia-web may hand released mail to maia-mx"
 else
-    fail "maia-mail-check in maia-cron found problems:"
+    fail "maia-mail-check --send-rescue in maia-web found problems:"
     echo "$check" | tail -n 15
 fi
 

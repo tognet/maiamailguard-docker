@@ -418,6 +418,23 @@ else
     ok "a wrong mail password is reported and nothing is sent"
 fi
 
+# --- an outgoing mail server is required --------------------------------------------
+# Without MAIA_SMTP_HOST neither container may start: nothing of Maia's own is
+# to be sent through the inbound mail server.
+note "MAIA_SMTP_HOST is required"
+for image in "$WEB_IMAGE" "$CRON_IMAGE"; do
+    if refused=$(timeout 60 docker run --rm --network "$net" \
+            -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+            "$image" 2>&1); then
+        fail "$image started without MAIA_SMTP_HOST"
+    elif grep -q 'MAIA_SMTP_HOST is not set' <<<"$refused"; then
+        ok "$image does not start without MAIA_SMTP_HOST, and says why"
+    else
+        fail "$image stopped without MAIA_SMTP_HOST, but not with the expected explanation:"
+        echo "$refused" | tail -n 6
+    fi
+done
+
 # --- maia-cron -----------------------------------------------------------------
 note "running the maintenance scripts"
 for job in "stats-snapshot.pl" "expire-quarantine-cache.pl" "process-quarantine.pl --learn" \

@@ -62,8 +62,8 @@ services:
     stop_grace_period: 1m
     environment:
       MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
-      # Starting value, used only when the schema is first loaded: where the
-      # web interface and the maintenance scripts send mail.
+      # Starting value, used only when the schema is first loaded: where mail
+      # released from the quarantine is handed back for delivery.
       MAIA_REINJECT_HOST: ${MAIA_REINJECT_HOST:-maia-mx}
       TZ: ${TZ:-UTC}
     volumes:
@@ -71,7 +71,8 @@ services:
 
   # The mail server your MX records point to. It accepts mail for the domains
   # added in Maia's web interface, has it filtered by maia-scan, and delivers
-  # it to MAIA_DELIVER_HOST (or the domain's own Transport setting).
+  # it to MAIA_DELIVER_HOST (or the domain's own Transport setting). It takes
+  # mail in only: Maia's own mail leaves through MAIA_SMTP_HOST.
   maia-mx:
     <<: *maia-common
     profiles: [mx]
