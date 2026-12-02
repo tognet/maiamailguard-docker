@@ -4,7 +4,9 @@
 #   cp .env.example .env      and edit .env
 #   docker compose build
 #   docker compose up -d
-#   docker compose exec maia-web maia-create-admin you@example.com
+#
+# then log in at /maia/login.php?super=register; the README's quick start has
+# the rest.
 #
 # The containers talk to each other on a private network. Only two ports are
 # published: 25, for mail from the Internet, and the web interface on
@@ -19,8 +21,12 @@
 # The README explains both, and examples/ has .env files for common layouts.
 #
 # Every line of .env is also handed to the containers, so any setting from the
-# README can go there. For files of your own (templates, local configuration)
-# see examples/compose.override.yaml.
+# README can go there.
+#
+# Files of your own live in /opt/maia on this host (MAIA_DIR in .env moves
+# it): mail templates, extra settings for each container, the mail server's
+# certificate. Each container fills its folder with starter files the first
+# time and never touches a file that is there. README, "Your own files".
 #
 # The images are built from this repository for now (the "build" sections);
 # once images are published, those sections go away.
@@ -36,6 +42,8 @@ x-maia-common: &maia-common
       required: false
 
 x-maia-environment: &maia-environment
+  # Only so that log messages can name your files by their path on this host.
+  MAIA_DIR: ${MAIA_DIR:-/opt/maia}
   MAIA_DB_TYPE: ${MAIA_DB_TYPE:-mysql}
   MAIA_DB_HOST: ${MAIA_DB_HOST:-maia-database}
   MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?Set MAIA_DB_PASSWORD in .env}
@@ -90,9 +98,11 @@ services:
     volumes:
       - maia-mx-queue:/var/spool/postfix
       - maia-mx-data:/var/lib/postfix
+      # main.local.cf, master.local.cf
+      - ${MAIA_DIR:-/opt/maia}/mx:/etc/maia/mx
       # fullchain.pem and privkey.pem for STARTTLS (real files, not links).
       # Without them the server does not offer encryption.
-      - ${MAIA_MX_TLS_DIR:-./tls}:/etc/maia/tls:ro
+      - ${MAIA_MX_TLS_DIR:-${MAIA_DIR:-/opt/maia}/tls}:/etc/maia/tls:ro
     depends_on: *maia-needs-database
 
   # The mail filter: maiad with ClamAV and SpamAssassin. The first start
@@ -115,6 +125,10 @@ services:
       - maia-clamav:/var/lib/clamav
       - maia-spamassassin:/var/lib/spamassassin
       - maia-razor:/var/lib/maia/.razor
+      # maiad.local.conf
+      - ${MAIA_DIR:-/opt/maia}/scan:/etc/maia/scan
+      # local.cf, shared with maia-cron
+      - ${MAIA_DIR:-/opt/maia}/spamassassin:/etc/maia/spamassassin
     depends_on: *maia-needs-database
 
   maia-web:
@@ -129,6 +143,11 @@ services:
     ports:
       # Reachable from this host only, for a reverse proxy with TLS.
       - "${MAIA_WEB_LISTEN:-127.0.0.1:8080}:80"
+    volumes:
+      # config.local.php, php.ini
+      - ${MAIA_DIR:-/opt/maia}/web:/etc/maia/web
+      # digest.tpl, reminder.tpl, newuser.tpl, shared with maia-cron
+      - ${MAIA_DIR:-/opt/maia}/templates:/etc/maia/templates
     depends_on: *maia-needs-database
 
   # Run this one on exactly one host: two would send every digest twice.
@@ -141,6 +160,11 @@ services:
       target: maia-cron
     environment:
       <<: *maia-environment
+    volumes:
+      # maia.local.conf, crontab
+      - ${MAIA_DIR:-/opt/maia}/cron:/etc/maia/cron
+      - ${MAIA_DIR:-/opt/maia}/templates:/etc/maia/templates
+      - ${MAIA_DIR:-/opt/maia}/spamassassin:/etc/maia/spamassassin
     depends_on: *maia-needs-database
 
 networks:

@@ -15,6 +15,12 @@ fi
 install -d -o postfix -g postfix -m 0700 /var/lib/postfix
 chown postfix:postfix /var/lib/postfix
 
+# Your own files: /opt/maia/mx on the host. What is missing there is put there
+# now; maia-mx-configure applies what is there.
+. /usr/local/lib/maia/common.sh
+maia_populate mx main.local.cf
+maia_populate mx master.local.cf
+
 maia-mx-configure
 
 if [ "${1:-mx}" != "mx" ]; then

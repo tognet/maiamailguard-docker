@@ -6,8 +6,11 @@
 # (defaults: maia-database:ci and so on).
 #
 #   1. Every settings file in examples/ selects the services it says it does.
-#   2. compose.yaml as a complete installation on one host. The mail filter is
-#      left out: its first start downloads ClamAV's signatures, and
+#   2. compose.yaml as a complete installation on one host, started with
+#      .env.example as it is. The folder for your own files (/opt/maia; a
+#      temporary folder here) is filled on first start, a file in it is never
+#      replaced, and edited files take effect after a restart. The mail filter
+#      is left out: its first start downloads ClamAV's signatures, and
 #      tests/run.sh already exercises it.
 #   3. Two Compose projects standing in for two hosts: database, web interface
 #      and maintenance scripts in one, a mail server in the other, reaching
@@ -29,12 +32,14 @@ fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 work=$(mktemp -d)
 hosts=()
 # make_host NAME SETTINGS: a folder laid out like a checkout of this project on
-# one host, with SETTINGS as its .env. Prints the folder.
+# one host, with SETTINGS as its .env. Each "host" gets a folder of its own in
+# place of /opt/maia. Prints the folder.
 make_host() {
     local dir=$work/$1
     mkdir -p "$dir"
     cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
     cp "$2" "$dir/.env"
+    printf '\nMAIA_DIR=%s\n' "$dir/opt-maia" >>"$dir/.env"
     echo "$dir"
 }
 # compose FOLDER ARGS...: Docker Compose, run in that folder as a user would.
@@ -49,8 +54,9 @@ cleanup() {
         compose "$dir" down --volumes --remove-orphans >/dev/null 2>&1 || true
     done
     docker network rm maia-test-proxy >/dev/null 2>&1 || true
-    # Docker made the tls folders as root; a container removes them.
-    docker run --rm --entrypoint sh -v "$work:/work" "$MAIA_WEB_IMAGE" -c 'rm -rf /work/*/tls' >/dev/null 2>&1 || true
+    # Docker and the containers made these folders as root; a container
+    # removes them.
+    docker run --rm --entrypoint sh -v "$work:/work" "$MAIA_WEB_IMAGE" -c 'rm -rf /work/*/opt-maia' >/dev/null 2>&1 || true
     rm -rf "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -163,12 +169,137 @@ else
     echo "$answer" | head -n 6
 fi
 
+# --- the folder for your own files -----------------------------------------------
+# The first start found the folder empty and must have filled it: the stock
+# templates, the stock schedule, and a starter file for everything else.
+maia_dir=$one/opt-maia
+want="cron/crontab cron/maia.local.conf mx/main.local.cf mx/master.local.cf spamassassin/local.cf templates/digest.tpl templates/newuser.tpl templates/reminder.tpl web/config.local.php web/php.ini"
+got=$(cd "$maia_dir" 2>/dev/null && find . -type f | sed 's|^\./||' | sort | tr '\n' ' ' | sed 's/ $//') || true
+if [ "$got" = "$want" ] && [ -d "$maia_dir/tls" ] && [ -z "$(ls -A "$maia_dir/tls")" ]; then
+    ok "the first start filled the folder for your own files, and left tls empty"
+else
+    fail "the folder for your own files holds '$got', expected '$want' and an empty tls"
+fi
+all_logs=$(compose "$one" logs --no-color 2>&1)
+if grep -q "maia: new file $maia_dir/web/php.ini" <<<"$all_logs"; then
+    ok "the log names each new file by its path on the host"
+else
+    fail "the log does not mention $maia_dir/web/php.ini as a new file"
+fi
+if grep 'maia: using your' <<<"$all_logs"; then
+    fail "untouched starter files are reported as your settings (above)"
+else
+    ok "untouched starter files change nothing and are not reported as settings"
+fi
+# headers URL: the response headers, read whole before anything looks at them.
+headers() { curl -fsS -o /dev/null -D - "$1" 2>/dev/null || true; }
+if grep -qi '^X-Powered-By:' <<<"$(headers "$base/maia/login.php")"; then
+    fail "PHP announces itself before any php.ini of yours says so"
+fi
+
+# .env.example logs people in through IMAP, so there is no Maia password to
+# create: the tool has to say how the first administrator comes about.
+answer=$(compose "$one" exec -T maia-web maia-create-admin admin@example.com 2>&1) || true
+if grep -q 'login.php?super=register' <<<"$answer"; then
+    ok "with IMAP logins, maia-create-admin points to login.php?super=register"
+else
+    fail "with IMAP logins, maia-create-admin said:"
+    echo "$answer" | tail -n 5
+fi
+
+# The rest of this test needs an administrator and has no IMAP server to ask,
+# so it continues with Maia's own passwords.
+sed -i -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' "$one/.env"
+if compose "$one" up --detach --no-build >/dev/null 2>&1 && wait_until 60 web_answers; then
+    ok "a changed .env is taken up by docker compose up"
+else
+    fail "docker compose up after changing .env"
+    compose "$one" logs --no-color --tail 30
+fi
+
 if created=$(compose "$one" exec -T maia-web maia-create-admin admin@example.com 2>&1) \
         && grep -q '^  Password:  ' <<<"$created"; then
     ok "maia-create-admin"
 else
     fail "maia-create-admin"
     echo "$created" | tail -n 10
+fi
+
+# Now the files are edited, one is deleted, and the containers restarted. The
+# folder is root's, so a container does the editing.
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "editing the files"
+set -e
+cd /opt/maia
+echo 'maia-test-marker in the digest' >>templates/digest.tpl
+rm templates/reminder.tpl
+echo 'expose_php = On' >>web/php.ini
+echo '$default_session_timeout = 77;' >>web/config.local.php
+echo '$report_options = 0;  # maia-test-marker' >>cron/maia.local.conf
+echo '# maia-test-marker' >>cron/crontab
+echo 'required_score 4.2' >>spamassassin/local.cf
+echo 'smtpd_banner = $myhostname ESMTP maia-test-marker' >>mx/main.local.cf
+echo '2526 inet n - n - - smtpd' >>mx/master.local.cf
+EDIT
+if compose "$one" restart maia-web maia-cron maia-mx >/dev/null 2>&1 && wait_until 60 web_answers; then
+    ok "the containers restart with the edited files"
+else
+    fail "restart after editing the files"
+    compose "$one" logs --no-color --tail 30 maia-web maia-cron maia-mx
+fi
+all_logs=$(compose "$one" logs --no-color 2>&1)
+
+# in_container SERVICE COMMAND...
+in_container() { local service=$1; shift; compose "$one" exec -T "$service" "$@" 2>&1; }
+if in_container maia-cron grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
+        && in_container maia-web grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
+        && grep -q "maia: using your $maia_dir/templates/digest.tpl" <<<"$all_logs"; then
+    ok "an edited template is the one Maia uses, in both containers, and the log says so"
+else
+    fail "the edited digest.tpl is not in use in maia-web and maia-cron"
+fi
+if grep -q 'maia-test-marker' "$maia_dir/templates/digest.tpl" && [ -s "$maia_dir/templates/reminder.tpl" ]; then
+    ok "the edited template was left as it is, and the deleted one was put back"
+else
+    fail "templates after the restart: digest.tpl lost its edit or reminder.tpl was not put back"
+fi
+if grep -qi '^X-Powered-By: PHP' <<<"$(headers "$base/maia/login.php")"; then
+    ok "a setting in web/php.ini reaches PHP"
+else
+    fail "expose_php = On in web/php.ini had no effect"
+fi
+timeout_now=$(compose "$one" exec -T -u www-data maia-web php -r 'chdir("/var/www/maia"); require "config.php"; echo "\ntimeout=", $default_session_timeout, "\n";' 2>&1) || true
+if grep -qx 'timeout=77' <<<"$timeout_now"; then
+    ok "a setting in web/config.local.php reaches Maia, read as the web server's user"
+else
+    fail "\$default_session_timeout should be 77 from web/config.local.php, is: $timeout_now"
+fi
+if in_container maia-cron grep -q 'maia-test-marker' /etc/maia/maia.conf \
+        && grep -q "using your settings for Maia's scripts, $maia_dir/cron/maia.local.conf" <<<"$all_logs"; then
+    ok "cron/maia.local.conf is added to maia.conf"
+else
+    fail "cron/maia.local.conf did not reach maia.conf"
+fi
+if grep -q 'maia-test-marker' <<<"$(in_container maia-cron crontab -l || true)"; then
+    ok "cron/crontab is the schedule in use"
+else
+    fail "the edited cron/crontab is not the schedule in use"
+fi
+if in_container maia-cron grep -q '^required_score 4.2' /etc/spamassassin/local.cf; then
+    ok "spamassassin/local.cf is SpamAssassin's local.cf"
+else
+    fail "spamassassin/local.cf did not reach /etc/spamassassin/local.cf in maia-cron"
+fi
+mx_marker() { [[ "$(banner 127.0.0.1 2025)" == *maia-test-marker* ]]; }
+if wait_until 60 mx_marker; then
+    ok "a setting in mx/main.local.cf reaches Postfix: $(banner 127.0.0.1 2025)"
+else
+    fail "smtpd_banner from mx/main.local.cf is not in use: '$(banner 127.0.0.1 2025)'"
+    compose "$one" logs --no-color --tail 30 maia-mx
+fi
+if grep -q smtpd <<<"$(in_container maia-mx postconf -M 2526/inet || true)"; then
+    ok "an entry in mx/master.local.cf reaches Postfix"
+else
+    fail "the entry from mx/master.local.cf is not in master.cf"
 fi
 
 if compose "$one" exec -T maia-cron maia-cron-run stats-snapshot.pl; then
@@ -179,7 +310,7 @@ fi
 
 mx_banner() { [ -n "$(banner 127.0.0.1 2025)" ]; }
 if wait_until 60 mx_banner && [[ "$(banner 127.0.0.1 2025)" == "220 mx.example.com ESMTP"* ]]; then
-    ok "the mail server answers on its published port: $(banner 127.0.0.1 2025)"
+    ok "the mail server answers on its published port as mx.example.com"
 else
     fail "the mail server does not answer as mx.example.com: '$(banner 127.0.0.1 2025)'"
     compose "$one" logs --no-color maia-mx | tail -n 30

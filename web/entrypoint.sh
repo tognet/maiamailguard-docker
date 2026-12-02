@@ -14,8 +14,44 @@ maia_file_env MAIA_DB_PASSWORD
 maia_db_env
 maia_smtp_env
 
-# Mail templates: Maia's own, plus any *.tpl from a folder mounted at
-# /etc/maia/templates.
+# Your own files: /opt/maia/web and /opt/maia/templates on the host. What is
+# missing there is put there now; what is there is used.
+maia_populate web config.local.php
+maia_populate web php.ini
+
+# config.local.php. PHP reads a copy made here, so the file can be root-only
+# on the host, and a mistake in it stops the container now, with a message,
+# where it would otherwise break every page.
+config_copy=/var/lib/maia/config.local.php
+rm -f "$config_copy"
+config_local=$(maia_local web config.local.php config.local.php)
+if [ -n "$config_local" ]; then
+    if ! problem=$(php -l "$config_local" 2>&1); then
+        printf '%s\n' "$problem" >&2
+        echo "maia: $(maia_host_path "$config_local") is not valid PHP (see above); the web interface is not started" >&2
+        exit 1
+    fi
+    install -o root -g www-data -m 0640 "$config_local" "$config_copy"
+    # The starter file holds only the opening tag and // comments.
+    if grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]*$' "$config_local"; then
+        echo "maia: using your settings for the web interface, $(maia_host_path "$config_local")" >&2
+    fi
+fi
+
+# php.ini: PHP settings read after the image's own.
+php_copy=/etc/php/maia-local.ini
+: >"$php_copy"
+php_local=$(maia_local web php.ini php.ini)
+if [ -n "$php_local" ] && maia_has_settings "$php_local"; then
+    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_RAW) === false ? 1 : 0);' "$php_local"; then
+        echo "maia: $(maia_host_path "$php_local") cannot be read as PHP settings (see above); the web interface is not started" >&2
+        exit 1
+    fi
+    install -m 0644 "$php_local" "$php_copy"
+    echo "maia: using your PHP settings, $(maia_host_path "$php_local")" >&2
+fi
+
+# Mail templates: Maia's own, with yours on top.
 maia-install-templates
 
 # URL paths (MAIA_URL_PATH, MAIA_EXTRA_PATHS).

@@ -67,8 +67,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Maia's stock mail templates. At start, maia-install-templates copies them to
-# /var/lib/maia/templates and puts any *.tpl from a mounted folder on top.
+# /var/lib/maia/templates and puts the *.tpl from the mounted folder on top.
 COPY --from=source /src/maia_templates/ /usr/share/maia/templates/
+# Starter files for your own settings. Each container puts the ones for its
+# mounted folder there (/opt/maia/... on the host) when the folder lacks them.
+COPY opt-maia/ /usr/share/maia/local/
 # Upstream's database schemas, one per database type.
 COPY --from=source /src/files/maia-mysql-linux.sql /usr/share/maia/schema/maia-mysql.sql
 COPY --from=source /src/files/maia-pgsql.sql /usr/share/maia/schema/maia-pgsql.sql
@@ -80,6 +83,10 @@ COPY common/maia-install-templates /usr/local/bin/maia-install-templates
 RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/common.sh; \
     chmod 0755 /usr/local/bin/maia-install-templates; \
+    chmod -R u=rwX,go=rX /usr/share/maia/local; \
+    # The shell helpers load in both shells the entrypoints use.
+    sh -c '. /usr/local/lib/maia/common.sh'; \
+    bash -c '. /usr/local/lib/maia/common.sh'; \
     printf '%s %s\n' "${MAIA_REPO}" "${MAIA_REF}" >/usr/share/maia/upstream-source; \
     maia-install-templates; \
     test -r /var/lib/maia/templates/digest.tpl; \
@@ -273,6 +280,7 @@ RUN set -eux; \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
     done; \
+    php -l /usr/share/maia/local/web/config.local.php; \
     \
     install -m 0644 /tmp/mimeDecode.php \
         "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
@@ -297,6 +305,9 @@ RUN set -eux; \
     install -d -o www-data -g www-data -m 0750 /var/www/cache /var/lib/maia-sessions; \
     \
     ln -s /etc/php/maia.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/90-maia.ini"; \
+    # Your own php.ini, if any, is copied here at container start; read last.
+    : >/etc/php/maia-local.ini; \
+    ln -s /etc/php/maia-local.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/99-maia-local.ini"; \
     a2dismod -f mpm_event; \
     # Exactly one PHP module in Apache: the chosen version.
     for m in /etc/apache2/mods-enabled/php*.load; do \
@@ -418,7 +429,6 @@ RUN set -eux; \
         sed -i -E 's/^(session\s+)required(\s+pam_loginuid\.so)/\1optional\2/' /etc/pam.d/cron; \
     fi
 
-COPY cron/crontab /usr/share/maia/crontab.default
 COPY cron/maia-cron-run cron/maia-mail-check /usr/local/bin/
 COPY cron/entrypoint.sh /usr/local/bin/maia-cron-entrypoint
 
@@ -426,6 +436,9 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-cron-run /usr/local/bin/maia-mail-check \
                /usr/local/bin/maia-cron-entrypoint; \
     perl -c /usr/local/bin/maia-mail-check; \
+    # The stock schedule is one cron accepts.
+    crontab -u root /usr/share/maia/local/cron/crontab; \
+    crontab -u root -r; \
     # Compile the scheduled scripts against the installed modules (no database needed).
     cd /var/lib/maia/scripts; \
     for s in maiadbtool.pl expire-quarantine-cache.pl stats-snapshot.pl process-quarantine.pl \

@@ -1,0 +1,14 @@
+# Your own main.cf settings for the mail server, applied after the generated
+# ones, so a line here wins. Restart maia-mx after a change;
+# "docker compose exec maia-mx postconf -n" shows what is in use.
+#
+# Remove the leading # from a line to use it.
+
+# The greeting sending servers see.
+#smtpd_banner = $myhostname ESMTP
+
+# Accept senders whose domain cannot be found in DNS.
+#smtpd_sender_restrictions = reject_non_fqdn_sender
+
+# How long undeliverable mail waits in the queue before it is returned.
+#maximal_queue_lifetime = 3d

@@ -1,0 +1,14 @@
+# Your own SpamAssassin settings, for the mail filter (maia-scan) and for the
+# scripts that learn from confirmed mail (maia-cron). Read after the image's
+# own settings, so a line here wins. Restart both after a change.
+#
+# Remove the leading # from a line to use it.
+
+# Mail servers of yours that mail passes through before it reaches Maia.
+#trusted_networks 192.0.2.0/24
+
+# Give a test a score of your own; 0 switches the test off.
+#score RCVD_IN_DNSWL_NONE 0
+
+# Leave out the DNS blocklist tests.
+#skip_rbl_checks 1

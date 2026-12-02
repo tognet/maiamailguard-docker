@@ -1,0 +1,8 @@
+# Your own master.cf entries for the mail server, added to the end of the
+# generated master.cf. Restart maia-mx after a change.
+#
+# Remove the leading # from a line to use it.
+
+# A second listener that takes mail in like port 25. To reach it from outside
+# it also has to be published, in a compose.override.yaml.
+#2525      inet  n       -       n       -       -       smtpd

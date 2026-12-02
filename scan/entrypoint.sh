@@ -23,17 +23,16 @@ install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp
 install -d -o clamav -g clamav -m 0755 /run/clamav /var/lib/clamav
 chown clamav:clamav /var/lib/clamav
 
+# Your own files: /opt/maia/scan and /opt/maia/spamassassin on the host. What
+# is missing there is put there now; what is there is used.
+maia_populate scan maiad.local.conf
+
 # maia.conf and SpamAssassin's Bayes settings (shared with maia-cron), then
 # maiad.conf.
 maia-write-conf --filter
 maia-write-maiad-conf
 
-# Your own SpamAssassin settings, if mounted; they are read after the generated
-# Bayes settings, so their lines win.
-if [ -f /etc/maia/spamassassin-local.cf ]; then
-    install -o root -g maia -m 0640 /etc/maia/spamassassin-local.cf /etc/spamassassin/local.cf
-    echo "maia: using your spamassassin-local.cf" >&2
-fi
+maia_spamassassin_local
 
 if [ "${1:-scan}" != "scan" ]; then
     exec "$@"

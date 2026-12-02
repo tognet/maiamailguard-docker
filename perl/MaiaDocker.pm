@@ -5,7 +5,8 @@ use strict;
 use warnings;
 use Exporter 'import';
 
-our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private);
+our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
+                    local_file host_path);
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.
 sub env_value {
@@ -42,6 +43,32 @@ sub env_secret {
     close($fh);
     $value =~ s/[\r\n]+\z//;
     return $value;
+}
+
+# local_file FOLDER, NAME [, OLDNAME]: the path of your own file NAME, in the
+# folder mounted at /etc/maia/FOLDER (/opt/maia/FOLDER on the host), or else
+# /etc/maia/OLDNAME, where such a file was mounted by itself before the
+# folders existed. undef when there is neither.
+sub local_file {
+    my ($folder, $name, $old) = @_;
+    my $etc = env_value('MAIA_ETC_DIR', '/etc/maia');
+    for my $path ("$etc/$folder/$name", defined $old ? "$etc/$old" : ()) {
+        return $path if -f $path;
+    }
+    return undef;
+}
+
+# host_path PATH: a path in one of those folders as the person running Docker
+# knows it, under MAIA_DIR on the host. Any other path is returned as it is.
+# For messages and comments.
+sub host_path {
+    my ($path) = @_;
+    my $etc  = env_value('MAIA_ETC_DIR', '/etc/maia');
+    my $host = env_value('MAIA_DIR');
+    return $path unless defined $host;
+    $host =~ s{/+\z}{};
+    $path =~ s{^\Q$etc\E/(?=(?:web|cron|scan|mx|templates|spamassassin|tls)(?:/|\z))}{$host/};
+    return $path;
 }
 
 # Perl single-quoted string literal.

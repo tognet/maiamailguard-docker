@@ -53,6 +53,7 @@ secret=""
 certs=""
 signatures=""
 mx_local=""
+own=""
 cleanup() {
     docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
@@ -60,6 +61,11 @@ cleanup() {
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi
+    # The filter wrote its starter file here as root; a container removes it.
+    if [ -n "$own" ]; then
+        docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$own" 2>/dev/null || true
+    fi
     # clamd's own user ends up owning this directory; a container removes it.
     if [ -n "$signatures" ]; then
         docker run --rm -v "$signatures:/signatures" "$PYTHON_IMAGE" sh -c 'rm -rf /signatures/*' >/dev/null 2>&1 || true
@@ -552,17 +558,51 @@ wait_until() {
     done
 }
 
+# The folders for the administrator's own files, as compose.yaml mounts them
+# from /opt/maia. "scan" is empty, as on a first start. "spamassassin" already
+# holds a local.cf, with a rule that fires on the spam test message below.
+own=$(mktemp -d)
+mkdir "$own/scan" "$own/spamassassin"
+cat >"$own/spamassassin/local.cf" <<'CF'
+header   MAIA_TEST_OWN_RULE Subject =~ /Maia GTUBE test/
+describe MAIA_TEST_OWN_RULE A rule from the administrator's own local.cf
+score    MAIA_TEST_OWN_RULE 0.1
+CF
+chmod 0755 "$own" "$own/scan" "$own/spamassassin"
+chmod 0644 "$own/spamassassin/local.cf"
+own_rule_before=$(cksum <"$own/spamassassin/local.cf")
+
 # This first filter hands its mail straight to the test mail server, a fixed
 # address, as with a Postfix of your own.
 docker run -d --name "$scan" --network "$net" "${scan_env[@]}" \
     -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
     -e MAIA_SCAN_ALLOW="$test_subnet" \
+    -e MAIA_DIR=/opt/maia \
+    -v "$own/scan:/etc/maia/scan" -v "$own/spamassassin:/etc/maia/spamassassin" \
     "$SCAN_IMAGE" >/dev/null
 
 scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
     ok "clamd and maiad are up"
+
+    scan_log=$(docker logs "$scan" 2>&1)
+    if [ -s "$own/scan/maiad.local.conf" ] && grep -q 'maia: new file /opt/maia/scan/maiad.local.conf' <<<"$scan_log"; then
+        ok "the empty scan folder got its starter file, named in the log by its path on the host"
+    else
+        fail "no starter maiad.local.conf in the scan folder"
+    fi
+    if grep -q 'using your filter settings' <<<"$scan_log"; then
+        fail "the untouched starter maiad.local.conf is reported as settings"
+    else
+        ok "the untouched starter file is not reported as settings"
+    fi
+    if grep -q 'using your SpamAssassin settings, /opt/maia/spamassassin/local.cf' <<<"$scan_log" \
+            && [ "$(cksum <"$own/spamassassin/local.cf")" = "$own_rule_before" ]; then
+        ok "a local.cf that is already in the spamassassin folder is used and left as it is"
+    else
+        fail "the local.cf in the spamassassin folder was not taken up, or was changed"
+    fi
 
     # The administrator's account gets a real protection level: by default a new
     # Maia account lets everything through.
@@ -598,6 +638,14 @@ SQL
         fail "the GTUBE message is not in the spam quarantine"
     fi
     if sink_subject "Maia GTUBE test"; then fail "the GTUBE message was delivered"; else ok "the GTUBE message was not delivered"; fi
+    own_rule=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules r ON r.id = t.rule_id
+                      JOIN maia_mail m ON m.id = t.mail_id
+                     WHERE r.rule_name = 'MAIA_TEST_OWN_RULE' AND m.subject = 'Maia GTUBE test';" | sql | tr -d '[:space:]')
+    if [ "$own_rule" = 1 ]; then
+        ok "the rule from the administrator's own local.cf fired on that message"
+    else
+        fail "the rule from the spamassassin folder's local.cf did not fire (count: $own_rule)"
+    fi
 
     if [ "$(quarantined 'Maia EICAR test' "'V'")" = 1 ]; then
         ok "the EICAR message is in the virus quarantine"

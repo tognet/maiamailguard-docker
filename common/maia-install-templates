@@ -1,15 +1,22 @@
 #!/bin/sh
 # Rebuilds /var/lib/maia/templates, the directory Maia reads its mail templates
 # from: Maia's stock digest.tpl, newuser.tpl and reminder.tpl, then on top of
-# them any *.tpl found in /etc/maia/templates (the mounted ./templates folder).
+# them the *.tpl files in /etc/maia/templates (the mounted templates folder,
+# /opt/maia/templates on the host).
 #
-# The copies are made world-readable, so the files in ./templates can have any
-# owner and mode on the host. Runs at every container start: after changing a
-# template, restart the container.
+# A stock template the folder does not have yet is copied into it first, so
+# the templates are there to be found and edited. A file in the folder is
+# never changed.
+#
+# The copies Maia reads are made world-readable, so the files in the folder
+# can have any owner and mode on the host. Runs at every container start:
+# after changing a template, restart the container.
 set -eu
 
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+
 stock=${MAIA_STOCK_TEMPLATES:-/usr/share/maia/templates}
-custom=${MAIA_CUSTOM_TEMPLATES:-/etc/maia/templates}
+custom=${MAIA_ETC_DIR:-/etc/maia}/templates
 live=${MAIA_LIVE_TEMPLATES:-/var/lib/maia/templates}
 
 mkdir -p "$live"
@@ -19,16 +26,23 @@ for f in "$stock"/*.tpl; do
 done
 
 [ -d "$custom" ] || exit 0
+for f in "$stock"/*.tpl; do
+    maia_populate templates "$(basename "$f")" "$f"
+done
 for f in "$custom"/*.tpl; do
     [ -f "$f" ] || continue
     name=$(basename "$f")
     if [ ! -s "$f" ]; then
-        echo "maia: templates/$name is empty, keeping Maia's own $name" >&2
+        echo "maia: $(maia_host_path "$f") is empty, keeping Maia's own $name" >&2
         continue
     fi
     if [ ! -f "$stock/$name" ]; then
-        echo "maia: templates/$name is not a template Maia uses by that name (digest.tpl, newuser.tpl, reminder.tpl); copied anyway" >&2
+        echo "maia: $(maia_host_path "$f") is not a template Maia uses by that name (digest.tpl, newuser.tpl, reminder.tpl); copied anyway" >&2
+    elif cmp -s "$f" "$stock/$name"; then
+        # The stock template, unchanged: nothing to say.
+        continue
+    else
+        echo "maia: using your $(maia_host_path "$f"), which differs from Maia's own" >&2
     fi
     install -m 0644 "$f" "$live/$name"
-    echo "maia: using your templates/$name" >&2
 done

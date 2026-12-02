@@ -7,17 +7,22 @@
 #   /etc/spamassassin/10_maia_bayes.cf   SpamAssassin's Bayes data in the Maia
 #                                        database (unless MAIA_BAYES_SQL=0)
 #
-# If /etc/maia/maia.local.conf is mounted, its contents (plain Perl assignments,
-# e.g. $learning_options = 3;) are appended to maia.conf, so they override
-# everything else.
+# Your own maia.local.conf (plain Perl assignments, e.g. $report_options = 0;)
+# is appended to maia.conf, so it overrides everything else. It is looked for
+# in the container's own mounted folder: /etc/maia/cron in maia-cron,
+# /etc/maia/scan in maia-scan (/opt/maia/cron and /opt/maia/scan on the host).
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private);
+use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
+                  local_file host_path);
 
+my $filter     = grep { $_ eq '--filter' } @ARGV;
+my $folder     = $filter ? 'scan' : 'cron';
 my $template   = '/usr/share/maia/maia.conf.tmpl';
 my $target     = '/etc/maia/maia.conf';
-my $local      = '/etc/maia/maia.local.conf';
+my $local      = local_file($folder, 'maia.local.conf', 'maia.local.conf');
+my $local_hint = host_path("/etc/maia/$folder/maia.local.conf");
 my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
@@ -42,7 +47,7 @@ my $base_url = env_value('MAIA_BASE_URL');
 $base_url =~ s{/+\z}{} if defined $base_url;
 # (The mail filter writes no such mail; its entrypoint passes --filter.)
 warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
-    unless defined $base_url || grep { $_ eq '--filter' } @ARGV;
+    unless defined $base_url || $filter;
 
 my %set = (
     dsn                    => perl_quote($dsn),
@@ -98,17 +103,20 @@ if (defined(my $smtp_host = env_value('MAIA_SMTP_HOST'))) {
     $conf .= "\$maia_smtp_$_ = $smtp{$_};\n" for sort keys %smtp;
 }
 
-if (-e $local) {
+if (defined $local) {
     open(my $lf, '<', $local) or die "maia: cannot read $local: $!\n";
     my $extra = do { local $/; <$lf> };
     close($lf);
-    $conf .= "\n# --- from $local ---\n$extra\n";
+    $conf .= "\n# --- from " . host_path($local) . " ---\n$extra\n";
+    # A starter file nobody has edited holds only comments.
+    print STDERR "maia: using your settings for Maia's scripts, " . host_path($local) . "\n"
+        if $extra =~ /^\s*[^#\s]/m;
 }
 $conf .= "\n1;\n";
 
 write_private($target,
     "# Generated at container start by maia-write-conf. Do not edit;\n"
-  . "# put extra settings in $local instead.\n\n" . $conf);
+  . "# put extra settings in $local_hint instead.\n\n" . $conf);
 
 # --- SpamAssassin: Bayes data in the Maia database ---------------------------
 # Upstream's schema already holds SpamAssassin's Bayes tables. Keeping the data
