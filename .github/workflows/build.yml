@@ -21,6 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The setup tool, under every shell that /bin/sh could be. No Docker
+      # needed, so a mistake in it shows up before the long builds.
+      - name: Test maia-setup
+        run: |
+          command -v busybox >/dev/null || sudo apt-get install -y --no-install-recommends busybox-static
+          tests/setup.sh
+
       - name: Build maia-database
         id: database
         run: docker build --target maia-database -t maia-database:ci .

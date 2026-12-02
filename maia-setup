@@ -1,0 +1,1169 @@
+#!/bin/sh
+# maia-setup
+#
+# Sets up Maia Mailguard on this host, and changes the setup later: asks what
+# runs here and the few things that follow from it, writes .env next to
+# compose.yaml, creates the folder for your own files, and offers to start the
+# containers.
+#
+#   ./maia-setup                       ask, with menus when whiptail is installed
+#   ./maia-setup --plain               ask as plain text
+#   ./maia-setup --yes NAME=value ...  ask nothing; answers on the command line
+#
+# Every answer is a setting from .env.example and can be given as NAME=value;
+# a question whose answer is given is not asked. When .env exists already, it
+# supplies the defaults, settings you added to it yourself are kept, and the
+# old file stays beside the new one as a backup.
+#
+# Options:
+#   --plain       plain text questions, no menus
+#   --yes         no questions: command line, current .env and defaults decide
+#   --up          start the containers afterwards without asking
+#   --no-up       do not offer to start them
+#   --print       show the .env that would be written, and write nothing
+#   --dir DIR     where compose.yaml is and .env goes (default: beside this script)
+#
+# Nothing on this host is changed before the last question is answered.
+set -u
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+say()  { printf '%s\n' "$*" >&2; }
+die()  { say "maia-setup: $*"; exit 1; }
+
+# Values live in shell variables: v_NAME (the answer), c_NAME (given on the
+# command line), o_NAME (in the current .env).
+get()     { eval "printf '%s' \"\${v_$1-}\""; }
+put()     { eval "v_$1=\$2"; }
+cli()     { eval "printf '%s' \"\${c_$1-}\""; }
+has_cli() { eval "[ \"\${c_$1+x}\" = x ]"; }
+old()     { eval "printf '%s' \"\${o_$1-}\""; }
+has_old() { eval "[ \"\${o_$1+x}\" = x ]"; }
+
+# The settings this tool writes itself. Any other line of .env is yours and is
+# carried over as it is.
+managed="COMPOSE_PROFILES COMPOSE_FILE MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_PORT
+MAIA_DB_NAME MAIA_DB_USER MAIA_DB_PASSWORD MAIA_MX_HOSTNAME MAIA_MAIL_DOMAIN
+MAIA_DELIVER_HOST MAIA_DELIVER_PORT MAIA_MESSAGE_SIZE_LIMIT MAIA_MX_RBLS
+MAIA_SCAN_HOST MAIA_BASE_URL MAIA_AUTH_METHOD MAIA_IMAP_HOST
+MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
+MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
+MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST TZ MAIA_DIR"
+is_managed() {
+    for _m in $managed; do
+        [ "$_m" = "$1" ] && return 0
+    done
+    return 1
+}
+
+parts="database mx scan web cron"
+# here PART: does that part run on this host?
+here() {
+    case ",$(get COMPOSE_PROFILES)," in
+        *",$1,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# --------------------------------------------------------------------------
+# Checks. Each takes a value, and on failure leaves a sentence in $problem.
+# They follow what the containers themselves accept at start.
+# --------------------------------------------------------------------------
+problem=""
+need() {
+    [ -n "$1" ] && return 0
+    problem="An answer is needed here."
+    return 1
+}
+ok_host() {
+    need "$1" || return 1
+    case "$1" in
+        *[!A-Za-z0-9.-]* | .* | *. | -*)
+            problem="'$1' is not a host name or address such as mail.example.com."
+            return 1 ;;
+    esac
+}
+ok_host_or_empty() { [ -z "$1" ] || ok_host "$1"; }
+ok_fqdn() {
+    ok_host "$1" || return 1
+    case "$1" in
+        *.*) return 0 ;;
+    esac
+    problem="'$1' must be a full name with a dot in it, such as mx.example.com."
+    return 1
+}
+ok_port() {
+    need "$1" || return 1
+    case "$1" in
+        *[!0-9]*) ;;
+        *) if [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; then return 0; fi ;;
+    esac
+    problem="'$1' is not a port number (1 to 65535)."
+    return 1
+}
+ok_port_or_empty() { [ -z "$1" ] || ok_port "$1"; }
+ok_email() {
+    need "$1" || return 1
+    case "$1" in
+        *[!A-Za-z0-9@._+-]* | *@*@* | @* | *@ | *@*.) ;;
+        *@*.*) return 0 ;;
+    esac
+    problem="'$1' is not an e-mail address such as postmaster@example.com."
+    return 1
+}
+ok_url() {
+    need "$1" || return 1
+    case "$1" in
+        *[[:space:]]*) ;;
+        http://?* | https://?*) return 0 ;;
+    esac
+    problem="'$1' is not a web address such as https://mailcp.example.com/maia."
+    return 1
+}
+ok_address() {
+    need "$1" || return 1
+    case "$1" in
+        *[!0-9A-Fa-f.:]*)
+            problem="'$1' is not an IP address such as 10.0.0.2."
+            return 1 ;;
+    esac
+}
+ok_networks() {
+    need "$1" || return 1
+    for _n in $(printf '%s' "$1" | tr ',' ' '); do
+        case "$_n" in
+            *[!0-9A-Fa-f.:/]*)
+                problem="'$_n' is not an address or network such as 10.0.0.3 or 10.0.0.0/24."
+                return 1 ;;
+        esac
+    done
+}
+ok_size() {
+    case "$1" in
+        "" | *[!0-9KMGkmg]* | [KMGkmg]*) ;;
+        *[KMGkmg]?*) ;;
+        *) return 0 ;;
+    esac
+    problem="'$1' is not a size such as 50M or 52428800."
+    return 1
+}
+ok_rbls() {
+    for _n in $(printf '%s' "$1" | tr ',' ' '); do
+        case "$_n" in
+            *[!A-Za-z0-9._=-]*)
+                problem="'$_n' is not a blocklist name such as zen.spamhaus.org."
+                return 1 ;;
+        esac
+    done
+}
+ok_imap_host() {
+    need "$1" || return 1
+    case "$1" in
+        ssl://* | tls://*) ok_host "${1#*://}" && return 0 ;;
+        *) ok_host "$1" && return 0 ;;
+    esac
+    problem="'$1' is not a mail server such as ssl://mail.example.com."
+    return 1
+}
+ok_db_word() {
+    need "$1" || return 1
+    case "$1" in
+        *[!A-Za-z0-9_.-]*)
+            problem="'$1' may only contain letters, digits and . _ -"
+            return 1 ;;
+    esac
+}
+# A value Docker Compose can read back from .env exactly as typed.
+ok_secret() {
+    case "$1" in
+        *"'"*)
+            problem="A single quote (') cannot be kept in .env. Use another password, or put this one in a file and name the file with the setting ending in _FILE."
+            return 1 ;;
+    esac
+}
+ok_secret_needed() { need "$1" && ok_secret "$1"; }
+ok_tz() {
+    need "$1" || return 1
+    case "$1" in
+        *[!A-Za-z0-9_+/-]* | /* | *..*)
+            problem="'$1' is not a time zone such as America/New_York."
+            return 1 ;;
+    esac
+    if [ -d /usr/share/zoneinfo ] && [ ! -f "/usr/share/zoneinfo/$1" ]; then
+        problem="This host knows no time zone called '$1'. Examples: UTC, America/New_York, Europe/Berlin."
+        return 1
+    fi
+}
+ok_profiles() {
+    need "$1" || return 1
+    for _n in $(printf '%s' "$1" | tr ',' ' '); do
+        case " $parts " in
+            *" $_n "*) ;;
+            *)
+                problem="'$_n' is not one of: $parts."
+                return 1 ;;
+        esac
+    done
+}
+ok_networks_or_empty() { [ -z "$1" ] || ok_networks "$1"; }
+ok_dir() {
+    case "$1" in
+        *[[:space:]]*) ;;
+        /?*) return 0 ;;
+    esac
+    problem="'$1' is not a folder given with its full path and without spaces, such as /opt/maia."
+    return 1
+}
+
+# --------------------------------------------------------------------------
+# Asking: three ways, one set of questions.
+#   mode=whiptail  menus on the terminal
+#   mode=plain     plain text questions
+#   mode=none      no questions (--yes)
+# --------------------------------------------------------------------------
+mode=""
+backtitle="Maia Mailguard setup"
+
+leave() {
+    if [ "$mode" = whiptail ]; then
+        clear >/dev/tty 2>/dev/null || true
+    fi
+    say ""
+    say "Setup left. Nothing was written."
+    exit 1
+}
+
+# box_height TEXT EXTRA: rows for a box with that text, wrapped at 68 columns.
+box_height() {
+    printf '%s\n' "$1" | awk -v extra="$2" '
+        { n += (length($0) == 0) ? 1 : int((length($0) + 67) / 68) }
+        END { h = n + extra; if (h > 22) h = 22; print h }'
+}
+wt() { whiptail --backtitle "$backtitle" "$@" 3>&1 1>/dev/tty 2>&3 </dev/tty; }
+
+# show_text TEXT: for plain text questions, wrapped and set in a little.
+show_text() { printf '%s\n' "$1" | fold -s -w 74 | sed -e 's/[[:space:]]*$//' -e 's/^/  /' >&2; }
+
+# ui_note TITLE TEXT
+ui_note() {
+    case "$mode" in
+        whiptail) wt --title "$1" --msgbox "$2" "$(box_height "$2" 7)" 74 || true ;;
+        plain) say ""; say "$1"; show_text "$2" ;;
+    esac
+}
+
+# ui_input TITLE TEXT DEFAULT [secret|optional]: prints the answer. As plain
+# text, Enter keeps what is offered; where an answer may be left out, a single
+# "-" means none.
+ui_input() {
+    case "$mode" in
+        whiptail)
+            _box=--inputbox
+            [ "${4:-}" = secret ] && _box=--passwordbox
+            wt --title "$1" "$_box" "$2" "$(box_height "$2" 8)" 74 "$3" || return 1
+            ;;
+        plain)
+            say ""
+            say "$1"
+            show_text "$2"
+            if [ "${4:-}" = secret ]; then
+                if [ -n "$3" ]; then printf '  [Enter keeps the current one]: ' >&2; else printf '  : ' >&2; fi
+                if [ -t 0 ]; then stty -echo 2>/dev/null; fi
+                IFS= read -r _answer || { [ -t 0 ] && stty echo 2>/dev/null; return 1; }
+                if [ -t 0 ]; then stty echo 2>/dev/null; say ""; fi
+            else
+                if [ -z "$3" ]; then
+                    printf '  : ' >&2
+                elif [ "${4:-}" = optional ]; then
+                    printf '  [%s] (- for none): ' "$3" >&2
+                else
+                    printf '  [%s]: ' "$3" >&2
+                fi
+                IFS= read -r _answer || return 1
+            fi
+            if [ "${4:-}" = optional ] && [ "$_answer" = - ]; then
+                return 0
+            fi
+            [ -n "$_answer" ] || _answer=$3
+            printf '%s' "$_answer"
+            ;;
+    esac
+}
+
+# ui_menu TITLE TEXT DEFAULT TAG LABEL [TAG LABEL ...]: prints the chosen tag.
+ui_menu() {
+    _title=$1 _text=$2 _default=$3
+    shift 3
+    case "$mode" in
+        whiptail)
+            _count=$(($# / 2))
+            wt --title "$_title" --default-item "$_default" --notags \
+                --menu "$_text" "$(box_height "$_text" $((8 + _count)))" 74 "$_count" "$@" || return 1
+            ;;
+        plain)
+            say ""
+            say "$_title"
+            show_text "$_text"
+            _i=0 _default_number=1 _tags=""
+            while [ "$#" -ge 2 ]; do
+                _i=$((_i + 1))
+                say "   $_i) $2"
+                [ "$1" = "$_default" ] && _default_number=$_i
+                _tags="$_tags $1"
+                shift 2
+            done
+            while :; do
+                printf '  Number [%s]: ' "$_default_number" >&2
+                IFS= read -r _answer || return 1
+                [ -n "$_answer" ] || _answer=$_default_number
+                _i=0
+                for _tag in $_tags; do
+                    _i=$((_i + 1))
+                    if [ "$_answer" = "$_i" ] || [ "$_answer" = "$_tag" ]; then
+                        printf '%s' "$_tag"
+                        return 0
+                    fi
+                done
+                say "  Please give one of the numbers."
+            done
+            ;;
+    esac
+}
+
+# ui_yesno TITLE TEXT DEFAULT(yes|no)
+ui_yesno() {
+    case "$mode" in
+        whiptail)
+            if [ "$3" = no ]; then
+                wt --title "$1" --defaultno --yesno "$2" "$(box_height "$2" 7)" 74
+            else
+                wt --title "$1" --yesno "$2" "$(box_height "$2" 7)" 74
+            fi
+            ;;
+        plain)
+            say ""
+            say "$1"
+            show_text "$2"
+            while :; do
+                if [ "$3" = no ]; then printf '  [y/N]: ' >&2; else printf '  [Y/n]: ' >&2; fi
+                IFS= read -r _answer || return 1
+                case "${_answer:-$3}" in
+                    y | Y | yes | Yes | YES) return 0 ;;
+                    n | N | no | No | NO) return 1 ;;
+                esac
+            done
+            ;;
+        *) [ "$3" = yes ] ;;
+    esac
+}
+
+missing=""
+derived_missing=""
+follows=""
+# ask NAME CHECK DEFAULT TITLE TEXT [secret]
+#   Settles the value of NAME: from the command line, or by asking with the
+#   current .env's value (else DEFAULT) offered, or without asking in --yes
+#   mode. An answer that fails CHECK is asked again.
+#   $follows, set just before the call, names the setting DEFAULT was worked
+#   out from: while that one is missing, this one is not reported as missing
+#   too.
+ask() {
+    _name=$1 _check=$2 _default=$3 _title=$4 _text=$5 _kind=${6:-}
+    _follows=$follows
+    follows=""
+    if has_cli "$_name"; then
+        _value=$(cli "$_name")
+        "$_check" "$_value" || die "$_name: $problem"
+        put "$_name" "$_value"
+        return 0
+    fi
+    if has_old "$_name" && [ -n "$(old "$_name")" ]; then
+        _default=$(old "$_name")
+    fi
+    # An answer that may be left out is one the check accepts empty.
+    if [ -z "$_kind" ] && "$_check" ""; then
+        _kind=optional
+    fi
+    if [ "$mode" = none ]; then
+        if "$_check" "$_default"; then
+            put "$_name" "$_default"
+        elif [ -z "$_default" ]; then
+            case " $derived_missing " in
+                *" ${_follows:-none} "*) ;;
+                *) missing="$missing $_name" ;;
+            esac
+            derived_missing="$derived_missing $_name"
+            put "$_name" ""
+        else
+            die "$_name: $problem"
+        fi
+        return 0
+    fi
+    while :; do
+        _value=$(ui_input "$_title" "$_text" "$_default" "$_kind") || leave
+        # Spaces around an answer are never meant.
+        _value=$(printf '%s' "$_value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        if "$_check" "$_value"; then
+            put "$_name" "$_value"
+            return 0
+        fi
+        ui_note "That answer cannot be used" "$problem"
+        [ "$_kind" = secret ] || _default=$_value
+    done
+}
+
+# choose NAME DEFAULT TITLE TEXT TAG LABEL [TAG LABEL ...]
+choose() {
+    _name=$1 _default=$2 _title=$3 _text=$4
+    shift 4
+    _allowed=""
+    _n=1
+    for _arg in "$@"; do
+        [ $((_n % 2)) = 1 ] && _allowed="$_allowed $_arg"
+        _n=$((_n + 1))
+    done
+    if has_cli "$_name"; then
+        _value=$(cli "$_name")
+    else
+        if has_old "$_name" && [ -n "$(old "$_name")" ]; then
+            _default=$(old "$_name")
+        fi
+        # A current value this tool does not offer is not thrown away: it
+        # stays, or becomes one more choice.
+        case " $_allowed " in
+            *" $_default "*) ;;
+            *)
+                if [ "$mode" = none ]; then
+                    put "$_name" "$_default"
+                    return 0
+                fi
+                set -- "$@" "$_default" "Leave it as it is now: $_default"
+                _allowed="$_allowed $_default"
+                ;;
+        esac
+        if [ "$mode" = none ]; then
+            _value=$_default
+        else
+            _value=$(ui_menu "$_title" "$_text" "$_default" "$@") || leave
+        fi
+    fi
+    case " $_allowed " in
+        *" $_value "*) ;;
+        *) die "$_name must be one of:$_allowed (not '$_value')" ;;
+    esac
+    put "$_name" "$_value"
+}
+
+# settle NAME CHECK DEFAULT: a setting that is written but not asked about.
+settle() {
+    if has_cli "$1"; then
+        _value=$(cli "$1")
+    elif has_old "$1"; then
+        _value=$(old "$1")
+    else
+        _value=$3
+    fi
+    "$2" "$_value" || die "$1: $problem"
+    put "$1" "$_value"
+}
+
+# --------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------
+want_plain=0 want_yes=0 want_up=ask want_print=0
+dir=$(cd "$(dirname "$0")" && pwd)
+cli_names=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --plain) want_plain=1 ;;
+        --yes | --non-interactive) want_yes=1 ;;
+        --up) want_up=yes ;;
+        --no-up) want_up=no ;;
+        --print) want_print=1 ;;
+        --dir)
+            [ "$#" -ge 2 ] || die "--dir needs a folder"
+            dir=$2
+            shift ;;
+        --dir=*) dir=${1#--dir=} ;;
+        -h | --help)
+            sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'
+            exit 0 ;;
+        [A-Za-z_]*=*)
+            _name=${1%%=*}
+            case "$_name" in
+                *[!A-Za-z0-9_]*) die "'$_name' is not the name of a setting" ;;
+            esac
+            eval "c_$_name=\${1#*=}"
+            cli_names="$cli_names $_name"
+            ;;
+        *) die "unknown option '$1' (see --help)" ;;
+    esac
+    shift
+done
+[ -d "$dir" ] || die "there is no folder $dir"
+dir=$(cd "$dir" && pwd)
+env_file=$dir/.env
+[ -f "$dir/compose.yaml" ] || die "there is no compose.yaml in $dir; run maia-setup from the folder that has it, or name the folder with --dir"
+
+# --------------------------------------------------------------------------
+# The current .env: defaults for the questions, and the lines to carry over.
+# --------------------------------------------------------------------------
+other_lines=""     # your own settings, with the comment lines right above them
+keep_note="# Yours: maia-setup keeps these lines as they are."
+nl='
+'
+if [ -f "$env_file" ]; then
+    _comment=""
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        case "$_line" in
+            "#"[A-Za-z_]*=* | "# ---"* | "$keep_note" | "")
+                # A setting that is switched off, a heading, an empty line:
+                # whatever comment came before belongs to it, not to what follows.
+                _comment=""
+                continue ;;
+            "#"*)
+                _comment="$_comment$_line$nl"
+                continue ;;
+            [A-Za-z_]*=*) ;;
+            *) _comment=""; continue ;;
+        esac
+        _name=${_line%%=*}
+        _value=${_line#*=}
+        case "$_name" in
+            *[!A-Za-z0-9_]*) _comment=""; continue ;;
+        esac
+        case "$_value" in
+            \'*\') _value=${_value#\'}; _value=${_value%\'} ;;
+            \"*\") _value=${_value#\"}; _value=${_value%\"} ;;
+            *) _value=$(printf '%s' "$_value" | sed -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//') ;;
+        esac
+        eval "o_$_name=\$_value"
+        if ! is_managed "$_name" && ! has_cli "$_name"; then
+            other_lines="$other_lines$_comment$_line$nl"
+        fi
+        _comment=""
+    done <"$env_file"
+fi
+# Settings named on the command line that this tool does not ask about are
+# written as they are.
+for _name in $cli_names; do
+    is_managed "$_name" && continue
+    _value=$(cli "$_name")
+    ok_secret "$_value" || die "$_name: $problem"
+    other_lines="$other_lines$_name=$_value$nl"
+done
+
+# --------------------------------------------------------------------------
+# How to ask
+# --------------------------------------------------------------------------
+whiptail_hint() {
+    _how="install whiptail (often packaged as newt)"
+    if [ -r /etc/os-release ]; then
+        _like=$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-}" "${ID_LIKE:-}")
+        case " $_like " in
+            *" debian "* | *" ubuntu "*) _how="install it (apt install whiptail)" ;;
+            *" arch "*) _how="install it (pacman -S libnewt)" ;;
+            *" fedora "* | *" rhel "* | *" centos "*) _how="install it (dnf install newt)" ;;
+            *" suse "* | *" opensuse "*) _how="install it (zypper install newt)" ;;
+        esac
+    fi
+    say "whiptail was not found, so setup will ask its questions as plain text."
+    say "For menus instead, $_how and run maia-setup again."
+}
+if [ "$want_yes" = 1 ]; then
+    mode=none
+elif [ "$want_plain" = 1 ] || [ ! -t 0 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = dumb ]; then
+    mode=plain
+elif command -v whiptail >/dev/null 2>&1; then
+    mode=whiptail
+else
+    mode=plain
+    whiptail_hint
+fi
+
+if [ "$mode" != none ]; then
+    if [ -f "$env_file" ]; then
+        ui_note "Maia Mailguard setup" "This changes the setup of Maia Mailguard on this host. Your current answers are offered again; change the ones you want.
+
+Nothing is written before the last question. The current .env is then kept beside the new one as a backup, and settings you added to it yourself stay."
+    else
+        ui_note "Maia Mailguard setup" "This sets up Maia Mailguard on this host. It asks what should run here and a few things about your mail, and writes the answers to
+  $env_file
+
+Nothing is written before the last question."
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# 1. What runs on this host
+# --------------------------------------------------------------------------
+# sort_parts LIST: the parts named in LIST, in the usual order, comma-separated.
+sort_parts() {
+    _out=""
+    for _p in $parts; do
+        case " $(printf '%s' "$1" | tr ',' ' ') " in
+            *" $_p "*) _out="$_out${_out:+,}$_p" ;;
+        esac
+    done
+    printf '%s' "$_out"
+}
+all_parts=database,mx,scan,web,cron
+if has_cli COMPOSE_PROFILES; then
+    ok_profiles "$(cli COMPOSE_PROFILES)" || die "COMPOSE_PROFILES: $problem"
+    put COMPOSE_PROFILES "$(sort_parts "$(cli COMPOSE_PROFILES)")"
+else
+    _current=$all_parts
+    if has_old COMPOSE_PROFILES && ok_profiles "$(old COMPOSE_PROFILES)"; then
+        _current=$(sort_parts "$(old COMPOSE_PROFILES)")
+    fi
+    if [ "$mode" = none ]; then
+        put COMPOSE_PROFILES "$_current"
+    else
+        case "$_current" in
+            "$all_parts") _layout=all ;;
+            scan,web,cron) _layout=own ;;
+            *) _layout=pick ;;
+        esac
+        _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts." "$_layout" \
+            all "Everything, on this one host" \
+            own "Filter, web interface and scripts; I have a database and a Postfix" \
+            pick "Let me choose the parts (one host of several, or another mix)") || leave
+        case "$_layout" in
+            all) put COMPOSE_PROFILES "$all_parts" ;;
+            own) put COMPOSE_PROFILES scan,web,cron ;;
+            pick)
+                while :; do
+                    if [ "$mode" = whiptail ]; then
+                        _on() { case ",$_current," in *",$1,"*) echo ON ;; *) echo OFF ;; esac; }
+                        _picked=$(wt --title "The parts on this host" --separate-output --checklist \
+                            "Space switches a part on or off. What you leave out has to run on another host, or be something you already have." 16 74 5 \
+                            database "Database (MariaDB with Maia's tables)" "$(_on database)" \
+                            mx "Mail server (takes mail from the Internet, port 25)" "$(_on mx)" \
+                            scan "Mail filter (ClamAV, SpamAssassin)" "$(_on scan)" \
+                            web "Web interface" "$(_on web)" \
+                            cron "Maintenance scripts and digests (on ONE host only)" "$(_on cron)") || leave
+                        _picked=$(printf '%s' "$_picked" | tr '\n' ' ')
+                    else
+                        _picked=$(ui_input "The parts on this host" "Name the parts that run here, separated by spaces:
+  database  MariaDB with Maia's tables
+  mx        the mail server (takes mail from the Internet, port 25)
+  scan      the mail filter (ClamAV, SpamAssassin)
+  web       the web interface
+  cron      maintenance scripts and digests (on ONE host only)
+What you leave out has to run on another host, or be something you already have." "$(printf '%s' "$_current" | tr ',' ' ')") || leave
+                    fi
+                    if ok_profiles "$_picked"; then
+                        put COMPOSE_PROFILES "$(sort_parts "$_picked")"
+                        break
+                    fi
+                    ui_note "That answer cannot be used" "$problem"
+                done
+                ;;
+        esac
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# 2. Database
+# --------------------------------------------------------------------------
+new_password() {
+    # 32 letters and digits from the kernel's random numbers.
+    LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 32
+}
+generated_password=0
+if here database; then
+    # Maia's own database container: nothing to ask. The password is made up
+    # once and then kept.
+    if has_cli MAIA_DB_PASSWORD; then
+        ok_secret_needed "$(cli MAIA_DB_PASSWORD)" || die "MAIA_DB_PASSWORD: $problem"
+        put MAIA_DB_PASSWORD "$(cli MAIA_DB_PASSWORD)"
+    elif has_old MAIA_DB_PASSWORD && [ -n "$(old MAIA_DB_PASSWORD)" ] && [ "$(old MAIA_DB_PASSWORD)" != change-this-password ]; then
+        put MAIA_DB_PASSWORD "$(old MAIA_DB_PASSWORD)"
+    else
+        put MAIA_DB_PASSWORD "$(new_password)"
+        [ "$(printf '%s' "$(get MAIA_DB_PASSWORD)" | wc -c)" -eq 32 ] || die "could not make up a database password; give one as MAIA_DB_PASSWORD=..."
+        generated_password=1
+    fi
+else
+    choose MAIA_DB_TYPE mysql "Your database server" "Which kind of database server will Maia use? It runs somewhere else: on another Maia host, or it is a server you already have." \
+        mysql "MariaDB or MySQL (also: Maia's own database container on another host)" \
+        pgsql "PostgreSQL"
+    ask MAIA_DB_HOST ok_host "" "Database server" "The name or address of the database server."
+    settle MAIA_DB_PORT ok_port_or_empty ""
+    ask MAIA_DB_NAME ok_db_word maia "Database name" "The name of Maia's database on that server."
+    ask MAIA_DB_USER ok_db_word maia "Database account" "The account Maia logs in to the database with."
+    ask MAIA_DB_PASSWORD ok_secret_needed "" "Database password" "The password of that account. With Maia's own database container on another host, it is MAIA_DB_PASSWORD in that host's .env." secret
+fi
+
+# --------------------------------------------------------------------------
+# 3. The mail server and the filter
+# --------------------------------------------------------------------------
+if here mx; then
+    ask MAIA_MX_HOSTNAME ok_fqdn "" "Name of this mail server" "The name your MX record points to, for example mx.example.com. The mail server introduces itself with it."
+fi
+if here mx || here scan; then
+    _default=""
+    if here mx; then
+        _default=$(get MAIA_MX_HOSTNAME)
+        _default=${_default#*.}
+        follows=MAIA_MX_HOSTNAME
+    fi
+    ask MAIA_MAIL_DOMAIN ok_fqdn "$_default" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. More domains are added later, in the web interface."
+fi
+if here mx; then
+    _default=""
+    if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="mail.$(get MAIA_MAIL_DOMAIN)"; fi
+    follows=MAIA_MAIL_DOMAIN
+    ask MAIA_DELIVER_HOST ok_host "$_default" "Where filtered mail goes" "The mail server that holds the mailboxes. Filtered mail is delivered to it, and it is asked whether a recipient exists before mail is accepted."
+    ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; the README shows how to set one up."
+    settle MAIA_MESSAGE_SIZE_LIMIT ok_size 50M
+    settle MAIA_MX_RBLS ok_rbls ""
+    if ! here scan; then
+        ask MAIA_SCAN_HOST ok_host "" "The mail filter" "The name or address of the host that runs the mail filter (its port 10024)."
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# 4. The web interface, logins and outgoing mail
+# --------------------------------------------------------------------------
+# The address is used for the links in digests (the maintenance scripts) and
+# as a starting value when the database is set up. The web interface itself
+# does not need to be told.
+if here cron || here database; then
+    ask MAIA_BASE_URL ok_url "" "Address of the web interface" "The public address people will open, as it is reached through your reverse proxy, for example https://mailcp.example.com/maia. Links in the mail Maia sends start with it."
+    # The mail templates add the page name, so no slash at the end.
+    put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')"
+fi
+if here web || here cron; then
+    choose MAIA_AUTH_METHOD imap "How people log in" "Maia can check a login with your mail server, so that people use the password of their mailbox, or keep passwords of its own." \
+        imap "With their mailbox password, checked through IMAP" \
+        internal "With a password that Maia keeps itself"
+    if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
+        _default=""
+        if [ -n "$(get MAIA_DELIVER_HOST)" ]; then _default="ssl://$(get MAIA_DELIVER_HOST)"; fi
+        here mx && follows=MAIA_DELIVER_HOST
+        ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
+        choose MAIA_ADDRESS_REWRITING_TYPE 4 "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?" \
+            4 "The full address: joe@example.com" \
+            0 "Only the part before the @: joe"
+    fi
+
+    _default=$(get MAIA_DELIVER_HOST)
+    here mx && follows=MAIA_DELIVER_HOST
+    ask MAIA_SMTP_HOST ok_host "$_default" "Outgoing mail server" "The mail server Maia sends its own mail through: digests, reminders and the mail for a new account. Maia's own mail server only takes mail in, so this has to be a server of yours that sends mail out."
+    choose MAIA_SMTP_SECURITY starttls "Encryption for outgoing mail" "How Maia connects to $(get MAIA_SMTP_HOST)." \
+        starttls "STARTTLS, usually port 587" \
+        ssl "TLS from the first byte, usually port 465" \
+        none "No encryption, usually port 25"
+    case "$(get MAIA_SMTP_SECURITY)" in
+        ssl) _default=465 ;;
+        none) _default=25 ;;
+        *) _default=587 ;;
+    esac
+    # A port kept from before only if the kind of encryption is the same.
+    if ! has_cli MAIA_SMTP_PORT && has_old MAIA_SMTP_PORT && [ "$(old MAIA_SMTP_SECURITY)" != "$(get MAIA_SMTP_SECURITY)" ]; then
+        unset o_MAIA_SMTP_PORT
+    fi
+    ask MAIA_SMTP_PORT ok_port "$_default" "Port for outgoing mail" "The port on $(get MAIA_SMTP_HOST) that Maia sends to."
+    ask MAIA_SMTP_USER ok_secret "" "Login for outgoing mail" "The name Maia logs in to $(get MAIA_SMTP_HOST) with. Leave it empty if that server wants no login from this host."
+    if [ -n "$(get MAIA_SMTP_USER)" ]; then
+        ask MAIA_SMTP_PASSWORD ok_secret_needed "" "Password for outgoing mail" "The password that goes with the login $(get MAIA_SMTP_USER)." secret
+    else
+        put MAIA_SMTP_PASSWORD ""
+    fi
+fi
+if here cron || here database; then
+    _default=""
+    if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="postmaster@$(get MAIA_MAIL_DOMAIN)"; fi
+    { here mx || here scan; } && follows=MAIA_MAIL_DOMAIN
+    ask MAIA_ADMIN_EMAIL ok_email "$_default" "Sender of Maia's own mail" "The address digests and reminders come from. It is used when the database is first set up; later it is changed under System Configuration in the web interface."
+fi
+
+# --------------------------------------------------------------------------
+# 5. Other hosts
+# --------------------------------------------------------------------------
+# Which of this host's ports do other hosts (or a Postfix of yours) need?
+#   3306   the database, for every other part
+#   10024  the filter, for the mail servers
+#   10025  the mail server, for the filters and the web interface
+publish=0
+if here database && ! { here mx && here scan && here web && here cron; }; then publish=1; fi
+if here scan && ! here mx; then publish=1; fi
+if here mx && ! { here scan && here web; }; then publish=1; fi
+if [ "$publish" = 1 ]; then
+    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia that run elsewhere, or your own Postfix, reach this host on this address. It should be one the Internet cannot reach: nothing on these connections is encrypted. 127.0.0.1 if it is only a Postfix on this same host."
+    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses of the other Maia hosts, or of your Postfix, separated by spaces. They may hand mail to the filter and to the mail server's unfiltered port, so name only those. Leave it empty if it is only a Postfix on this same host."
+fi
+if ! here mx && { here database || here cron; }; then
+    ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers, or your Postfix. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
+fi
+
+# --------------------------------------------------------------------------
+# 6. The rest
+# --------------------------------------------------------------------------
+_default=UTC
+if [ -r /etc/timezone ]; then
+    _default=$(head -n 1 /etc/timezone)
+elif [ -L /etc/localtime ]; then
+    _default=$(readlink /etc/localtime | sed -n 's|.*/zoneinfo/||p')
+fi
+ok_tz "$_default" || _default=UTC
+ask TZ ok_tz "$_default" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York."
+settle MAIA_DIR ok_dir /opt/maia
+
+# COMPOSE_FILE: compose.multihost.yaml publishes the ports named above. Any
+# other file that is in use (a compose.override.yaml, files of your own) stays.
+compose_files=compose.yaml
+[ "$publish" = 1 ] && compose_files="$compose_files:compose.multihost.yaml"
+_extra=""
+if has_cli COMPOSE_FILE; then _extra=$(cli COMPOSE_FILE); elif has_old COMPOSE_FILE; then _extra=$(old COMPOSE_FILE); fi
+_had_override=0
+for _f in $(printf '%s' "$_extra" | tr ':' ' '); do
+    case "$_f" in
+        compose.yaml | compose.multihost.yaml) ;;
+        compose.override.yaml) _had_override=1 ;;
+        *) compose_files="$compose_files:$_f" ;;
+    esac
+done
+if [ -f "$dir/compose.override.yaml" ] || [ "$_had_override" = 1 ]; then
+    compose_files="$compose_files:compose.override.yaml"
+fi
+case "$compose_files" in
+    # What Docker Compose reads anyway: no line needed.
+    compose.yaml | compose.yaml:compose.override.yaml) put COMPOSE_FILE "" ;;
+    *) put COMPOSE_FILE "$compose_files" ;;
+esac
+
+if [ -n "$missing" ]; then
+    say "maia-setup: these answers are needed and were not given:"
+    for _name in $missing; do say "  $_name"; done
+    say "Give them as NAME=value, or run maia-setup without --yes to be asked."
+    exit 1
+fi
+
+# --------------------------------------------------------------------------
+# The new .env
+# --------------------------------------------------------------------------
+# line NAME: "NAME=value", quoted when Docker Compose would otherwise read
+# the value differently from how it was typed.
+line() {
+    _value=$(get "$1")
+    case "$_value" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "%s='%s'\n" "$1" "$_value" ;;
+        *) printf '%s=%s\n' "$1" "$_value" ;;
+    esac
+}
+write_env() {
+    echo "# Written by maia-setup. To change an answer, run maia-setup again or edit"
+    echo "# this file, then: docker compose up -d"
+    echo "# Docker Compose reads this file, and every line is also handed to the"
+    echo "# containers. .env.example and the README describe every setting."
+    echo
+    echo "# --- What runs on this host ---"
+    line COMPOSE_PROFILES
+    if [ -n "$(get COMPOSE_FILE)" ]; then
+        if [ "$publish" = 1 ]; then
+            echo "# compose.multihost.yaml publishes this host's ports for the other hosts."
+        fi
+        line COMPOSE_FILE
+    fi
+    if [ "$publish" = 1 ]; then
+        echo "# This host's address for the other hosts, and who may connect from there."
+        line MAIA_INTERNAL_ADDRESS
+        line MAIA_TRUSTED_HOSTS
+    fi
+    echo
+    echo "# --- Database ---"
+    if here database; then
+        echo "# Password of the \"maia\" database account. Other Maia hosts need the same one."
+        line MAIA_DB_PASSWORD
+    else
+        line MAIA_DB_TYPE
+        line MAIA_DB_HOST
+        [ -n "$(get MAIA_DB_PORT)" ] && line MAIA_DB_PORT
+        line MAIA_DB_NAME
+        line MAIA_DB_USER
+        line MAIA_DB_PASSWORD
+    fi
+    if here mx || here scan; then
+        echo
+        echo "# --- Your mail ---"
+        if here mx; then
+            echo "# The name your MX record points to."
+            line MAIA_MX_HOSTNAME
+        fi
+        line MAIA_MAIL_DOMAIN
+        if here mx; then
+            echo "# The mail server that holds the mailboxes: filtered mail goes there."
+            line MAIA_DELIVER_HOST
+            line MAIA_DELIVER_PORT
+            echo "# Largest message accepted."
+            line MAIA_MESSAGE_SIZE_LIMIT
+            echo "# DNS blocklists, separated by spaces; they need a DNS resolver of your own."
+            line MAIA_MX_RBLS
+            if ! here scan; then
+                echo "# The host that runs the mail filter."
+                line MAIA_SCAN_HOST
+            fi
+        fi
+    fi
+    if here web || here cron || here database; then
+        echo
+        echo "# --- Web interface ---"
+    fi
+    if here cron || here database; then
+        echo "# Its public address, as reached through your reverse proxy."
+        line MAIA_BASE_URL
+    fi
+    if here web || here cron; then
+        echo "# imap: people log in with their mailbox password. internal: Maia keeps"
+        echo "# passwords of its own."
+        line MAIA_AUTH_METHOD
+        if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
+            line MAIA_IMAP_HOST
+            echo "# What is sent to the mail server as the login name for joe@example.com:"
+            echo "#   4 = the full address (joe@example.com)"
+            echo "#   0 = only the part before the @ (joe)"
+            line MAIA_ADDRESS_REWRITING_TYPE
+        fi
+        echo
+        echo "# --- Outgoing mail ---"
+        echo "# The server Maia sends digests, reminders and new-account mail through."
+        line MAIA_SMTP_HOST
+        echo "# starttls, ssl or none"
+        line MAIA_SMTP_SECURITY
+        line MAIA_SMTP_PORT
+        echo "# Login for that server; both empty if it wants none."
+        line MAIA_SMTP_USER
+        line MAIA_SMTP_PASSWORD
+    fi
+    if here cron || here database; then
+        echo
+        echo "# --- Starting values ---"
+        echo "# Used only when the database is first set up; afterwards they are changed"
+        echo "# under System Configuration in the web interface."
+        echo "# Address Maia sends its own mail from."
+        line MAIA_ADMIN_EMAIL
+        if ! here mx && [ -n "$(get MAIA_REINJECT_HOST)" ]; then
+            echo "# The mail server that mail released from the quarantine is handed back to."
+            line MAIA_REINJECT_HOST
+        fi
+    fi
+    echo
+    echo "# --- This host ---"
+    line TZ
+    if [ "$(get MAIA_DIR)" != /opt/maia ]; then
+        echo "# The folder for your own files."
+        line MAIA_DIR
+    fi
+    if [ -n "$other_lines" ]; then
+        echo
+        echo "# --- Other settings ---"
+        echo "$keep_note"
+        printf '%s' "$other_lines"
+    fi
+}
+new_env=$(write_env)
+
+if [ "$want_print" = 1 ]; then
+    printf '%s\n' "$new_env"
+    exit 0
+fi
+
+# --------------------------------------------------------------------------
+# The last questions
+# --------------------------------------------------------------------------
+part_names() {
+    _out=""
+    for _p in $(get COMPOSE_PROFILES | tr ',' ' '); do
+        case "$_p" in
+            database) _w="database" ;;
+            mx) _w="mail server" ;;
+            scan) _w="mail filter" ;;
+            web) _w="web interface" ;;
+            cron) _w="maintenance scripts" ;;
+        esac
+        _out="$_out${_out:+, }$_w"
+    done
+    printf '%s' "$_out"
+}
+summary() {
+    echo "On this host: $(part_names)"
+    if here database; then
+        if [ "$generated_password" = 1 ]; then
+            echo "Database: Maia's own, with a new password made up for it"
+        else
+            echo "Database: Maia's own, password kept"
+        fi
+    else
+        echo "Database: $(get MAIA_DB_TYPE), $(get MAIA_DB_USER)@$(get MAIA_DB_HOST)/$(get MAIA_DB_NAME)"
+    fi
+    here mx && echo "Mail server: $(get MAIA_MX_HOSTNAME), delivering to $(get MAIA_DELIVER_HOST) port $(get MAIA_DELIVER_PORT)"
+    if here web || here cron; then
+        [ -n "$(get MAIA_BASE_URL)" ] && echo "Web interface: $(get MAIA_BASE_URL)"
+        if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
+            echo "Logins: checked with $(get MAIA_IMAP_HOST)"
+        else
+            echo "Logins: $(get MAIA_AUTH_METHOD)"
+        fi
+        echo "Outgoing mail: $(get MAIA_SMTP_HOST) port $(get MAIA_SMTP_PORT) ($(get MAIA_SMTP_SECURITY)$([ -n "$(get MAIA_SMTP_USER)" ] && echo ", login $(get MAIA_SMTP_USER)"))"
+    fi
+    [ "$publish" = 1 ] && echo "Other hosts: reach this one on $(get MAIA_INTERNAL_ADDRESS); allowed: $(get MAIA_TRUSTED_HOSTS)"
+    echo "Time zone: $(get TZ)"
+    echo "Your own files: $(get MAIA_DIR)"
+}
+
+changed=1
+if [ -f "$env_file" ] && [ "$new_env" = "$(cat "$env_file")" ]; then
+    changed=0
+fi
+if [ "$changed" = 1 ] && [ "$mode" != none ]; then
+    ui_yesno "Write these answers?" "$(summary)
+
+They go to $env_file" yes || leave
+fi
+
+# Whether to start the containers afterwards: asked now, so that every
+# question comes before anything is done.
+compose_ready() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
+no_compose=0
+if [ "$want_up" = ask ]; then
+    if [ "$mode" = none ]; then
+        want_up=no
+    elif compose_ready; then
+        _text="This runs, in $dir:
+  docker compose up -d
+
+The first time, the images are built and the mail filter downloads ClamAV's signatures; that takes several minutes. Later it restarts only what your answers changed."
+        if ! here database; then
+            _text="$_text
+
+If your database is new and empty, answer No and run this first, once:
+  docker compose run --rm maia-cron maia-db-init"
+        fi
+        if ui_yesno "Start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
+    else
+        want_up=no
+        no_compose=1
+    fi
+fi
+# The menus are done: back to an ordinary screen for what follows.
+if [ "$mode" = whiptail ]; then
+    clear >/dev/tty 2>/dev/null || true
+fi
+
+# --------------------------------------------------------------------------
+# The writing
+# --------------------------------------------------------------------------
+if [ "$changed" = 1 ]; then
+    if [ -f "$env_file" ]; then
+        backup=$env_file.bak-$(date +%Y%m%d-%H%M%S)
+        _i=1
+        while [ -e "$backup" ]; do
+            _i=$((_i + 1))
+            backup=${backup%.[0-9]*}.$_i
+        done
+        cp -p "$env_file" "$backup" || die "could not keep a backup of $env_file; nothing was changed"
+        say "The previous .env is kept as $backup"
+    fi
+    # The file holds passwords: for its owner only.
+    ( umask 077; printf '%s\n' "$new_env" >"$env_file.new" ) || die "could not write $env_file.new"
+    mv "$env_file.new" "$env_file" || die "could not write $env_file"
+    say "Wrote $env_file"
+else
+    say "$env_file already says all of this; it was left as it is."
+fi
+
+# The folder for your own files. Docker would create it too; made now, it is
+# there to put the certificate into before the first start.
+maia_dir=$(get MAIA_DIR)
+folders=""
+{ here web || here cron; } && folders="$folders templates"
+{ here scan || here cron; } && folders="$folders spamassassin"
+here web && folders="$folders web"
+here cron && folders="$folders cron"
+here scan && folders="$folders scan"
+here mx && folders="$folders mx tls"
+for _f in $folders; do
+    mkdir -p "$maia_dir/$_f" 2>/dev/null || { say "Could not create $maia_dir/$_f; Docker will create it at the first start."; break; }
+done
+
+# --------------------------------------------------------------------------
+# Start, and what comes next
+# --------------------------------------------------------------------------
+started=0
+if [ "$no_compose" = 1 ]; then
+    say "Docker Compose was not found on this host, so nothing can be started from here."
+fi
+if [ "$want_up" = yes ]; then
+    compose_ready || die "Docker Compose was not found on this host; .env is written, nothing was started"
+    say ""
+    say "Starting: docker compose up -d"
+    if ( cd "$dir" && docker compose up -d ); then
+        started=1
+    else
+        say ""
+        say "docker compose up -d did not finish. .env is written; look at the messages above, and at: docker compose logs"
+        exit 1
+    fi
+fi
+
+{
+    echo
+    echo "What comes next:"
+    _n=1
+    if [ "$started" = 0 ]; then
+        if ! here database && here cron; then
+            echo "  $_n. If your database is new and empty, set it up once:"
+            echo "     cd $dir && docker compose run --rm maia-cron maia-db-init"
+            _n=$((_n + 1))
+        fi
+        echo "  $_n. Start the containers:  cd $dir && docker compose up -d"
+        _n=$((_n + 1))
+    fi
+    if here mx; then
+        echo "  $_n. For STARTTLS on incoming mail, copy fullchain.pem and privkey.pem into"
+        echo "     $maia_dir/tls"
+        echo "     and restart maia-mx. Without them mail arrives unencrypted."
+        _n=$((_n + 1))
+    fi
+    if here web; then
+        if [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
+            echo "  $_n. Create the administrator; the command prints the password:"
+            echo "     cd $dir && docker compose exec maia-web maia-create-admin you@example.com"
+        else
+            echo "  $_n. Become the administrator: open"
+            if [ -n "$(get MAIA_BASE_URL)" ]; then
+                echo "     $(get MAIA_BASE_URL)/login.php?super=register"
+            else
+                echo "     login.php?super=register under the web interface's address"
+            fi
+            echo "     and log in with a mailbox's address and password. The first account"
+            echo "     to log in there becomes the administrator."
+        fi
+        _n=$((_n + 1))
+        echo "  $_n. Add your domain under Admin, Domains. Until then mail for it is refused."
+        _n=$((_n + 1))
+        echo "  $_n. Set a protection level. A new installation lets everything through."
+        _n=$((_n + 1))
+    fi
+    if here mx; then
+        echo "  $_n. Point your domain's MX record at $(get MAIA_MX_HOSTNAME)."
+        _n=$((_n + 1))
+    fi
+    if here scan && ! here mx; then
+        echo "  $_n. Give your Postfix the settings in the README, under"
+        echo "     \"A Postfix of your own in place of maia-mx\"."
+        _n=$((_n + 1))
+    fi
+    if [ "$publish" = 1 ] && here database; then
+        echo "  $_n. On the other Maia hosts, give this host's address as the database"
+        echo "     server and the MAIA_DB_PASSWORD from $env_file."
+    fi
+    echo
+    echo "Your own files (templates, extra settings) are in $maia_dir; the README"
+    echo "says what each one is for."
+} >&2
+exit 0
