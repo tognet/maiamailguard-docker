@@ -48,6 +48,7 @@ cleanup() {
     for dir in "${hosts[@]}"; do
         compose "$dir" down --volumes --remove-orphans >/dev/null 2>&1 || true
     done
+    docker network rm maia-test-proxy >/dev/null 2>&1 || true
     # Docker made the tls folders as root; a container removes them.
     docker run --rm --entrypoint sh -v "$work:/work" "$MAIA_WEB_IMAGE" -c 'rm -rf /work/*/tls' >/dev/null 2>&1 || true
     rm -rf "$work" 2>/dev/null || true
@@ -105,6 +106,22 @@ sed -i -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' "$one/
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
+# A network shared with a reverse proxy, set up the way the README describes.
+docker network rm maia-test-proxy >/dev/null 2>&1 || true
+docker network create maia-test-proxy >/dev/null
+cat >"$one/compose.override.yaml" <<'YAML'
+services:
+  maia-web:
+    networks:
+      - default
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: maia-test-proxy
+YAML
+
 # "up" waits for the database container to set itself up and report healthy.
 if compose "$one" up --detach --no-build; then
     ok "docker compose up"
@@ -127,6 +144,23 @@ if wait_until 60 web_answers && grep -q 'id="loginform"' <<<"$(curl -fsS "$base/
 else
     fail "no login page at $base/maia/login.php"
     compose "$one" logs --no-color maia-web | tail -n 30
+fi
+
+# A container on the proxy's network (a stand-in for the proxy) reaches the web
+# interface by name, and is told to continue on https when it says the visitor
+# came in on https.
+from_proxy() {
+    docker run --rm --network maia-test-proxy --entrypoint php "$MAIA_WEB_IMAGE" -r '
+        $context = stream_context_create(["http" => ["header" => "X-Forwarded-Proto: https\r\n", "follow_location" => 0, "ignore_errors" => true]]);
+        @file_get_contents("http://maia-web:80/maia", false, $context);
+        foreach ($http_response_header ?? [] as $line) { echo $line, "\n"; }'
+}
+answer=$(from_proxy 2>&1) || true
+if grep -q '^HTTP/[0-9.]* 30' <<<"$answer" && grep -qi '^Location: https://maia-web/maia/' <<<"$answer"; then
+    ok "a reverse proxy on a shared network reaches http://maia-web:80, and redirects stay on https"
+else
+    fail "from the proxy network, http://maia-web:80/maia answered:"
+    echo "$answer" | head -n 6
 fi
 
 if created=$(compose "$one" exec -T maia-web maia-create-admin admin@example.com 2>&1) \

@@ -67,6 +67,69 @@ filter downloads ClamAV's signatures.
 The five containers talk to each other on a private Docker network. Only port
 25 and the web interface (on `127.0.0.1:8080`) are published.
 
+### Behind a reverse proxy
+
+The web interface speaks plain http and expects a reverse proxy with TLS in
+front of it. A proxy on the host itself can use `http://127.0.0.1:8080`. A
+proxy in a container, such as Nginx Proxy Manager, cannot: `localhost` there
+is the proxy's own container. Give the two a small network of their own:
+
+1. Create the network, once:
+
+   ```sh
+   docker network create proxy
+   ```
+
+2. Join the proxy to it. For a proxy that is already running:
+
+   ```sh
+   docker ps --format '{{.Names}}\t{{.Image}}'      # find its container's name
+   docker network connect proxy nginxproxymanager-app-1
+   ```
+
+   To make that survive the proxy being re-created, add the network to the
+   proxy's own Compose file as well:
+
+   ```yaml
+   services:
+     app:
+       networks:
+         - default
+         - proxy
+
+   networks:
+     proxy:
+       external: true
+   ```
+
+3. Join `maia-web` to it, in a `compose.override.yaml` next to `compose.yaml`:
+
+   ```yaml
+   services:
+     maia-web:
+       networks:
+         - default
+         - proxy
+
+   networks:
+     proxy:
+       external: true
+   ```
+
+   then `docker compose up -d maia-web`. Keep `default` in that list: it is
+   how `maia-web` reaches the database.
+
+4. In the proxy, the destination is **`http://maia-web:80`**. Set
+   `MAIA_BASE_URL` in `.env` to the public address, for example
+   `https://mailcp.example.com/maia`.
+
+`maia-web` recognises the proxy's `X-Forwarded-Proto: https` header, so its
+links and redirects come out as https.
+
+Do not attach the proxy to Maia's own network (`maia_default`) instead.
+Everything on that network is trusted by the mail filter and by port 10025 of
+the mail server.
+
 ### Running part of it, or on several hosts
 
 `COMPOSE_PROFILES` in `.env` lists what runs on a host:
