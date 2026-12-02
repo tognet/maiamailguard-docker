@@ -2,6 +2,7 @@
 #
 #   base          Debian, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
+#   ├─ maia-mx       inbound mail server: Postfix, driven by Maia's domain list
 #   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
 #   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
@@ -9,13 +10,14 @@
 #
 # Build one image by naming its stage:
 #   docker build --target maia-database -t maia-database .
+#   docker build --target maia-mx       -t maia-mx       .
 #   docker build --target maia-web      -t maia-web      .
 #   docker build --target maia-cron     -t maia-cron     .
 #   docker build --target maia-scan     -t maia-scan     .
 #
-# maia-web, maia-cron and maia-scan work with MariaDB/MySQL and with PostgreSQL
-# (MAIA_DB_TYPE at run time); maia-database is for those who do not already
-# run a database server.
+# maia-mx, maia-web, maia-cron and maia-scan work with MariaDB/MySQL and with
+# PostgreSQL (MAIA_DB_TYPE at run time); maia-database is for those who do not
+# already run a database server.
 
 ARG DEBIAN_TAG=trixie-slim
 
@@ -128,6 +130,61 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
     CMD ["maia-database-healthcheck"]
 
 ENTRYPOINT ["maia-database-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# maia-mx: the inbound mail server (Postfix)
+# ---------------------------------------------------------------------------
+FROM base AS maia-mx
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Postfix with its MariaDB/MySQL and PostgreSQL lookup tables, for reading
+# Maia's list of domains. openssl makes a self-signed certificate when none is
+# mounted. Debian is told not to write a main.cf of its own: the configuration
+# is written at container start (maia-mx-configure).
+RUN set -eux; \
+    echo "postfix postfix/main_mailer_type select No configuration" | debconf-set-selections; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postfix postfix-mysql postfix-pgsql openssl; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Debian's master.cf as shipped; maia-mx-configure starts from it.
+    install -m 0644 /usr/share/postfix/master.cf.dist /usr/share/maia/postfix-master.cf; \
+    install -d -m 0755 /etc/maia
+
+COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
+COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
+COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+
+RUN set -eux; \
+    chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
+               /usr/local/bin/maia-mx-healthcheck; \
+    # Write a configuration with stand-in values and let Postfix check it, so a
+    # mistake shows up now and not at run time.
+    MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.org \
+        MAIA_DELIVER_HOST=mail.example.org MAIA_MX_TRUSTED=192.0.2.0/24 \
+        MAIA_MX_RBLS=rbl.example.org maia-mx-configure; \
+    postfix check; \
+    postconf -n >/dev/null; \
+    postconf -M >/dev/null; \
+    for type in mysql pgsql texthash proxy; do \
+        postconf -m | grep -qx "$type"; \
+    done; \
+    postconf -h mail_version; \
+    # Nothing from the check stays in the image.
+    rm -f /var/lib/postfix/maia-selfsigned-* /etc/postfix/maia-* /etc/postfix/main.cf
+
+# 25: mail from the Internet. 10025: filtered mail back from maia-scan, and
+# mail from maia-web and maia-cron; never to be reachable from outside.
+EXPOSE 25 10025
+# The mail queue; the recipient cache and the self-signed certificate.
+VOLUME ["/var/spool/postfix", "/var/lib/postfix"]
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["maia-mx-healthcheck"]
+
+ENTRYPOINT ["maia-mx-entrypoint"]
+CMD ["mx"]
 
 # ---------------------------------------------------------------------------
 # maia-web: the web interface

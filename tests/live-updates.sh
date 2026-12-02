@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # tests/live-updates.sh
 #
-# Starts the standard compose.yaml complete with the mail filter, the way a new
+# Starts the standard compose.yaml with all five containers, the way a new
 # installation starts: freshclam downloads ClamAV's real signatures and
-# sa-update fetches SpamAssassin's current rules. Then hands the filter the
-# EICAR test file and expects to find it in the virus quarantine.
+# sa-update fetches SpamAssassin's current rules. Then sends the EICAR test
+# file to the mail server's port 25 and expects to find it in the virus
+# quarantine.
 #
 # Needs the Internet, a few hundred megabytes of download and several minutes,
 # and depends on other people's servers, so it is not part of the normal build.
@@ -16,15 +17,22 @@ export MAIA_WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 export MAIA_CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 export MAIA_SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
 export MAIA_DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
+export MAIA_MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 
 cd "$root"
 cp .env.example .env
-# The test talks to the filter from this host, which the container sees as an
-# address in Docker's private range.
-sed -i 's|^MAIA_SCAN_ALLOW=.*|MAIA_SCAN_ALLOW=172.16.0.0/12 192.168.0.0/16 10.0.0.0/8|' .env
+tls=$(mktemp -d)
+{
+    # Port 25 of the test machine is left alone.
+    echo "MAIA_MX_LISTEN=127.0.0.1:2025"
+    echo "MAIA_MX_TLS_DIR=$tls"
+    # There is no final mail server here to ask about recipients.
+    echo "MAIA_MX_VERIFY_RECIPIENTS=0"
+} >>.env
 cleanup() {
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
     rm -f "$root/.env"
+    rmdir "$tls" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -57,11 +65,19 @@ sql <<'SQL'
 UPDATE policy SET virus_lover = 'N', bypass_virus_checks = 'N'
  WHERE id = (SELECT policy_id FROM users WHERE email = 'admin@example.org');
 SQL
-python3 "$root/tests/lmtp-send.py" --host 127.0.0.1 --to admin@example.org --kind virus --subject "Maia live EICAR test"
+docker compose exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.org
+python3 "$root/tests/send-mail.py" --protocol smtp --host 127.0.0.1 --port 2025 --to admin@example.org \
+    --kind virus --subject "Maia live EICAR test" --retries 5
+found=0
+for attempt in $(seq 1 30); do
+    found=$(echo "SELECT COUNT(*) FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id WHERE m.subject = 'Maia live EICAR test' AND r.type = 'V';" | sql | tr -d '[:space:]')
+    if [ "$found" = 1 ]; then break; fi
+    sleep 2
+done
+docker compose logs --no-color --tail 12 maia-mx
 docker compose logs --no-color --tail 12 maia-scan
-found=$(echo "SELECT COUNT(*) FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id WHERE m.subject = 'Maia live EICAR test' AND r.type = 'V';" | sql | tr -d '[:space:]')
 if [ "$found" = 1 ]; then
-    echo "ok   - clamd recognised the EICAR file with the real signatures; it is in the virus quarantine"
+    echo "ok   - sent to port 25, recognised by clamd with the real signatures, and in the virus quarantine"
 else
     echo "FAIL - the EICAR message is not in the virus quarantine"
     exit 1

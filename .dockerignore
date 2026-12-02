@@ -3,9 +3,11 @@
 .github
 tests
 examples
+local
+tls
 *.md
 LICENSE
-compose.yaml
+compose*.yaml
 .env
 .env.example
 .gitignore

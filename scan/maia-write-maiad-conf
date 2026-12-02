@@ -20,12 +20,13 @@ my $local    = '/etc/maia/maiad.local.conf';
 my $db = db_settings();
 
 # --- where filtered mail goes back to -------------------------------------------
-my $reinject_host = env_value('MAIA_REINJECT_HOST');
-die "maia: MAIA_REINJECT_HOST is not set. It names your mail server's listener that accepts\n"
-  . "      filtered mail without filtering it again (port 10025 in upstream's Postfix setup).\n"
-    unless defined $reinject_host;
+# Unset (or "*"): back to the mail server that handed the message over, on its
+# re-injection port. That is right for maia-mx, and lets several mail servers
+# share several filters. A host name or address sends everything to that one
+# server instead.
+my $reinject_host = env_value('MAIA_REINJECT_HOST', '*');
 die "maia: MAIA_REINJECT_HOST may only contain letters, digits, dots, colons and hyphens\n"
-    unless $reinject_host =~ /^[A-Za-z0-9.:-]+$/;
+    unless $reinject_host eq '*' || $reinject_host =~ /^[A-Za-z0-9.:-]+$/;
 my $reinject_port = env_integer('MAIA_REINJECT_PORT', 10025);
 
 # --- who may hand mail to the filter ----------------------------------------------
@@ -101,7 +102,8 @@ my @lines = (
     '@inet_acl = (' . join(', ', map { perl_quote($_) } @acl) . ');',
     '',
     '# Filtered mail, and the notices maiad writes itself, go back to the mail server.',
-    "\$forward_method = " . perl_quote("smtp:[$reinject_host]:$reinject_port") . ';',
+    "\$forward_method = " . perl_quote($reinject_host eq '*'
+        ? "smtp:*:$reinject_port" : "smtp:[$reinject_host]:$reinject_port") . ';',
     "\$notify_method  = \$forward_method;",
     '',
     '# Log to the container log. Run in the foreground, as it is here, maiad',
@@ -145,4 +147,5 @@ $conf .= "\n1;  # ensure a defined return\n";
 
 write_private($target, $conf);
 
-print STDERR "maia: filter: mail in on port 10024 from @acl; filtered mail out to $reinject_host port $reinject_port\n";
+print STDERR "maia: filter: mail in on port 10024 from @acl; filtered mail out to "
+    . ($reinject_host eq '*' ? 'the server it came from' : $reinject_host) . ", port $reinject_port\n";
