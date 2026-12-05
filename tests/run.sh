@@ -59,7 +59,7 @@ signatures=""
 mx_local=""
 own=""
 cleanup() {
-    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$scan_dcc" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -729,6 +729,10 @@ dcc_tested=0
 if [ "$kind" = maia-database ] && [ -n "$SCAN_DCC_IMAGE" ]; then
     if docker image inspect "$SCAN_DCC_IMAGE" >/dev/null 2>&1; then
         dcc_tested=1
+        # This container is removed here and on the way out, before the
+        # general cleanup takes the network away.
+        docker rm -f -v "$scan_dcc" >/dev/null 2>&1 || true
+        trap 'docker rm -f -v "$scan_dcc" >/dev/null 2>&1 || true; cleanup' EXIT
         docker run -d --name "$scan_dcc" --network "$net" "${scan_env[@]}" "$SCAN_DCC_IMAGE" >/dev/null
     else
         echo "note - there is no image $SCAN_DCC_IMAGE (its build failed or was left out), so DCC is not tested"
