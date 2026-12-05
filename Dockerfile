@@ -228,7 +228,7 @@ RUN set -eux; \
         *) echo "PHP_REPO must be sury or debian, not '${PHP_REPO}'" >&2; exit 1 ;; \
     esac; \
     apt-get install -y --no-install-recommends \
-        apache2 "libapache2-mod-php${PHP_VERSION}" "php${PHP_VERSION}-cli" \
+        apache2 openssl "libapache2-mod-php${PHP_VERSION}" "php${PHP_VERSION}-cli" \
         "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
         "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
         "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
@@ -264,10 +264,11 @@ COPY web/config.php /var/www/maia/config.php
 # IMAP login client used by $auth_method = "imap" (see the header of the file).
 COPY web/Net_IMAP.php /usr/share/php/Net/IMAP.php
 COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
+COPY web/apache-maia-site.conf /etc/apache2/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
-     web/maia-create-admin web/maia-mail-check /usr/local/bin/
+     web/maia-create-admin web/maia-mail-check web/maia-web-tls /usr/local/bin/
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
@@ -277,7 +278,7 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
-               /usr/local/bin/maia-mail-check; \
+               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls; \
     for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
@@ -315,7 +316,9 @@ RUN set -eux; \
     for m in /etc/apache2/mods-enabled/php*.load; do \
         if [ -e "$m" ]; then a2dismod -f "$(basename "$m" .load)"; fi; \
     done; \
-    a2enmod mpm_prefork "php${PHP_VERSION}" setenvif rewrite; \
+    a2enmod mpm_prefork "php${PHP_VERSION}" setenvif rewrite ssl socache_shmcb; \
+    # Port 443 is opened by the site itself, once its certificate is in place.
+    echo "Listen 80" >/etc/apache2/ports.conf; \
     \
     # Apache logs to the container's stdout/stderr.
     ln -sfT /dev/stderr /var/log/apache2/error.log; \
@@ -335,6 +338,12 @@ RUN set -eux; \
     if [ "${WITH_MCRYPT}" = "1" ]; then php -m | grep -qix mcrypt; fi; \
     test -f /var/htmlpurifier/library/HTMLPurifier.auto.php; \
     apache2ctl configtest; \
+    # The same with HTTPS, on a certificate made for the test and removed again:
+    # no private key is part of the image.
+    mkdir -p /tmp/maia-tls-test/web; \
+    MAIA_ETC_DIR=/tmp/maia-tls-test maia-web-tls; \
+    apache2ctl -D MaiaHttps -t; \
+    rm -rf /var/lib/maia/tls /tmp/maia-tls-test; \
     \
     # Can this PHP version run Maia's code? (libraries, every source file, every template)
     case "${SMOKE_TEST}" in \
@@ -344,7 +353,7 @@ RUN set -eux; \
     esac
 
 WORKDIR /var/www/maia
-EXPOSE 80
+EXPOSE 80 443
 STOPSIGNAL SIGWINCH
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

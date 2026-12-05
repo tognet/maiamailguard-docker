@@ -49,7 +49,7 @@ MAIA_DELIVER_HOST MAIA_DELIVER_PORT MAIA_MESSAGE_SIZE_LIMIT MAIA_MX_RBLS
 MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METHOD MAIA_IMAP_HOST
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
-MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST TZ MAIA_DIR"
+MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR"
 is_managed() {
     for _m in $managed; do
         [ "$_m" = "$1" ] && return 0
@@ -842,15 +842,16 @@ fi
 # The address is used for the links in digests (the maintenance scripts) and
 # as a starting value when the database is set up. The web interface itself
 # does not need to be told.
+# The path the web interface is served at: MAIA_URL_PATH, /maia unless .env
+# says otherwise.
+url_path=/maia
+if has_cli MAIA_URL_PATH; then url_path=$(cli MAIA_URL_PATH); elif has_old MAIA_URL_PATH; then url_path=$(old MAIA_URL_PATH); fi
+url_path=/$(printf '%s' "$url_path" | sed -e 's|^/*||' -e 's|/*$||')
+[ "$url_path" = / ] && url_path=""
 if here cron || here database; then
-    # Asked for as a host name. The address is https://, that name, and the
-    # path the web interface is served at (MAIA_URL_PATH, /maia unless .env
-    # says otherwise). An address of another shape is typed out in full, and
-    # one that is in .env already is offered again as it is.
-    url_path=/maia
-    if has_cli MAIA_URL_PATH; then url_path=$(cli MAIA_URL_PATH); elif has_old MAIA_URL_PATH; then url_path=$(old MAIA_URL_PATH); fi
-    url_path=/$(printf '%s' "$url_path" | sed -e 's|^/*||' -e 's|/*$||')
-    [ "$url_path" = / ] && url_path=""
+    # Asked for as a host name. The address is https://, that name, and that
+    # path. An address of another shape is typed out in full, and one that is
+    # in .env already is offered again as it is.
     if has_old MAIA_BASE_URL; then
         case "$(old MAIA_BASE_URL)" in
             https://*)
@@ -871,6 +872,26 @@ Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail 
         http://* | https://*) put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')" ;;
         *) put MAIA_BASE_URL "https://$(get MAIA_BASE_URL)$url_path" ;;
     esac
+fi
+# The web interface's own HTTPS port. A new installation gets it open, for a
+# first look without a reverse proxy. An installation that has an .env keeps
+# what that says, and one that says nothing has it closed: an update must not
+# open a port to the Internet.
+https_port=6141
+https_open=0
+if here web; then
+    if [ -f "$env_file" ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
+    choose MAIA_WEB_HTTPS_LISTEN "$_default" "The web interface on port 6141" "Maia's web interface can answer on port 6141 of this host by itself, over HTTPS, with a certificate it signs itself. Browsers warn about such a certificate; the connection is encrypted all the same.
+
+Open, it is the quick way in for a first look, with no reverse proxy to set up first. For daily use, put a reverse proxy with a real certificate in front and close this port again; the README shows how." \
+        0.0.0.0:6141 "Open: for every machine that can reach this host" \
+        127.0.0.1:6141 "Closed: from this host only"
+    case "$(get MAIA_WEB_HTTPS_LISTEN)" in
+        127.* | localhost:* | "[::1]:"*) ;;
+        *) https_open=1 ;;
+    esac
+    https_port=$(get MAIA_WEB_HTTPS_LISTEN)
+    https_port=${https_port##*:}
 fi
 if here web || here cron; then
     choose MAIA_AUTH_METHOD imap "How people log in" "Maia can check a login with your mail server, so that people use the password of their mailbox, or keep passwords of its own." \
@@ -1141,6 +1162,13 @@ write_env() {
         echo "# Its public address, as reached through your reverse proxy."
         line MAIA_BASE_URL
     fi
+    if here web; then
+        echo "# The web interface over HTTPS, straight from Maia, with a certificate it signs"
+        echo "# itself unless $(get MAIA_DIR)/web holds yours. 0.0.0.0:6141 opens it to every"
+        echo "# machine that can reach this host; 127.0.0.1:6141 is this host only. Close"
+        echo "# it once a reverse proxy with a real certificate is in front."
+        line MAIA_WEB_HTTPS_LISTEN
+    fi
     if here web || here cron; then
         echo "# imap: people log in with their mailbox password. internal: Maia keeps"
         echo "# passwords of its own."
@@ -1232,6 +1260,13 @@ summary() {
             echo "Mail filter: $(get MAIA_SCAN_PROCESSES) messages at a time, at most $(get MAIA_SCAN_MEMORY) of memory"
         else
             echo "Mail filter: $(get MAIA_SCAN_PROCESSES) messages at a time, no memory ceiling"
+        fi
+    fi
+    if here web; then
+        if [ "$https_open" = 1 ]; then
+            echo "Port $https_port: open, the web interface with a self-signed certificate"
+        else
+            echo "Port $https_port: closed, the web interface from this host only"
         fi
     fi
     if here web || here cron; then
@@ -1367,15 +1402,36 @@ fi
         if [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
             echo "  $_n. Create the administrator; the command prints the password:"
             echo "     cd $dir && docker compose exec maia-web maia-create-admin you@example.com"
+            if [ "$https_open" = 1 ]; then
+                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+                echo "     Then log in at https://${_host:-THIS-SERVER}:$https_port$url_path/"
+                echo "     (with this server's name or address). The browser warns about the"
+                echo "     certificate, which Maia signed itself: go on past the warning."
+            fi
         else
             echo "  $_n. Become the administrator: open"
-            if [ -n "$(get MAIA_BASE_URL)" ]; then
-                echo "     $(get MAIA_BASE_URL)/login.php?super=register"
+            if [ "$https_open" = 1 ]; then
+                # The name people will use later, if it has no port of its own;
+                # otherwise a stand-in.
+                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+                echo "     https://${_host:-THIS-SERVER}:$https_port$url_path/login.php?super=register"
+                if [ -n "$_host" ]; then
+                    echo "     (this server's address does as well as the name). The browser warns"
+                else
+                    echo "     with this server's name or address in it. The browser warns"
+                fi
+                echo "     about the certificate, which Maia signed itself: go on past the"
+                echo "     warning. Log in with a mailbox's address and password. The first"
+                echo "     account to log in there becomes the administrator."
             else
-                echo "     login.php?super=register under the web interface's address"
+                if [ -n "$(get MAIA_BASE_URL)" ]; then
+                    echo "     $(get MAIA_BASE_URL)/login.php?super=register"
+                else
+                    echo "     login.php?super=register under the web interface's address"
+                fi
+                echo "     and log in with a mailbox's address and password. The first account"
+                echo "     to log in there becomes the administrator."
             fi
-            echo "     and log in with a mailbox's address and password. The first account"
-            echo "     to log in there becomes the administrator."
         fi
         _n=$((_n + 1))
         case "$(old MAIA_START_FILTERING)" in
@@ -1404,6 +1460,12 @@ fi
     if [ "$publish" = 1 ] && here database; then
         echo "  $_n. On the other Maia hosts, give this host's address as the database"
         echo "     server and the MAIA_DB_PASSWORD from $env_file."
+        _n=$((_n + 1))
+    fi
+    if here web && [ "$https_open" = 1 ]; then
+        echo "  $_n. Before real use: put a reverse proxy with a real certificate in front"
+        echo "     of the web interface, then close port $https_port by running this tool again."
+        echo "     The README has both, under \"Reverse proxy\"."
     fi
     echo
     echo "Your own files (templates, extra settings) are in $maia_dir; the README"

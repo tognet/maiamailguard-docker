@@ -67,6 +67,12 @@ for dir in "$APACHE_RUN_DIR" "$APACHE_LOCK_DIR"; do
 done
 rm -f "$APACHE_PID_FILE"
 
+# HTTPS on port 443, beside plain HTTP on port 80: with your certificate from
+# /opt/maia/web, or one signed here. Without a certificate port 80 still works.
+if maia-web-tls; then
+    set -- -D MaiaHttps "$@"
+fi
+
 if [ "${MAIA_ADMIN_TOOLS:-0}" = "1" ]; then
     echo "maia: MAIA_ADMIN_TOOLS=1, admin/configtest.php is reachable" >&2
     set -- -D MaiaAdminTools "$@"

@@ -122,6 +122,13 @@ run_suite() {
     else
         fail "next steps:"; cat "$host/out"
     fi
+    expect "a new installation gets the web interface's HTTPS port open" "$host/.env" MAIA_WEB_HTTPS_LISTEN 0.0.0.0:6141
+    if grep -q 'https://mailcp.example.com:6141/maia/login.php?super=register' "$host/out" \
+            && grep -q 'close port 6141' "$host/out"; then
+        ok "the first login is on port 6141, and closing it is among the next steps"
+    else
+        fail "next steps for port 6141:"; grep -n -e 6141 -e register "$host/out"
+    fi
 
     note "[${shell[*]}] run again"
     before=$(cat "$host/.env")
@@ -145,6 +152,29 @@ run_suite() {
     setup --yes --no-up --dir "$host" >/dev/null 2>&1
     setup --yes --no-up --dir "$host" >/dev/null 2>&1
     if [ "$(cat "$host/.env")" = "$before" ]; then ok "further runs change nothing"; else fail "the file keeps changing from run to run"; fi
+
+    note "[${shell[*]}] the web interface's HTTPS port"
+    expect "the HTTPS port stays as it was answered" "$host/.env" MAIA_WEB_HTTPS_LISTEN 0.0.0.0:6141
+    # Closing it is one answer; a port of your own choosing is kept.
+    out=$(setup --yes --no-up --dir "$host" MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141 2>&1)
+    expect "the HTTPS port is closed with one answer" "$host/.env" MAIA_WEB_HTTPS_LISTEN 127.0.0.1:6141
+    if grep -q 'https://mailcp.example.com/maia/login.php?super=register' <<<"$out" && ! grep -q ':6141/' <<<"$out"; then
+        ok "closed, the next steps point to the public address"
+    else
+        fail "next steps with the port closed:"; grep -n -e 6141 -e register <<<"$out"
+    fi
+    sed -i -e 's/^MAIA_WEB_HTTPS_LISTEN=.*/MAIA_WEB_HTTPS_LISTEN=192.0.2.7:7443/' "$host/.env"
+    out=$(setup --yes --no-up --dir "$host" 2>&1)
+    expect "an address and port of your own for it are kept" "$host/.env" MAIA_WEB_HTTPS_LISTEN 192.0.2.7:7443
+    if grep -q 'https://mailcp.example.com:7443/maia/login.php?super=register' <<<"$out"; then
+        ok "and the next steps use that port"
+    else
+        fail "next steps with a port of your own:"; grep -n -e 7443 -e register <<<"$out"
+    fi
+    # An .env from before the port existed: nothing is opened.
+    sed -i -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$host/.env"
+    setup --yes --no-up --dir "$host" >/dev/null 2>&1 || fail "run on an .env without the HTTPS port"
+    expect "an installation whose .env says nothing about the port gets it closed" "$host/.env" MAIA_WEB_HTTPS_LISTEN 127.0.0.1:6141
 
     note "[${shell[*]}] starting from a copy of .env.example"
     host=$(new_host example)
@@ -347,13 +377,13 @@ run_suite() {
     fi
     # Asked as plain text: every answer kept with Enter, then the offer to build and start.
     : >"$host/docker.log"
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q 'Build the images and start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
         ok "the last question offers to start the containers, and \"no\" starts nothing"
     else
         fail "the offer to start: $(tail -n 5 "$host/out")"
     fi
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q -F "docker compose up -d --build (in $host)" "$host/docker.log"; then
         ok "Enter at that question starts them"
     else
@@ -365,9 +395,9 @@ run_suite() {
     # Enter takes what is offered. Answers, in order: layout; server name
     # (one that cannot be used, then a good one); domain; final server; its
     # port; the filter's memory ceiling; its process count; web address;
-    # logins; IMAP server; login name (by number); outgoing server;
+    # port 6141 (closed, by number); logins; IMAP server; login name (by number); outgoing server;
     # encryption; port; login; password; sender; time zone; write.
-    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "3G" "" "mailcp.example.org" "" "" "2" \
+    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "3G" "" "mailcp.example.org" "2" "" "" "2" \
             "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         ok "the questions can be answered one after the other"
@@ -386,10 +416,11 @@ run_suite() {
     expect "the web interface's host name, made into its address" "$host/.env" MAIA_BASE_URL https://mailcp.example.org/maia
     if grep -q 'timedatectl list-timezones' "$host/out"; then ok "the time zone question says where the names are listed"; else fail "no pointer to the time zone names"; fi
     expect "a choice by its number" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 0
+    expect "port 6141 closed, chosen by its number" "$host/.env" MAIA_WEB_HTTPS_LISTEN 127.0.0.1:6141
     expect "Enter takes what is offered" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.org
     expect "a password with a space" "$host/.env" MAIA_SMTP_PASSWORD "pass word"
     # Again: everything stays except the login for outgoing mail, which "-" removes.
-    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
+    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
             | setup --no-up --dir "$host" >"$host/out" 2>&1; then
         ok "run again, the current answers are offered and Enter keeps them"
     else
@@ -410,7 +441,7 @@ run_suite() {
     fi
     # The parts chosen by name, and "no" at the last question.
     host=$(new_host plain-pick)
-    if printf '%s\n' "3" "database nonsense" "web database cron" "not a domain" "example.org" "https://mailcp.example.org/maia" "2" "mail.example.org" "3" "" "" \
+    if printf '%s\n' "3" "database nonsense" "web database cron" "not a domain" "example.org" "https://mailcp.example.org/maia" "" "2" "mail.example.org" "3" "" "" \
             "postmaster@example.org" "10.0.0.1" "10.0.0.2" "10.0.0.2" "UTC" "n" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         fail "\"no\" at the last question still wrote the file"

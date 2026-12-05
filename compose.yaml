@@ -11,9 +11,11 @@
 # then log in at /maia/login.php?super=register; the README's quick start has
 # the rest.
 #
-# The containers talk to each other on a private network. Only two ports are
-# published: 25, for mail from the Internet, and the web interface on
-# 127.0.0.1:8080, for your reverse proxy.
+# The containers talk to each other on a private network. Three ports are
+# published: 25, for mail from the Internet; the web interface on
+# 127.0.0.1:8080, for your reverse proxy; and the web interface over HTTPS on
+# port 6141, which only this host can reach unless MAIA_WEB_HTTPS_LISTEN in
+# .env opens it (maia-setup does that for a new installation).
 #
 # The first start takes a few minutes: the database sets itself up, and the
 # mail filter downloads ClamAV's signatures.
@@ -43,6 +45,14 @@ x-maia-common: &maia-common
   env_file:
     - path: .env
       required: false
+  # What "docker compose logs" shows is kept by Docker in files that grow
+  # without end unless told otherwise: here at most three files of 100 MB for
+  # each container. README, "Logs", has how to choose something else.
+  logging:
+    driver: json-file
+    options:
+      max-size: 100m
+      max-file: "3"
 
 # Where Maia's source is downloaded from when the images are built. MAIA_REPO
 # and MAIA_REF in .env are handed to the build; left out of .env, as they
@@ -162,10 +172,14 @@ services:
     environment:
       <<: *maia-environment
     ports:
-      # Reachable from this host only, for a reverse proxy with TLS.
+      # Plain HTTP, reachable from this host only: for a reverse proxy with TLS.
       - "${MAIA_WEB_LISTEN:-127.0.0.1:8080}:80"
+      # HTTPS straight from maia-web, with a certificate it signs itself unless
+      # /opt/maia/web holds yours. From this host only, unless .env says
+      # MAIA_WEB_HTTPS_LISTEN=0.0.0.0:6141 (or just 6141).
+      - "${MAIA_WEB_HTTPS_LISTEN:-127.0.0.1:6141}:443"
     volumes:
-      # config.local.php, php.ini
+      # config.local.php, php.ini, and the certificate for port 6141
       - ${MAIA_DIR:-/opt/maia}/web:/etc/maia/web
       # digest.tpl, reminder.tpl, newuser.tpl, shared with maia-cron
       - ${MAIA_DIR:-/opt/maia}/templates:/etc/maia/templates

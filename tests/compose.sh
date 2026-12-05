@@ -103,6 +103,42 @@ check_services() {
 check_services "$(make_host check-example "$root/.env.example")" ".env.example" \
     "maia-cron maia-database maia-mx maia-scan maia-web"
 
+# The web interface's HTTPS port: open for a new installation, whether set up
+# from .env.example or by maia-setup; from this host only for an .env that
+# says nothing about it, as every .env from before this port existed.
+https_binding() { compose "$1" --profile '*' config --format json | python3 -c '
+import json, sys
+ports = json.load(sys.stdin)["services"]["maia-web"]["ports"]
+print(" ".join("%s:%s" % (p.get("host_ip", "any"), p["published"]) for p in ports if p["target"] == 443))'; }
+dir=$(make_host check-https-example "$root/.env.example")
+got=$(https_binding "$dir")
+if [ "$got" = "0.0.0.0:6141" ]; then ok ".env.example opens the web interface's HTTPS port 6141"; else fail ".env.example: HTTPS port is '$got'"; fi
+dir=$(make_host check-https-old "$root/.env.example")
+sed -i -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$dir/.env"
+got=$(https_binding "$dir")
+if [ "$got" = "127.0.0.1:6141" ]; then
+    ok "an .env without MAIA_WEB_HTTPS_LISTEN keeps that port to this host: an update opens nothing"
+else
+    fail "an .env without MAIA_WEB_HTTPS_LISTEN: HTTPS port is '$got'"
+fi
+setup_host "$dir" >/dev/null 2>&1 || fail "maia-setup on an .env from before the HTTPS port"
+got=$(https_binding "$dir")
+if [ "$got" = "127.0.0.1:6141" ] && grep -q -x 'MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141' "$dir/.env"; then
+    ok "maia-setup, run on such an installation, leaves it closed and writes that down"
+else
+    fail "maia-setup on an older .env: HTTPS port is '$got'"
+fi
+# Every container's log is limited.
+got=$(compose "$dir" --profile '*' config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+print(len(services), " ".join(sorted({json.dumps(s.get("logging"), sort_keys=True) for s in services.values()})))')
+if [ "$got" = '5 {"driver": "json-file", "options": {"max-file": "3", "max-size": "100m"}}' ]; then
+    ok "all five containers keep at most three log files of 100 MB"
+else
+    fail "log limits: $got"
+fi
+
 # A fresh checkout has no .env. Docker Compose then refuses every command,
 # and the refusal has to say what to do.
 dir=$(make_host check-fresh)
@@ -119,6 +155,8 @@ dir=$(make_host check-all)
 MAIA_SETUP_HOST_MEMORY_MB=8192 setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \
     || fail "maia-setup for everything on one host"
 check_services "$dir" "maia-setup, everything on one host," "maia-cron maia-database maia-mx maia-scan maia-web"
+got=$(https_binding "$dir")
+if [ "$got" = "0.0.0.0:6141" ]; then ok "maia-setup opens the HTTPS port 6141 for a new installation"; else fail "maia-setup, new installation: HTTPS port is '$got'"; fi
 # For a host with 8 GB the tool proposes a ceiling of 5700M for the filter.
 if grep -q 'mem_limit: "5976883200"' <<<"$(compose "$dir" config 2>/dev/null)"; then
     ok "and the filter's container gets the memory ceiling maia-setup wrote"
@@ -242,6 +280,34 @@ if wait_until 60 web_answers && grep -q 'id="loginform"' <<<"$(curl -fsS "$base/
 else
     fail "no login page at $base/maia/login.php"
     compose "$one" logs --no-color maia-web | tail -n 30
+fi
+
+# The same page over HTTPS on port 6141, which .env.example opens, with a
+# certificate kept in the web folder.
+tls_page() { curl -ksS "https://$1:6141/maia/login.php" 2>/dev/null; }
+if grep -q 'id="loginform"' <<<"$(tls_page 127.0.0.1)"; then
+    ok "the login page is also served at https://127.0.0.1:6141/maia/, by maia-web itself"
+else
+    fail "no login page at https://127.0.0.1:6141/maia/login.php"
+    compose "$one" logs --no-color maia-web | grep -i -e https -e certificate | tail -n 8
+fi
+outside=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+if [ -n "$outside" ] && grep -q 'id="loginform"' <<<"$(tls_page "$outside")"; then
+    ok "and on this host's own address ($outside), as for a visitor from elsewhere"
+else
+    fail "port 6141 does not answer on this host's address '$outside'"
+fi
+if [ -s "$one/opt-maia/web/self-signed.pem" ] && compose "$one" logs --no-color maia-web | grep -q "new file $one/opt-maia/web/self-signed.pem"; then
+    ok "its self-signed certificate is in the web folder, and the log names it by its path on the host"
+else
+    fail "no self-signed certificate in $one/opt-maia/web"
+    ls -la "$one/opt-maia/web" 2>&1 | head
+fi
+got=$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}' "$(compose "$one" ps -q maia-web)" 2>&1)
+if [ "$got" = "json-file 100m 3" ]; then
+    ok "the running container's log is limited to three files of 100 MB"
+else
+    fail "the running maia-web container's log settings: $got"
 fi
 
 # A container on the proxy's network (a stand-in for the proxy) reaches the web

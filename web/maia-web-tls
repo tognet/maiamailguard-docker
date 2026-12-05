@@ -1,0 +1,122 @@
+#!/bin/sh
+# maia-web-tls: the certificate for HTTPS straight from maia-web (port 443 in
+# the container; compose.yaml publishes it as port 6141).
+#
+#   - fullchain.pem and privkey.pem in /etc/maia/web (/opt/maia/web on the
+#     host) are yours, and are used as they are. Restart maia-web after
+#     replacing them.
+#   - Without them the container signs a certificate itself, once, and keeps
+#     it in that folder as self-signed.pem and self-signed.key: it stays the
+#     same from one container to the next, so a browser that was told to
+#     accept it is not asked again. A new one is made 30 days before it runs
+#     out.
+#
+# The pair in use is copied to /var/lib/maia/tls, where Apache reads it.
+# Exits 0 when that pair is in place, 1 when HTTPS cannot be served.
+set -u
+
+. /usr/local/lib/maia/common.sh
+
+folder=${MAIA_ETC_DIR:-/etc/maia}/web
+live=${MAIA_WEB_TLS_LIVE:-/var/lib/maia/tls}
+days=825
+
+say() { echo "maia: $*" >&2; }
+
+# pair_ok CERT KEY: a certificate, and the private key that belongs to it.
+pair_ok() {
+    [ -r "$1" ] && [ -r "$2" ] || return 1
+    _cert_key=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || return 1
+    _key_key=$(openssl pkey -in "$2" -passin pass: -pubout 2>/dev/null) || return 1
+    [ -n "$_cert_key" ] && [ "$_cert_key" = "$_key_key" ]
+}
+fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 | sed 's/^[^=]*=//'; }
+valid_until() { openssl x509 -in "$1" -noout -enddate | sed 's/^notAfter=//'; }
+use() {
+    install -m 0600 "$1" "$live/cert.pem" && install -m 0600 "$2" "$live/key.pem"
+}
+
+command -v openssl >/dev/null 2>&1 || { say "openssl is missing; HTTPS is not served"; exit 1; }
+mkdir -p "$live" && chmod 0700 "$live" || { say "cannot write to $live; HTTPS is not served"; exit 1; }
+rm -f "$live/cert.pem" "$live/key.pem"
+
+# --- your certificate -------------------------------------------------------------
+yours=$folder/fullchain.pem
+yours_key=$folder/privkey.pem
+if [ -e "$yours" ] || [ -e "$yours_key" ]; then
+    if pair_ok "$yours" "$yours_key" && use "$yours" "$yours_key"; then
+        say "HTTPS with your certificate, $(maia_host_path "$yours") (valid until $(valid_until "$yours"))"
+        if ! openssl x509 -in "$yours" -noout -checkend 0 >/dev/null 2>&1; then
+            say "that certificate has run out; browsers will refuse it or warn"
+        fi
+        exit 0
+    fi
+    say "$(maia_host_path "$yours") and privkey.pem beside it are not a certificate and its"
+    say "      private key (without a passphrase) that this container can read."
+    say "      Until they are, HTTPS uses a self-signed certificate."
+fi
+
+# --- a certificate signed here ------------------------------------------------------
+own=$folder/self-signed.pem
+own_key=$folder/self-signed.key
+if ! pair_ok "$own" "$own_key" || ! openssl x509 -in "$own" -noout -checkend 2592000 >/dev/null 2>&1; then
+    # The name in it: the host of MAIA_BASE_URL if there is one. A browser
+    # warns about a self-signed certificate whatever it says.
+    name=$(printf '%s' "${MAIA_BASE_URL:-}" | sed -n 's|^[A-Za-z]*://\([^/:]*\).*$|\1|p')
+    case "$name" in
+        "" | *[!A-Za-z0-9.-]* | .* | -*) name=maia-web ;;
+    esac
+    case "$name" in
+        *[!0-9.]*) names="DNS:$name" ;;
+        *) names="IP:$name" ;;
+    esac
+    [ "$name" = localhost ] || names="$names,DNS:localhost"
+    new=$(mktemp -d "$live/new.XXXXXX") || { say "cannot write to $live; HTTPS is not served"; exit 1; }
+    cat >"$new/openssl.cnf" <<CNF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $name
+[ext]
+subjectAltName = $names,IP:127.0.0.1
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = serverAuth
+CNF
+    if ! problem=$(openssl req -x509 -config "$new/openssl.cnf" -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -nodes -days "$days" -keyout "$new/key" -out "$new/cert" 2>&1); then
+        printf '%s\n' "$problem" >&2
+        rm -rf "$new"
+        say "a self-signed certificate could not be made (see above); HTTPS is not served"
+        exit 1
+    fi
+    # Kept in your folder if it can be written to; otherwise this one lasts
+    # as long as the container does.
+    if [ -d "$folder" ] && install -m 0600 "$new/key" "$own_key" 2>/dev/null \
+            && install -m 0644 "$new/cert" "$own" 2>/dev/null; then
+        say "new file $(maia_host_path "$own") (and self-signed.key): a certificate signed by this container"
+    else
+        own=$live/self-signed.pem
+        own_key=$live/self-signed.key
+        mv "$new/cert" "$own" && mv "$new/key" "$own_key"
+        if [ -d "$folder" ]; then
+            say "a self-signed certificate was made, but $(maia_host_path "$folder") cannot be written to:"
+        else
+            say "a self-signed certificate was made, with no folder at $(maia_host_path "$folder") to keep it in:"
+        fi
+        say "      it will be a different one after the container is re-created"
+    fi
+    rm -rf "$new"
+fi
+
+if use "$own" "$own_key"; then
+    say "HTTPS with a self-signed certificate (valid until $(valid_until "$own")); browsers warn about it."
+    say "      Its SHA-256 fingerprint, to compare with what the browser shows:"
+    say "      $(fingerprint "$own")"
+    say "      For a certificate of your own, put fullchain.pem and privkey.pem into $(maia_host_path "$folder")"
+    exit 0
+fi
+say "the certificate could not be put in place; HTTPS is not served"
+exit 1
