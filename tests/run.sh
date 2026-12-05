@@ -215,7 +215,8 @@ policy_columns="virus_lover, spam_lover, banned_files_lover, bad_header_lover,
     bypass_virus_checks, bypass_spam_checks, bypass_banned_checks, bypass_header_checks,
     discard_viruses, discard_spam, discard_banned_files, discard_bad_headers,
     spam_modifies_subj, spam_tag_level, spam_tag2_level, spam_kill_level"
-one_line() { tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//'; }
+# One line, and whole numbers without the ".000" PostgreSQL prints for them.
+one_line() { tr -s '[:space:]' ' ' | sed -E -e 's/^ //' -e 's/ $//' -e 's/([0-9])\.0+( |$)/\1\2/g'; }
 row=$(echo "SELECT $policy_columns FROM policy WHERE policy_name = 'Default';" | sql | one_line)
 if [ "$row" = "N N Y Y N N Y Y N N N N N 1 5 5" ]; then
     ok "the default policy filters: spam and viruses quarantined, headers from 1, spam from 5, the other two checks off"
