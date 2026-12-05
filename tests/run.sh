@@ -968,7 +968,9 @@ if [ "$scan_up" = 1 ]; then
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
     # text inside the RAR self-test archive, and the license text of that
     # support has to be in the image.
-    rar_answer=$(docker exec "$scan" clamdscan --no-summary --stream /usr/share/maia/selftest/rar-member.rar 2>&1 || true)
+    rar_answer=$(docker exec "$scan" perl -MIO::Socket::UNIX -e '
+        my $s = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or die "clamd socket: $!\n";
+        print $s "SCAN /usr/share/maia/selftest/rar-member.rar\n"; print <$s>;' 2>&1 || true)
     if grep -q 'Maia-Selftest-Rar-Member.*FOUND' <<<"$rar_answer"; then
         ok "clamd finds a signature inside a RAR archive"
     else
