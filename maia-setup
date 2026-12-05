@@ -93,6 +93,7 @@ ok_fqdn() {
     problem="'$1' must be a full name with a dot in it, such as mx.example.com."
     return 1
 }
+ok_fqdn_or_empty() { [ -z "$1" ] || ok_fqdn "$1"; }
 ok_port() {
     need "$1" || return 1
     case "$1" in
@@ -739,7 +740,9 @@ if here mx || here scan; then
         _default=${_default#*.}
         follows=MAIA_MX_HOSTNAME
     fi
-    ask MAIA_MAIL_DOMAIN ok_fqdn "$_default" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. More domains are added later, in the web interface."
+    ask MAIA_MAIL_DOMAIN ok_fqdn "$_default" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. More domains are added later, in the web interface."
+elif here database; then
+    ask MAIA_MAIL_DOMAIN ok_fqdn_or_empty "" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. Leave it empty to add your domains later, in the web interface."
 fi
 if here mx; then
     _default=""
@@ -1084,6 +1087,10 @@ write_env() {
     if here database; then
         echo "# Password of the \"maia\" database account. Other Maia hosts need the same one."
         line MAIA_DB_PASSWORD
+        if ! here mx && ! here scan && [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then
+            echo "# A new database starts with this mail domain."
+            line MAIA_MAIL_DOMAIN
+        fi
     else
         line MAIA_DB_TYPE
         line MAIA_DB_HOST
@@ -1371,9 +1378,18 @@ fi
             echo "     to log in there becomes the administrator."
         fi
         _n=$((_n + 1))
-        echo "  $_n. Add your domain under Admin, Domains. Until then mail for it is refused."
-        _n=$((_n + 1))
-        echo "  $_n. Set a protection level. A new installation lets everything through."
+        case "$(old MAIA_START_FILTERING)" in
+            0 | false | no | off) _starts=0 ;;
+            *) _starts=1 ;;
+        esac
+        if here database && [ "$_starts" = 1 ] && [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then
+            echo "  $_n. A new database starts with your domain $(get MAIA_MAIL_DOMAIN), and with spam"
+            echo "     and viruses going to the quarantine. Look both over under Admin,"
+            echo "     Domains; more domains are added there."
+        else
+            echo "  $_n. Check your domains and their filtering under Admin, Domains. Mail"
+            echo "     for a domain that is not there is refused."
+        fi
         _n=$((_n + 1))
     fi
     if here mx; then

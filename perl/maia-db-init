@@ -3,8 +3,9 @@
 #
 #   - Waits for the database server to accept connections.
 #   - If the database holds none of Maia's tables, loads upstream's schema,
-#     writes a few starting values into Maia's configuration, and loads
-#     SpamAssassin's rule names.
+#     writes a few starting values into Maia's configuration, sets a default
+#     policy that filters, adds your mail domain, and loads SpamAssassin's
+#     rule names.
 #   - If it holds all of them, changes nothing.
 #   - If it holds only some, stops with an explanation and changes nothing.
 #
@@ -26,6 +27,19 @@
 #   MAIA_REINJECT_HOST   your mail server's listener that accepts mail without
 #   MAIA_REINJECT_PORT   filtering it again (port 10025 in upstream's Postfix
 #                        setup); Maia hands rescued mail back through it
+#
+# Filtering from the first message, also only when the schema is loaded:
+#   - Upstream's schema leaves a default policy that lets everything through.
+#     It is replaced by one that filters: spam and viruses are quarantined,
+#     spam from a score of 5, and the X-Spam headers are added from a score of
+#     1. Attachment types and bad headers are not checked. Every domain and
+#     account added later starts as a copy of it (upstream's own rule), and
+#     each can be changed under Settings in the web interface.
+#   - MAIA_MAIL_DOMAIN, if set, is added as the first domain, the way Maia's
+#     Domains page adds one. Its mail goes where every domain's goes that has
+#     no Transport of its own: to MAIA_DELIVER_HOST.
+#   MAIA_START_FILTERING=0 leaves both out: the database then starts as
+#   upstream's does, with no domain and nothing filtered until you say so.
 #
 # MAIA_DB_WAIT is how many seconds to wait for the server (default 120).
 use strict;
@@ -234,6 +248,96 @@ if (%seed) {
     $dbh->do("UPDATE maia_config SET " . join(', ', map { "$_ = ?" } @columns) . " WHERE id = 0",
              undef, @seed{@columns});
     say_log("starting value: $_ = $seed{$_}") for @columns;
+}
+
+# --- filtering from the first message -------------------------------------------
+# The columns are in the order of the $protection presets in upstream's
+# config.php; these values are its "medium" with scores of 1, 5 and 5.
+my @policy_columns = qw(
+    virus_lover spam_lover banned_files_lover bad_header_lover
+    bypass_virus_checks bypass_spam_checks bypass_banned_checks bypass_header_checks
+    discard_viruses discard_spam discard_banned_files discard_bad_headers
+    spam_modifies_subj spam_tag_level spam_tag2_level spam_kill_level
+);
+my @starting_policy = (qw(N N Y Y  N N Y Y  N N N N  N), 1, 5, 5);
+
+# add_first_domain NAME: what add_domain() in upstream's php/maia_db/domains.php
+# does for the Domains page: the domain, a policy copied from the default one,
+# the domain's address, and its default account.
+sub add_first_domain {
+    my ($name) = @_;
+    my $domain = '@' . $name;
+
+    my ($autocreation, $transport) = $dbh->selectrow_array(
+        "SELECT enable_user_autocreation, transport FROM maia_domains WHERE domain = '\@.'");
+    $autocreation = 'N' unless defined $autocreation;
+    $transport    = ':' unless defined $transport;
+    $dbh->do("INSERT INTO maia_domains (domain, enable_user_autocreation, routing_domain, transport) "
+           . "VALUES (?,?,?,?)", undef, $domain, $autocreation, $name, $transport);
+    my ($domain_id) = $dbh->selectrow_array("SELECT id FROM maia_domains WHERE domain = ?", undef, $domain);
+
+    my $columns = join(', ', @policy_columns);
+    my @default = $dbh->selectrow_array("SELECT $columns FROM policy WHERE policy_name = 'Default'");
+    die "upstream's default policy was not found\n" unless @default;
+    $dbh->do("INSERT INTO policy (policy_name, $columns) VALUES (" . join(',', ('?') x (1 + @default)) . ")",
+             undef, $domain, @default);
+    my ($policy_id) = $dbh->selectrow_array("SELECT id FROM policy WHERE policy_name = ?", undef, $domain);
+
+    # get_email_address_priority(): for a domain, two for every dot.
+    my $priority = 2 * ($domain =~ tr/.//);
+    $dbh->do("INSERT INTO users (policy_id, email, priority, maia_user_id, maia_domain_id) VALUES (?,?,?,0,?)",
+             undef, $policy_id, $domain, $priority, $domain_id);
+    my ($email_id) = $dbh->selectrow_array("SELECT id FROM users WHERE email = ?", undef, $domain);
+
+    my ($discard_ham, $theme_id) = $dbh->selectrow_array(
+        "SELECT discard_ham, theme_id FROM maia_users WHERE user_name = '\@.'");
+    die "upstream's default account was not found\n" unless defined $theme_id;
+    $dbh->do("INSERT INTO maia_users (user_name, primary_email_id, reminders, discard_ham, theme_id) "
+           . "VALUES (?,?,'N',?,?)", undef, $domain, $email_id, $discard_ham, $theme_id);
+    my ($user_id) = $dbh->selectrow_array("SELECT id FROM maia_users WHERE user_name = ?", undef, $domain);
+    die "the domain's default account could not be created\n"
+        unless $domain_id && $policy_id && $email_id && $user_id;
+    $dbh->do("UPDATE users SET maia_user_id = ? WHERE id = ?", undef, $user_id, $email_id);
+}
+
+if (env_bool('MAIA_START_FILTERING', 1)) {
+    my $changed = $dbh->do(
+        "UPDATE policy SET " . join(', ', map { "$_ = ?" } @policy_columns) . " WHERE policy_name = 'Default'",
+        undef, @starting_policy);
+    if ($changed && $changed > 0) {
+        say_log("default policy: spam and viruses are quarantined, spam from a score of 5; "
+              . "change it under Settings in the web interface");
+    } else {
+        warn "maia-db-init: upstream's default policy was not found, so it was not changed\n";
+    }
+
+    my $first = env_value('MAIA_MAIL_DOMAIN');
+    if (defined $first && $first ne '') {
+        $first = lc $first;
+        if ($first =~ /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/) {
+            my $added = eval {
+                $dbh->begin_work;
+                add_first_domain($first);
+                $dbh->commit;
+                1;
+            };
+            if ($added) {
+                say_log("added your domain $first: mail for it is accepted and filtered from now on");
+            } else {
+                my $why = $@ || 'unknown error';
+                $why =~ s/\s+\z//;
+                eval { $dbh->rollback };
+                warn "maia-db-init: the domain $first could not be added ($why).\n"
+                   . "  The database is ready all the same; add the domain on Maia's Domains page.\n";
+            }
+        } else {
+            warn "maia-db-init: MAIA_MAIL_DOMAIN ('$first') is not a domain name; no domain was added\n";
+        }
+    } else {
+        say_log("MAIA_MAIL_DOMAIN is not set, so no domain was added; add yours on Maia's Domains page");
+    }
+} else {
+    say_log("MAIA_START_FILTERING=0: no domain was added, and nothing is filtered until a policy says so");
 }
 
 # --- SpamAssassin's rule names --------------------------------------------------

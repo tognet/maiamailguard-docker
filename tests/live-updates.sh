@@ -72,15 +72,10 @@ case "$state" in
     *) echo "FAIL - the filter did not become healthy: $state"; exit 1 ;;
 esac
 
-# An account with a real protection level (a new Maia account lets everything
-# through), then the EICAR test file for it.
+# An account, then the EICAR test file for it. Nobody adds the domain or sets
+# a policy: the first start did both.
 sql() { docker compose exec -T maia-database mariadb --batch --skip-column-names maia; }
 docker compose exec -T maia-web maia-create-admin admin@example.com >/dev/null
-sql <<'SQL'
-UPDATE policy SET virus_lover = 'N', bypass_virus_checks = 'N'
- WHERE id = (SELECT policy_id FROM users WHERE email = 'admin@example.com');
-SQL
-docker compose exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com
 python3 "$root/tests/send-mail.py" --protocol smtp --host 127.0.0.1 --port 2025 --to admin@example.com \
     --kind virus --subject "Maia live EICAR test" --retries 5
 found=0

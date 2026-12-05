@@ -284,6 +284,15 @@ run_suite() {
     expect "database host: its ports are published, and a compose.override.yaml stays in use" "$host/.env" COMPOSE_FILE compose.yaml:compose.multihost.yaml:compose.override.yaml
     expect "database host: who may connect" "$host/.env" MAIA_TRUSTED_HOSTS "10.0.0.2 10.0.0.3"
     expect "database host: where released mail goes" "$host/.env" MAIA_REINJECT_HOST 10.0.0.2
+    if grep -q 'MAIA_MAIL_DOMAIN' "$host/.env"; then
+        fail "database host: a mail domain nobody gave was written"
+    else
+        ok "database host: no mail domain is needed, and none is written"
+    fi
+    setup --yes --no-up --dir "$host" MAIA_MAIL_DOMAIN=example.com >/dev/null 2>&1 || fail "database host: setup again with a mail domain"
+    expect "database host: a mail domain that is given is kept for the database's first start" "$host/.env" MAIA_MAIL_DOMAIN example.com
+    setup --yes --no-up --dir "$host" >/dev/null 2>&1 || fail "database host: setup once more"
+    expect "database host: and it stays there on the next run" "$host/.env" MAIA_MAIL_DOMAIN example.com
     host=$(new_host split-b)
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan \
         MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com \
@@ -401,12 +410,13 @@ run_suite() {
     fi
     # The parts chosen by name, and "no" at the last question.
     host=$(new_host plain-pick)
-    if printf '%s\n' "3" "database nonsense" "web database cron" "https://mailcp.example.org/maia" "2" "mail.example.org" "3" "" "" \
+    if printf '%s\n' "3" "database nonsense" "web database cron" "not a domain" "example.org" "https://mailcp.example.org/maia" "2" "mail.example.org" "3" "" "" \
             "postmaster@example.org" "10.0.0.1" "10.0.0.2" "10.0.0.2" "UTC" "n" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         fail "\"no\" at the last question still wrote the file"
     elif [ ! -e "$host/.env" ] && grep -q "'nonsense' is not one of" "$host/out" \
             && grep -q 'On this host: database, web interface, maintenance scripts' "$host/out" \
+            && grep -q "'not a domain'" "$host/out" \
             && grep -q 'Outgoing mail: mail.example.org port 25 (none)' "$host/out"; then
         ok "the parts can be named, the answers are shown before writing, and \"no\" writes nothing"
     else
