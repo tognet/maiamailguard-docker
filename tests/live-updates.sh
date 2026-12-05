@@ -97,3 +97,37 @@ else
     echo "FAIL - the EICAR message is not in the virus quarantine"
     exit 1
 fi
+
+# --- memory, with ClamAV's real signatures loaded ----------------------------------------
+# The ceiling compose.yaml gives the filter, and what the filter uses at rest
+# after one message. maia-setup's proposal for the number of processes rests on
+# these figures (its "reserve" for ClamAV and the filter at rest).
+container=$(docker compose ps --quiet maia-scan)
+ceiling=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$container")
+if [ "$ceiling" = "4294967296 4294967296" ]; then
+    echo "ok   - the filter's container has the default ceiling of 4G, swap included"
+else
+    echo "FAIL - the filter's memory ceiling is '$ceiling', expected 4G for memory and for memory with swap"
+    exit 1
+fi
+echo "memory in use, for information:"
+docker stats --no-stream --format '  the filter container as a whole: {{.MemUsage}}' "$container"
+docker compose exec -T maia-scan sh -c '
+    [ -r /sys/fs/cgroup/memory.peak ] && echo "  its highest so far: $(($(cat /sys/fs/cgroup/memory.peak) / 1048576)) MB"
+    for p in /proc/[0-9]*; do
+        name=$(tr " " "_" <"$p/comm" 2>/dev/null) || continue
+        case "$name" in maiad*) name=maiad ;; esac
+        pss=$(awk "/^Pss:/ {print \$2}" "$p/smaps_rollup" 2>/dev/null)
+        rss=$(awk "/^VmRSS:/ {print \$2}" "$p/status" 2>/dev/null)
+        size=$(awk "/^VmSize:/ {print \$2}" "$p/status" 2>/dev/null)
+        echo "$name ${pss:-0} ${rss:-0} ${size:-0}"
+    done | awk "
+        { n[\$1]++; pss[\$1] += \$2; if (\$3 > rss[\$1]) rss[\$1] = \$3; if (\$4 > size[\$1]) size[\$1] = \$4 }
+        END { for (k in n) if (pss[k] > 10240) printf \"  %-10s %2d process(es): %5d MB in all, shared pages counted once; the largest has %4d MB resident and %4d MB addressed\\n\", k, n[k], pss[k] / 1024, rss[k] / 1024, size[k] / 1024 }"'
+maiad_processes=$(docker compose exec -T maia-scan sh -c 'n=0; for p in /proc/[0-9]*; do case "$(cat "$p/comm" 2>/dev/null)" in maiad*) n=$((n + 1)) ;; esac; done; echo $n' | tr -d '[:space:]')
+if [ "$maiad_processes" = 9 ]; then
+    echo "ok   - maiad runs its master and the default 8 processes"
+else
+    echo "FAIL - $maiad_processes maiad processes, expected the master and 8"
+    exit 1
+fi

@@ -86,6 +86,10 @@ def drive(command, steps, seconds=20):
         done, raw = os.waitpid(pid, os.WNOHANG)
         if done:
             status = os.waitstatus_to_exitcode(raw)
+            # What it wrote last may still be on its way.
+            quiet = time.time() + 1
+            while open_ and time.time() < quiet:
+                read_some(0.2)
             break
         if not open_:
             time.sleep(0.1)
@@ -137,6 +141,8 @@ def main():
         ("Your mail domain", ENTER),
         ("Where filtered mail goes", ENTER),
         ("Port on that server", ENTER),
+        ("Memory ceiling for the mail filter", ENTER),
+        ("Messages filtered at the same time", ENTER),
         ("Public name of the web interface", "mailcp.example.net" + ENTER),
         ("How people log in", ENTER),
         ("IMAP server", ENTER),
@@ -167,6 +173,10 @@ def main():
         ok("a typed answer is kept, and what follows from it is offered and taken")
     else:
         fail(f"typed answers: {got.get('MAIA_MX_HOSTNAME')}, {got.get('MAIA_MAIL_DOMAIN')}")
+    if got.get("MAIA_SCAN_MEMORY") == "5700M" and got.get("MAIA_SCAN_PROCESSES") == "14":
+        ok("the ceiling and process count proposed for a host with 8 GB are taken with Enter")
+    else:
+        fail(f"filter memory: {got.get('MAIA_SCAN_MEMORY')}, processes: {got.get('MAIA_SCAN_PROCESSES')}")
     if got.get("MAIA_BASE_URL") == "https://mailcp.example.net/maia":
         ok("the web interface's host name becomes its full address")
     else:
@@ -195,6 +205,8 @@ def main():
         ("Your mail domain", ENTER),
         ("Where filtered mail goes", ENTER),
         ("Port on that server", ENTER),
+        ("Memory ceiling for the mail filter", ENTER),
+        ("Messages filtered at the same time", ENTER),
         ("Public name of the web interface", ENTER),
         ("How people log in", ENTER),
         ("IMAP server", ENTER),
