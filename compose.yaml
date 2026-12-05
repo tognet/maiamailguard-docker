@@ -8,8 +8,8 @@
 #   cp .env.example .env      and edit .env
 #   docker compose up -d --build
 #
-# then log in at /maia/login.php?super=register; the README's quick start has
-# the rest.
+# then log in at https://your-server:6141/maia/login.php?super=register; the
+# README's first part has the rest.
 #
 # The containers talk to each other on a private network. Three ports are
 # published: 25, for mail from the Internet; the web interface on
@@ -47,7 +47,7 @@ x-maia-common: &maia-common
       required: false
   # What "docker compose logs" shows is kept by Docker in files that grow
   # without end unless told otherwise: here at most three files of 100 MB for
-  # each container. README, "Logs", has how to choose something else.
+  # each container. README, "Logs and health", has how to choose something else.
   logging:
     driver: json-file
     options:

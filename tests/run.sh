@@ -283,6 +283,27 @@ if [ "$kind" = maia-database ]; then
         fail "MAIA_START_FILTERING=0: got '$row'"
         docker logs "$db2" 2>&1 | tail -n 10
     fi
+
+    # Backup and restore, as the README has them: a dump of the first
+    # database, loaded into this other one, must bring everything across.
+    counts="SELECT (SELECT COUNT(*) FROM maia_domains), (SELECT COUNT(*) FROM policy), (SELECT COUNT(*) FROM users),
+                   (SELECT spam_kill_level FROM policy WHERE policy_name = 'Default'),
+                   (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'maia');"
+    sql2() { docker exec -i "$db2" mariadb --batch --skip-column-names maia; }
+    before=$(echo "$counts" | sql2 | one_line)
+    dump=$(mktemp)
+    if docker exec "$db" mariadb-dump --single-transaction maia >"$dump" && [ -s "$dump" ] && sql2 <"$dump"; then
+        want=$(echo "$counts" | sql | one_line)
+        got=$(echo "$counts" | sql2 | one_line)
+        if [ "$got" = "$want" ] && [ "$got" != "$before" ]; then
+            ok "a dump of the database, loaded into another maia-database, brings everything across ($got)"
+        else
+            fail "after loading the dump the other database holds '$got', the first '$want' (before: '$before')"
+        fi
+    else
+        fail "mariadb-dump, or loading its dump into another maia-database, failed"
+    fi
+    rm -f "$dump"
     docker rm -f -v "$db2" >/dev/null 2>&1 || true
 fi
 

@@ -87,7 +87,7 @@ done
 docker compose logs --no-color --tail 25 maia-mx
 docker compose logs --no-color --tail 12 maia-scan
 if [ "$found" = 1 ]; then
-    echo "ok   - sent to port 25, recognised by clamd with the real signatures, and in the virus quarantine"
+    echo "ok   - sent to port 25, recognized by clamd with the real signatures, and in the virus quarantine"
 else
     echo "FAIL - the EICAR message is not in the virus quarantine"
     exit 1

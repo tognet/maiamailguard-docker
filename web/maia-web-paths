@@ -13,8 +13,8 @@ set -eu
 
 mode=${1:-list}
 
-# normalise PATH -> "/name", or "/" for the top level
-normalise() {
+# normalize PATH -> "/name", or "/" for the top level
+normalize() {
     name=$(printf '%s' "$1" | sed -e 's#^/*##' -e 's#/*$##')
     case "$name" in
         "")
@@ -30,11 +30,11 @@ normalise() {
     esac
 }
 
-main=$(normalise "${MAIA_URL_PATH:-/maia}")
+main=$(normalize "${MAIA_URL_PATH:-/maia}")
 
 extras=""
 for raw in $(printf '%s' "${MAIA_EXTRA_PATHS:-}" | tr ',' ' '); do
-    path=$(normalise "$raw")
+    path=$(normalize "$raw")
     if [ "$path" = / ]; then
         echo "maia: MAIA_EXTRA_PATHS cannot contain '/'; set MAIA_URL_PATH=/ instead" >&2
         exit 1

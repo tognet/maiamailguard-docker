@@ -12,7 +12,7 @@
  * package: PEAR's 1.1.3 release cannot connect under PHP 8 (PHP 4 style
  * constructors) and 1.1.4 hung in testing when a STARTTLS handshake failed.
  *
- * Behaviour
+ * Behavior
  *   - Host "ssl://name" (or "tls://name"): TLS from the first byte (IMAPS, 993).
  *   - Host "name": plain connection upgraded with STARTTLS (143).
  *   - The password is never sent unencrypted unless $auth_imap_allow_plaintext
