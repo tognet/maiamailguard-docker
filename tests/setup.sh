@@ -44,6 +44,9 @@ chmod +x "$stub/docker"
 export PATH="$stub:$PATH"
 # The memory of the "host" the tool proposes from, whatever machine this is.
 export MAIA_SETUP_HOST_MEMORY_MB=8192
+# Where the tool looks for and keeps .env when it is told no folder: never
+# this machine's real /opt/maia.
+export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
 # new_host NAME: an empty folder with the Compose files, as a checkout has them.
 new_host() {
     local dir=$work/$1
@@ -111,7 +114,13 @@ run_suite() {
     else
         ok "nothing about other hosts or a database elsewhere"
     fi
-    if [ "$(stat -c %a "$host/.env")" = 600 ]; then ok ".env is readable by its owner only"; else fail ".env has mode $(stat -c %a "$host/.env")"; fi
+    if [ -L "$host/.env" ] && [ "$(readlink "$host/.env")" = "$host/opt/.env" ] && [ -f "$host/opt/.env" ] \
+            && grep -q "$host/.env is now a link to it" "$host/out"; then
+        ok ".env is kept with your own files, and the checkout has a link to it"
+    else
+        fail ".env of a new installation: $(ls -l "$host/.env" 2>&1)"
+    fi
+    if [ "$(stat -c %a "$host/opt/.env")" = 600 ]; then ok ".env is readable by its owner only"; else fail ".env has mode $(stat -c %a "$host/opt/.env")"; fi
     if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron mx scan spamassassin templates tls web " ]; then
         ok "the folder for your own files is there, with a part for each container"
     else
@@ -147,7 +156,12 @@ run_suite() {
     expect "another setting of your own is kept" "$host/.env" MAIA_MX_LISTEN 0.0.0.0:2525
     expect "a setting the tool does not ask about can be given" "$host/.env" MAIA_PQ_LOG_LEVEL info
     if grep -B1 '^MAIA_BAYES_USER=' "$host/.env" | grep -q '^# why the Bayes name'; then ok "with the comment above it"; else fail "the comment above MAIA_BAYES_USER is gone"; fi
-    if [ "$(ls "$host"/.env.bak-* 2>/dev/null | wc -l)" = 1 ]; then ok "the previous .env is kept as a backup"; else fail "backups: $(ls -a "$host")"; fi
+    if [ "$(ls "$host"/opt/.env.bak-* 2>/dev/null | wc -l)" = 1 ] && [ "$(stat -c %a "$host"/opt/.env.bak-*)" = 600 ]; then
+        ok "the previous .env is kept beside it as a backup, for its owner only"
+    else
+        fail "backups: $(ls -la "$host/opt")"
+    fi
+    if [ -L "$host/.env" ]; then ok "the link stays a link"; else fail "after a second run .env in the checkout is no link"; fi
     before=$(cat "$host/.env")
     setup --yes --no-up --dir "$host" >/dev/null 2>&1
     setup --yes --no-up --dir "$host" >/dev/null 2>&1
@@ -163,7 +177,7 @@ run_suite() {
     else
         fail "next steps with the port closed:"; grep -n -e 6141 -e register <<<"$out"
     fi
-    sed -i -e 's/^MAIA_WEB_HTTPS_LISTEN=.*/MAIA_WEB_HTTPS_LISTEN=192.0.2.7:7443/' "$host/.env"
+    sed -i --follow-symlinks -e 's/^MAIA_WEB_HTTPS_LISTEN=.*/MAIA_WEB_HTTPS_LISTEN=192.0.2.7:7443/' "$host/.env"
     out=$(setup --yes --no-up --dir "$host" 2>&1)
     expect "an address and port of your own for it are kept" "$host/.env" MAIA_WEB_HTTPS_LISTEN 192.0.2.7:7443
     if grep -q 'https://mailcp.example.com:7443/maia/login.php?super=register' <<<"$out"; then
@@ -172,9 +186,111 @@ run_suite() {
         fail "next steps with a port of your own:"; grep -n -e 7443 -e register <<<"$out"
     fi
     # An .env from before the port existed: nothing is opened.
-    sed -i -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$host/.env"
+    sed -i --follow-symlinks -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$host/.env"
     setup --yes --no-up --dir "$host" >/dev/null 2>&1 || fail "run on an .env without the HTTPS port"
     expect "an installation whose .env says nothing about the port gets it closed" "$host/.env" MAIA_WEB_HTTPS_LISTEN 127.0.0.1:6141
+
+    note "[${shell[*]}] an .env that is a plain file in the checkout"
+    local source=$work/all/opt/.env
+    host=$(new_host plain)
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$host/opt|" "$source" >"$host/.env"
+    cp "$host/.env" "$host/.env.bak-earlier"
+    chmod 644 "$host/.env" "$host/.env.bak-earlier"
+    pw=$(value "$host/.env" MAIA_DB_PASSWORD)
+    out=$(setup --yes --print --dir "$host" 2>&1 >/dev/null)
+    if grep -q "$host/.env can be read by other accounts" <<<"$out" && [ "$(stat -c %a "$host/.env")" = 644 ]; then
+        ok "--print says that others can read it, and changes nothing"
+    else
+        fail "--print on a readable .env: mode $(stat -c %a "$host/.env"), said: $out"
+    fi
+    out=$(setup --yes --no-up --dir "$host" 2>&1) || fail "setup on a plain .env"
+    before=$(cat "$host/.env")
+    if [ -f "$host/.env" ] && [ ! -L "$host/.env" ] && [ "$(value "$host/.env" MAIA_DB_PASSWORD)" = "$pw" ] && [ ! -e "$host/opt/.env" ]; then
+        ok "without questions it stays a file in the checkout"
+    else
+        fail "a plain .env after --yes: $(ls -la "$host" "$host/opt" 2>&1)"
+    fi
+    if [ "$(stat -c %a "$host/.env")" = 600 ] && grep -q "$host/.env could be read by other accounts.*owner only" <<<"$out"; then
+        ok "one that other accounts could read is closed, and the tool says so"
+    else
+        fail "a readable .env: mode $(stat -c %a "$host/.env"), said: $(grep -i 'accounts' <<<"$out")"
+    fi
+    if [ "$(stat -c %a "$host/.env.bak-earlier")" = 600 ] && grep -q '^1 earlier backup' <<<"$out"; then
+        ok "and so is an earlier backup of it"
+    else
+        fail "a readable backup: mode $(stat -c %a "$host/.env.bak-earlier"), said: $(grep -i 'backup' <<<"$out")"
+    fi
+    out=$(setup --yes --no-up --dir "$host" 2>&1)
+    if grep -q -i 'other accounts' <<<"$out"; then fail "the next run still talks about other accounts"; else ok "the next run has nothing to say about it"; fi
+    out=$(yes "" 2>/dev/null | head -n 80 | setup --no-up --dir "$host" 2>&1) || true
+    if grep -q 'Where .env is kept' <<<"$out" && [ ! -L "$host/.env" ] && [ "$(cat "$host/.env")" = "$before" ]; then
+        ok "with questions, the move to your folder is offered, and Enter leaves the file where it is"
+    else
+        fail "the offer to move .env: $(tail -n 5 <<<"$out")"
+    fi
+
+    note "[${shell[*]}] a new checkout on a host that was set up before"
+    host=$(new_host again)
+    mkdir -p "$host/opt"
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$host/opt|" "$source" >"$host/opt/.env"
+    pw=$(value "$host/opt/.env" MAIA_DB_PASSWORD)
+    out=$(setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" 2>&1) || fail "setup in a new checkout"
+    if grep -q "using your earlier answers in $host/opt/.env" <<<"$out" && [ -L "$host/.env" ] \
+            && [ "$(readlink "$host/.env")" = "$host/opt/.env" ] && [ "$(value "$host/.env" MAIA_DB_PASSWORD)" = "$pw" ]; then
+        ok "the .env in your folder is found, its answers and password are kept, and the checkout gets its link"
+    else
+        fail "a new checkout beside an earlier .env: $(ls -l "$host/.env" 2>&1); said: $(head -n 3 <<<"$out")"
+    fi
+    host=$(new_host again-default)
+    mkdir -p "$work/default-folder"
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$work/default-folder|" "$source" >"$work/default-folder/.env"
+    setup --yes --no-up --dir "$host" >/dev/null 2>&1 || fail "setup in a new checkout, no folder named"
+    if [ -L "$host/.env" ] && [ "$(readlink "$host/.env")" = "$work/default-folder/.env" ]; then
+        ok "the same when no folder is named: the usual one is looked into"
+    else
+        fail "a new checkout, no folder named: $(ls -l "$host/.env" 2>&1)"
+    fi
+    rm -rf "$work/default-folder"
+
+    note "[${shell[*]}] two .env files that differ"
+    host=$(new_host two)
+    mkdir -p "$host/opt"
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$host/opt|" -e 's/^MAIA_DELIVER_PORT=.*/MAIA_DELIVER_PORT=10025/' "$source" >"$host/.env"
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$host/opt|" -e 's/^MAIA_DELIVER_PORT=.*/MAIA_DELIVER_PORT=2525/' "$source" >"$host/opt/.env"
+    cp "$host/opt/.env" "$host/second"
+    out=$(setup --yes --no-up --dir "$host" 2>&1) || fail "setup with two .env files"
+    if grep -q 'two different .env files' <<<"$out" && [ ! -L "$host/.env" ] \
+            && [ "$(value "$host/.env" MAIA_DELIVER_PORT)" = 10025 ] && cmp -s "$host/opt/.env" "$host/second"; then
+        ok "without questions the one Docker Compose reads is used, the other is left alone, and the tool says so"
+    else
+        fail "two .env files with --yes: $(head -n 5 <<<"$out")"
+    fi
+    out=$({ echo 2; yes "" 2>/dev/null | head -n 80; } | setup --no-up --dir "$host" 2>&1) || true
+    if [ -L "$host/.env" ] && [ "$(readlink "$host/.env")" = "$host/opt/.env" ] \
+            && [ "$(value "$host/opt/.env" MAIA_DELIVER_PORT)" = 2525 ]; then
+        ok "with questions, the one chosen is kept in your folder, with a link in the checkout"
+    else
+        fail "two .env files, the second chosen: $(ls -l "$host/.env" 2>&1); $(tail -n 5 <<<"$out")"
+    fi
+    if grep -l -q '^MAIA_DELIVER_PORT=10025' "$host"/opt/.env.bak-* 2>/dev/null; then
+        ok "and the other one is kept beside it as a backup"
+    else
+        fail "no backup of the .env that was not chosen: $(ls -a "$host/opt")"
+    fi
+
+    # Two backups within one second, in a folder whose path has a dot and a
+    # digit in it: both must land beside the .env, under different names.
+    host=$(new_host v1.2)
+    mkdir -p "$host/opt"
+    sed -e "s|^MAIA_DIR=.*|MAIA_DIR=$host/opt|" "$source" >"$host/opt/.env"
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" MAIA_DELIVER_PORT=10025 >/dev/null 2>&1
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=2525 >/dev/null 2>&1
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=25 >/dev/null 2>&1
+    if [ "$(ls "$host"/opt/.env.bak-* 2>/dev/null | wc -l)" = 3 ] && [ "$(ls "$work" | grep -c '^v1')" = 1 ]; then
+        ok "backups made within one second get names of their own, beside the .env"
+    else
+        fail "three quick backups: $(ls -a "$host/opt" | grep bak | tr '\n' ' '); beside the checkout: $(ls "$work" | grep '^v1' | tr '\n' ' ')"
+    fi
 
     note "[${shell[*]}] starting from a copy of .env.example"
     host=$(new_host example)

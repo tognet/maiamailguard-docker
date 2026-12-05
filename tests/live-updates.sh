@@ -32,7 +32,7 @@ chmod 0755 "$maia_dir"
     echo "MAIA_MX_VERIFY_RECIPIENTS=0"
 } >>.env
 # This test has no IMAP server to log in through.
-sed -i -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' .env
+sed -i --follow-symlinks -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' .env
 # The test message comes "from" example.net, a domain that publishes that it
 # accepts no mail, and the mail server rightly refuses such senders. For this
 # test only, that check is relaxed with a settings file of the administrator's

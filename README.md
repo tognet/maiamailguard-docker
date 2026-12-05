@@ -153,11 +153,11 @@ All five images are stages of one `Dockerfile` and share a base layer, Debian
 - **They talk to each other on a private network.** Only port 25 and the web
   interface are published on the host; see
   [Ports: public and internal](#ports-public-and-internal).
-- **What is yours is kept apart from the images:** your answers in `.env`,
-  your files in `/opt/maia`. Each container puts starter files into its own
-  folder there at its first start, never overwrites one that exists, and
-  names in its log every file of yours it uses. An update touches neither.
-  See [Your own files](#your-own-files).
+- **What is yours is kept apart from the images,** in one folder,
+  `/opt/maia`: your answers (`.env`) and your files. Each container puts
+  starter files into its own subfolder at its first start, never overwrites
+  one that exists, and names in its log every file of yours it uses. An
+  update touches none of it. See [Your own files](#your-own-files).
 
 ### The mail server at the front: maia-mx
 
@@ -593,13 +593,16 @@ if you built it in, UDP 6277 (DCC).
 
 ### Backups
 
-Three things hold everything that is yours:
+Two things hold everything that is yours:
 
 | What | Where | How |
 |---|---|---|
 | The database: accounts, policies, the quarantine, Bayes, statistics | the `maia-database` container's volume | a dump, below |
-| Your answers and the database password | `.env` in the checkout | copy the file |
-| Your own files and certificates | `/opt/maia` | copy the folder |
+| Your answers and the database password (`.env`), your own files, your certificates | `/opt/maia` | copy the folder |
+
+On an installation from before `.env` was kept in `/opt/maia`, it is a file in
+the checkout, and a third thing to copy;
+[Your own files](#your-own-files) has how to move it.
 
 ```sh
 docker compose exec -T maia-database mariadb-dump --single-transaction maia | gzip > maia-$(date +%F).sql.gz
@@ -612,9 +615,10 @@ into a running `maia-database`:
 gunzip -c maia-2026-12-05.sql.gz | docker compose exec -T maia-database mariadb maia
 ```
 
-That replaces every table the dump holds. On a new host: check out this
-repository, put `.env` and `/opt/maia` back, start the database alone with
-`docker compose up -d maia-database`, load the dump, then
+That replaces every table the dump holds. On a new host: put `/opt/maia`
+back, check out this repository and run `./maia-setup`, which finds your
+`.env` there and offers your answers again. Answer No to starting, start the
+database alone with `docker compose up -d maia-database`, load the dump, then
 `docker compose up -d` for the rest.
 
 Not worth backing up: virus signatures and SpamAssassin's rule updates, which
@@ -713,25 +717,33 @@ with nothing but the standard tools every Linux has.
 - **What it changes.** `.env`, the folders under `/opt/maia`, and, if you say
   yes at the end or give `--up`, it runs `docker compose up -d --build`.
   `--print` shows the `.env` it would write and changes nothing.
+- **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
+  see [Your own files](#your-own-files). The file holds the database
+  password, so it is written for its owner only. If the tool finds one that
+  other accounts on the host can read, it closes it and says so.
 
 **Without the tool:** copy `.env.example` to `.env`, edit it, and start. Docker
 Compose does nothing, not even build, before `.env` exists.
 
 ```sh
-cp .env.example .env
+install -m 600 .env.example .env
 docker compose up -d --build
 ```
+
+`install -m 600` and not `cp`, because the file will hold the database
+password.
 
 ### Your own files
 
 Settings go into `.env`: every line of it is also handed to the containers, so
 any setting in this README can go there.
 
-Files go into one folder on the host, `/opt/maia`. Each container is given
-its own part of it:
+Files go into one folder on the host, `/opt/maia`, and `.env` is kept there
+too. Each container is given its own part of the folder:
 
 ```
 /opt/maia/
+├── .env                     your answers and the database password
 ├── templates/               maia-web and maia-cron
 │   ├── digest.tpl             the quarantine digest mail
 │   ├── reminder.tpl           the reminder mail
@@ -779,6 +791,30 @@ its own part of it:
 `MAIA_DIR` in `.env` puts the folder somewhere else. A template you never
 edited is still your copy: when a later image brings a changed stock template,
 yours stays, and the log says it differs.
+
+**`.env` and its link.** Docker Compose looks for `.env` beside `compose.yaml`
+and nowhere else. So the file is `/opt/maia/.env`, and `.env` in the checkout
+is a link to it. Every `docker compose` command works as if the file were
+there, and one folder holds everything that is yours.
+
+- **No container sees it.** Each is given only its own subfolder.
+- **For its owner only.** `maia-setup` writes it with mode 600, and closes one
+  that other accounts on the host could read.
+- **A new checkout on a host that was set up before:** run `./maia-setup`. It
+  finds `/opt/maia/.env`, offers your answers again and makes the link.
+- **An installation from before this** has `.env` as a file in the checkout,
+  and it stays one. `maia-setup`, run with its questions, offers to move it.
+  By hand:
+
+  ```sh
+  mv .env /opt/maia/.env
+  ln -s /opt/maia/.env .env
+  ```
+
+- **If the link gets replaced by a file** (`sed -i` does that; editors as a
+  rule write through the link), Docker Compose goes on reading the file in
+  the checkout. `maia-setup` then finds two files that differ and asks which one
+  to keep; the other becomes a backup.
 
 A network shared with a reverse proxy and a DNS resolver of your own are
 additions to `compose.yaml` itself; for those, copy

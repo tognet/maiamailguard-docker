@@ -9,6 +9,9 @@ screen's title has been drawn and then presses keys.
      the region and city lists, and "yes" to building and starting.
   2. A second run that keeps every answer, and "no" to building and starting.
   3. Esc at the first question: nothing is written.
+  4. An .env that is a plain file in the checkout, readable by everyone: "yes"
+     to moving it to the folder for your own files.
+  5. Two .env files that differ: the one in the folder is chosen.
 
 "docker" on PATH must be the stand-in from tests/setup.sh, which only notes
 what it is asked to do (in the file named by DOCKER_LOG).
@@ -24,6 +27,7 @@ import termios
 import time
 
 ENTER, TAB, ESC = "\r", "\t", "\x1b"
+LEFT, DOWN = "\x1b[D", "\x1b[B"
 failures = 0
 
 
@@ -129,6 +133,8 @@ def main():
         shutil.copy(os.path.join(root, name), host)
     log = os.environ.get("DOCKER_LOG", os.path.join(host, "docker.log"))
     os.environ["DOCKER_LOG"] = log
+    # Never this machine's real /opt/maia.
+    os.environ.setdefault("MAIA_SETUP_DEFAULT_DIR", os.path.join(work, "default-folder"))
     command = [setup, "--dir", host, f"MAIA_DIR={host}/opt"]
     env_file = os.path.join(host, ".env")
 
@@ -259,6 +265,60 @@ def main():
     else:
         fail(f"Esc at the first question: status {status}, missing screen: {missing}")
         print(drawn[-800:])
+
+    # --- 4. an .env in the checkout, moved to the folder ---------------------------
+    def host_with(name, checkout_env=None, folder_env=None):
+        """A checkout with an .env made from the first host's, as a plain
+        file in the checkout and/or in its folder for your own files."""
+        path = os.path.join(work, name)
+        shutil.rmtree(path, ignore_errors=True)
+        os.makedirs(os.path.join(path, "opt"))
+        for file in ("compose.yaml", "compose.multihost.yaml"):
+            shutil.copy(os.path.join(root, file), path)
+        text = open(env_file).read().replace(f"{host}/opt", f"{path}/opt")
+        for target, port in ((os.path.join(path, ".env"), checkout_env), (os.path.join(path, "opt", ".env"), folder_env)):
+            if port:
+                with open(target, "w") as handle:
+                    handle.write(text.replace("MAIA_DELIVER_PORT=25\n", f"MAIA_DELIVER_PORT={port}\n"))
+        return path
+
+    if "MAIA_DELIVER_PORT=25\n" not in open(env_file).read():
+        fail("the first host's .env has no MAIA_DELIVER_PORT=25 to build the next two tests on")
+    moved = host_with("menus-move", checkout_env="10025")
+    os.chmod(os.path.join(moved, ".env"), 0o644)
+    steps = again[:-1] + [("Where .env is kept", LEFT + ENTER), ("Write these answers?", ENTER), again[-1]]
+    status, drawn, missing = drive([setup, "--dir", moved], steps)
+    link, target = os.path.join(moved, ".env"), os.path.join(moved, "opt", ".env")
+    if missing:
+        fail(f"moving .env: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and os.path.islink(link) and os.path.realpath(link) == os.path.realpath(target) \
+            and settings(target).get("MAIA_DELIVER_PORT") == "10025" and "Moved .env to" in drawn:
+        ok("\"yes\" to moving .env puts it into the folder for your own files and leaves a link in the checkout")
+    else:
+        fail(f"moving .env: status {status}, a link: {os.path.islink(link)}")
+        print(drawn[-1500:])
+    if os.path.exists(target) and (os.stat(target).st_mode & 0o077) == 0 and "could be read by other accounts" in drawn:
+        ok("the file, which everyone could read, is now for its owner only, and the tool says so")
+    else:
+        fail("the moved .env is still readable by others, or nothing was said about it")
+
+    # --- 5. two files that differ -------------------------------------------------
+    two = host_with("menus-two", checkout_env="10025", folder_env="2525")
+    steps = again[:2] + [("Two .env files", DOWN + ENTER)] + again[2:-1] + [("Write these answers?", ENTER), again[-1]]
+    status, drawn, missing = drive([setup, "--dir", two], steps)
+    link, target = os.path.join(two, ".env"), os.path.join(two, "opt", ".env")
+    backups = [name for name in os.listdir(os.path.join(two, "opt")) if name.startswith(".env.bak-")]
+    held = [settings(os.path.join(two, "opt", name)).get("MAIA_DELIVER_PORT") for name in backups]
+    if missing:
+        fail(f"two .env files: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and os.path.islink(link) and os.path.realpath(link) == os.path.realpath(target) \
+            and settings(target).get("MAIA_DELIVER_PORT") == "2525" and "10025" in held:
+        ok("of two .env files, the one chosen is kept in the folder, with a link, and the other as a backup")
+    else:
+        fail(f"two .env files: status {status}, a link: {os.path.islink(link)}, backups hold {held}")
+        print(drawn[-1500:])
 
 
 main()

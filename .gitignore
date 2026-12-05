@@ -1,5 +1,8 @@
-# Local settings; they hold passwords.
+# Local settings; they hold passwords. .env is usually a link to the file in
+# /opt/maia; maia-setup's backups of a file kept here are beside it.
 /.env
+/.env.bak-*
+/.env.new
 /compose.override.yaml
 # Your own files for the containers, and the mail server's certificate.
 /local/
