@@ -63,9 +63,13 @@ start takes several minutes: the images are built, the database sets itself
 up, and the mail filter downloads ClamAV's signatures. Then:
 
 1. **Become the administrator.** Open
-   `http://localhost:8080/maia/login.php?super=register` and log in with the
-   e-mail address and password of a mailbox on your mail server. The first
-   account to log in at that address becomes Maia's administrator.
+   `https://your-server:6141/maia/login.php?super=register`, with the name or
+   address of your server in it. The browser warns about the certificate,
+   which Maia signed itself
+   ([The web interface on port 6141](#the-web-interface-on-port-6141)); go on
+   past the warning. Log in with the e-mail address and password of a mailbox
+   on your mail server. The first account to log in at that address becomes
+   Maia's administrator.
 2. **Check your domain.** The first start added the mail domain you named in
    the setup, so the mail server accepts mail for it at once and delivers it
    to `MAIA_DELIVER_HOST`. More domains: [Adding a domain](#adding-a-domain)
@@ -84,13 +88,15 @@ Good to know:
   `MAIA_AUTH_METHOD=internal` Maia keeps passwords of its own, and step 1 is
   a command that prints the administrator's password:
   `docker compose exec maia-web maia-create-admin you@example.com`.
-- **The web interface** is at `http://localhost:8080/maia/`, reachable from
-  that host only. Put a reverse proxy with TLS in front of it and give its
-  public address as `MAIA_BASE_URL`; see
+- **The web interface** has two doors. Port 6141 is HTTPS straight from Maia
+  with a self-signed certificate, open on a new installation for a first
+  look. `http://localhost:8080/maia/` is plain HTTP for that host only, for a
+  reverse proxy with a real certificate. Before real use, set up the proxy,
+  give its public address as `MAIA_BASE_URL`, and close port 6141; see
   [Behind a reverse proxy](#behind-a-reverse-proxy).
 - **The network.** The five containers talk to each other on a private Docker
-  network. Only port 25 and the web interface (on `127.0.0.1:8080`) are
-  published.
+  network. Published are port 25, the web interface on `127.0.0.1:8080`, and
+  the web interface on port 6141.
 - **Your own files** (mail templates, extra settings, the mail server's
   certificate) live in `/opt/maia`, which the first start fills with starter
   files. See [Your own files](#your-own-files).
@@ -140,6 +146,31 @@ The second command rebuilds the images from the new checkout and restarts
 what changed; without `--build` the old images would keep running. `.env` and
 your files in `/opt/maia` stay as they are. Run `./maia-setup` again only to
 change an answer.
+
+### Logs
+
+Each container writes its log to Docker, and `docker compose logs` shows it:
+
+```sh
+docker compose logs --tail 100 maia-scan
+docker compose logs -f maia-mx
+```
+
+Docker keeps these logs in files, which `compose.yaml` limits to three files
+of 100 MB for each container, 1.5 GB for all five at the most; the oldest
+lines go first. To keep more or less, or to send a container's log somewhere
+else, say so in a `compose.override.yaml` beside `compose.yaml`:
+
+```yaml
+services:
+  maia-mx:
+    logging: !override
+      driver: journald
+```
+
+`!override` replaces the whole setting; without it Docker Compose would mix
+the size limits above into yours, and a driver that does not know them
+refuses to start the container.
 
 ### Adding a domain
 
@@ -233,10 +264,57 @@ during the SMTP session. Do not add `-o local_recipient_maps=` to it. With
 that line the listener accepts every address, and `maia-mx` would accept mail
 for people who do not exist.
 
+### The web interface on port 6141
+
+`maia-web` serves the web interface over HTTPS by itself, and Docker Compose
+publishes that as port 6141 of the host. It is there so that a new
+installation can be looked at and set up at once, from another machine,
+without a reverse proxy.
+
+- **Open or closed.** `MAIA_WEB_HTTPS_LISTEN` in `.env` decides. Open, for
+  every machine that can reach this host:
+
+  ```
+  MAIA_WEB_HTTPS_LISTEN=0.0.0.0:6141
+  ```
+
+  Closed, for this host only:
+
+  ```
+  MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141
+  ```
+
+  `maia-setup` and `.env.example` open it for a new installation. An `.env`
+  without the line has it closed, so an installation from before this port
+  existed gets nothing new facing the Internet by updating. After a change:
+  `docker compose up -d`.
+- **The certificate** is one the container signs itself, at its first start,
+  and keeps in `/opt/maia/web` as `self-signed.pem` and `self-signed.key`. A
+  browser warns about it, because nobody it trusts vouches for it; the
+  connection is encrypted all the same. `docker compose logs maia-web | grep
+  -A2 self-signed` shows its SHA-256 fingerprint, which is what the browser
+  shows under the certificate's details, should you want to be sure it is
+  yours. It lasts 825 days and is replaced 30 days before it runs out, at a
+  start of the container.
+- **A certificate of your own:** put `fullchain.pem` and `privkey.pem` (no
+  passphrase) into `/opt/maia/web` and `docker compose restart maia-web`.
+  Restart it again whenever the files are renewed. If the two do not belong
+  together, the log says so and the self-signed one is used.
+- **Links in Maia's mail** (digests, reminders) start with `MAIA_BASE_URL`,
+  the public name you gave in the setup, without a port. They work once a
+  reverse proxy answers at that name. To have them lead to port 6141 until
+  then, set `MAIA_BASE_URL=https://your-server:6141/maia` in `.env`, and in
+  the web interface under **Admin**, **System Configuration**, the field
+  "Maia login URL for e-mail reminders".
+- **Before real use,** put a reverse proxy with a real certificate in front,
+  as described next, and close this port: run `./maia-setup` again and answer
+  "Closed", or change the line in `.env`.
+
 ### Behind a reverse proxy
 
-The web interface speaks plain http and expects a reverse proxy with TLS in
-front of it. A proxy on the host itself can use `http://127.0.0.1:8080`. A
+For daily use the web interface belongs behind a reverse proxy with TLS and a
+real certificate, reached over plain http. Once it is there, close
+[port 6141](#the-web-interface-on-port-6141). A proxy on the host itself can use `http://127.0.0.1:8080`. A
 proxy in a container, such as Nginx Proxy Manager, cannot: `localhost` there
 is the proxy's own container. Give the two a small network of their own:
 
@@ -717,6 +795,8 @@ What to know:
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
 | `MAIA_ADMIN_TOOLS` | `0` | `1` makes `admin/configtest.php` reachable |
+| `MAIA_WEB_LISTEN` | `127.0.0.1:8080` | Read by Docker Compose: where the plain HTTP port is published on the host |
+| `MAIA_WEB_HTTPS_LISTEN` | `127.0.0.1:6141` (`0.0.0.0:6141` in `.env.example`) | Read by Docker Compose: where the HTTPS port is published on the host |
 
 **Several instances from one container.** A request under an extra path reads
 `MAIA_INSTANCE_<NAME>_<SETTING>` first and falls back to `MAIA_<SETTING>`. For
@@ -737,10 +817,13 @@ Your own files (`/opt/maia/web` and `/opt/maia/templates` on the host):
 |---|---|
 | `/etc/maia/web/config.local.php` | Maia settings applied last, for anything without a variable |
 | `/etc/maia/web/php.ini` | PHP settings, read after the image's own |
+| `/etc/maia/web/fullchain.pem`, `privkey.pem` | Your certificate for HTTPS on port 443, if you have one |
+| `/etc/maia/web/self-signed.pem`, `self-signed.key` | The certificate the container signs itself when you have none |
 | `/etc/maia/templates/` | `digest.tpl`, `newuser.tpl`, `reminder.tpl` |
 
-The container listens on port 80 and expects a reverse proxy in front of it
-for TLS.
+The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
+443, HTTPS, which `compose.yaml` publishes as port 6141. See
+[The web interface on port 6141](#the-web-interface-on-port-6141).
 
 ### maia-cron
 

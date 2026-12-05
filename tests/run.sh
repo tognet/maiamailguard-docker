@@ -33,6 +33,7 @@ net=maia-test-$kind
 db=maia-test-$kind-db
 db2=maia-test-$kind-db2
 web=maia-test-$kind-web
+web2=maia-test-$kind-web2
 sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
 scan2=maia-test-$kind-scan2
@@ -59,13 +60,18 @@ certs=""
 signatures=""
 mx_local=""
 own=""
+web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi
+    if [ -n "$web_own" ]; then
+        docker run --rm -v "$web_own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/* /own/.[!.]*' >/dev/null 2>&1 || true
+        rmdir "$web_own" 2>/dev/null || true
+    fi
     # The filter wrote its starter file here as root; a container removes it.
     if [ -n "$own" ]; then
         docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
@@ -331,7 +337,7 @@ note "starting maia-web at /mail and /hosted-mail"
 # The password reaches this container as a file, the way a Docker secret would.
 secret=$(mktemp)
 printf '%s\n' "$pass" >"$secret"
-docker run -d --name "$web" --network "$net" -p 127.0.0.1::80 \
+docker run -d --name "$web" --network "$net" -p 127.0.0.1::80 -p 127.0.0.1::443 \
     -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" \
     -v "$secret:/run/secrets/maia-db-password:ro" \
     -e MAIA_DB_PASSWORD_FILE=/run/secrets/maia-db-password \
@@ -389,6 +395,127 @@ for path in mail hosted-mail; do
         fail "/$path should show \"$want\""
     fi
 done
+
+# --- the same site over HTTPS, straight from maia-web -------------------------------
+tls_port=$(docker port "$web" 443/tcp | head -n 1 | sed 's/.*://')
+tls_base="https://127.0.0.1:$tls_port"
+if page=$(curl -ksS "$tls_base/mail/login.php") && grep -q 'id="loginform"' <<<"$page"; then
+    ok "port 443 serves the login form over HTTPS"
+else
+    fail "no login form over HTTPS on port 443"
+    docker logs "$web" 2>&1 | grep -i -e 'https' -e 'certificate' -e 'ssl' | tail -n 8
+fi
+got=$(curl -ks -o /dev/null -w '%{http_code} %{redirect_url}' "$tls_base/")
+case "$got" in
+    30?\ "$tls_base/mail/") ok "over HTTPS, / redirects to /mail/ on the same port, still HTTPS" ;;
+    *) fail "over HTTPS / should redirect to $tls_base/mail/, got: $got" ;;
+esac
+# Maia marks its session cookie "Secure" when PHP sees the request as HTTPS.
+# A page that needs a login starts the session (and sends the visitor on to
+# the login page).
+session_cookie() { curl -ksS -o /dev/null -D - "$@" | tr -d '\r' | grep -i '^set-cookie:' || true; }
+secure_cookie() { grep -qi '; *secure' <<<"$(session_cookie "$@")"; }
+if [ -z "$(session_cookie "$base/mail/welcome.php")" ]; then
+    fail "welcome.php, asked for without a login, sets no session cookie to look at"
+fi
+if secure_cookie "$tls_base/mail/welcome.php"; then
+    ok "over HTTPS the session cookie is marked Secure"
+else
+    fail "over HTTPS the session cookie is not marked Secure"
+fi
+if secure_cookie "$base/mail/welcome.php"; then
+    fail "over plain HTTP the session cookie is marked Secure"
+elif secure_cookie -H 'X-Forwarded-Proto: https' "$base/mail/welcome.php"; then
+    ok "over plain HTTP it is not, unless a reverse proxy says the visitor came by HTTPS"
+else
+    fail "behind a reverse proxy (X-Forwarded-Proto: https) the session cookie is not marked Secure"
+fi
+served=$(openssl s_client -connect "127.0.0.1:$tls_port" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//') || true
+web_log=$(docker logs "$web" 2>&1)
+if [ -n "$served" ] && grep -q -F "$served" <<<"$web_log"; then
+    ok "the certificate is self-signed, and the log has the fingerprint a browser would show"
+else
+    fail "the served certificate's fingerprint ($served) is not in the log"
+fi
+if grep -q 'will be a different one after the container is re-created' <<<"$web_log"; then
+    ok "without a folder to keep it in, the log says the certificate will not last"
+else
+    fail "a maia-web without its folder does not say that the certificate is temporary"
+fi
+
+if [ "$kind" = maia-database ]; then
+    # With the folder (/opt/maia/web on a real host): the certificate is kept
+    # there, and a certificate of your own in it is used.
+    web_own=$(mktemp -d)
+    chmod 0755 "$web_own"
+    start_web2() {
+        docker rm -f -v "$web2" >/dev/null 2>&1 || true
+        docker run -d --name "$web2" --network "$net" \
+            -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+            -e MAIA_DIR=/opt/maia -e MAIA_BASE_URL=https://mailcp.example.com/maia \
+            -v "$web_own:/etc/maia/web" "${mail_env[@]}" "$WEB_IMAGE" >/dev/null
+        for attempt in $(seq 1 30); do
+            if docker exec "$web2" maia-web-healthcheck 2>/dev/null; then return 0; fi
+            sleep 1
+        done
+        return 1
+    }
+    # served2 FIELD: that field of the certificate web2 serves on port 443.
+    served2() {
+        docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -$1" 2>/dev/null \
+            | sed 's/^[^=]*=//' || true
+    }
+    in_folder() { docker run --rm -v "$web_own:/own" "$PYTHON_IMAGE" sh -c "$1"; }
+
+    start_web2 || fail "a second maia-web, with its folder, did not start"
+    first_print=$(served2 "fingerprint -sha256")
+    names=$(docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName" 2>/dev/null | tr -d '\n') || true
+    if [ -n "$first_print" ] && in_folder 'test -s /own/self-signed.pem && test -s /own/self-signed.key && [ "$(stat -c %a /own/self-signed.key)" = 600 ]' \
+            && grep -q 'new file /opt/maia/web/self-signed.pem' <<<"$(docker logs "$web2" 2>&1)"; then
+        ok "with the folder, the self-signed certificate and its key (mode 600) are kept there, and the log names them"
+    else
+        fail "the self-signed certificate was not kept in the web folder"
+        docker logs "$web2" 2>&1 | grep 'maia:' | tail -n 8
+    fi
+    case "$names" in
+        *DNS:mailcp.example.com*) ok "it carries the name from MAIA_BASE_URL" ;;
+        *) fail "the self-signed certificate's names: '$names'" ;;
+    esac
+    start_web2 || fail "the second maia-web did not start again"
+    if [ -n "$first_print" ] && [ "$(served2 "fingerprint -sha256")" = "$first_print" ]; then
+        ok "a new container on the same folder serves the same certificate"
+    else
+        fail "a new container made a new certificate: $(served2 "fingerprint -sha256") in place of $first_print"
+    fi
+
+    cp "$certs/server.crt" "$web_own/fullchain.pem"
+    cp "$certs/server.key" "$web_own/privkey.pem"
+    chmod 0600 "$web_own/privkey.pem"
+    real_print=$(openssl x509 -in "$certs/server.crt" -noout -fingerprint -sha256 | sed 's/^[^=]*=//')
+    docker restart "$web2" >/dev/null
+    for attempt in $(seq 1 30); do docker exec "$web2" maia-web-healthcheck 2>/dev/null && break; sleep 1; done
+    if [ "$(served2 "fingerprint -sha256")" = "$real_print" ] \
+            && grep -q 'HTTPS with your certificate, /opt/maia/web/fullchain.pem' <<<"$(docker logs "$web2" 2>&1)"; then
+        ok "fullchain.pem and privkey.pem in the folder are served after a restart, and the log says so"
+    else
+        fail "the certificate from the folder is not the one served"
+        docker logs "$web2" 2>&1 | grep 'maia:' | tail -n 6
+    fi
+
+    # A key that does not belong to the certificate: HTTPS and the rest of the
+    # site must go on, with the self-signed certificate and a clear message.
+    cp "$certs/ca.key" "$web_own/privkey.pem"
+    docker restart "$web2" >/dev/null
+    for attempt in $(seq 1 30); do docker exec "$web2" maia-web-healthcheck 2>/dev/null && break; sleep 1; done
+    if [ "$(served2 "fingerprint -sha256")" = "$first_print" ] \
+            && grep -q 'are not a certificate and its' <<<"$(docker logs "$web2" 2>&1)"; then
+        ok "with a key that does not fit, the self-signed certificate is served again and the log says why"
+    else
+        fail "a mismatched key: served $(served2 "fingerprint -sha256"), self-signed is $first_print"
+        docker logs "$web2" 2>&1 | grep 'maia:' | tail -n 6
+    fi
+    docker rm -f -v "$web2" >/dev/null 2>&1 || true
+fi
 
 for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/smtp.php; do
     got=$(status "$base/mail/$denied")

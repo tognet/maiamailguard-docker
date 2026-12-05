@@ -144,6 +144,7 @@ def main():
         ("Memory ceiling for the mail filter", ENTER),
         ("Messages filtered at the same time", ENTER),
         ("Public name of the web interface", "mailcp.example.net" + ENTER),
+        ("The web interface on port 6141", ENTER),          # open, for a new installation
         ("How people log in", ENTER),
         ("IMAP server", ENTER),
         ("Login name", ENTER),
@@ -181,6 +182,10 @@ def main():
         ok("the web interface's host name becomes its full address")
     else:
         fail(f"MAIA_BASE_URL is {got.get('MAIA_BASE_URL')}")
+    if got.get("MAIA_WEB_HTTPS_LISTEN") == "0.0.0.0:6141" and "https://mailcp.example.net:6141/maia/login.php?super=register" in drawn:
+        ok("Enter at the question about port 6141 opens it, and the next steps give the address there")
+    else:
+        fail(f"MAIA_WEB_HTTPS_LISTEN is {got.get('MAIA_WEB_HTTPS_LISTEN')}, or the next steps lack the address on port 6141")
     zone = got.get("TZ", "")
     if zone.startswith("Europe/B"):
         ok(f"the time zone picked from the region and city lists is written: {zone}")
@@ -208,6 +213,7 @@ def main():
         ("Memory ceiling for the mail filter", ENTER),
         ("Messages filtered at the same time", ENTER),
         ("Public name of the web interface", ENTER),
+        ("The web interface on port 6141", ENTER),
         ("How people log in", ENTER),
         ("IMAP server", ENTER),
         ("Login name", ENTER),
