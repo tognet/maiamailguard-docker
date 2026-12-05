@@ -6,6 +6,10 @@
 #                                        default is kept
 #   /etc/spamassassin/10_maia_bayes.cf   SpamAssassin's Bayes data in the Maia
 #                                        database (unless MAIA_BAYES_SQL=0)
+#   /etc/spamassassin/10_maia_txrep.cf   SpamAssassin's sender reputation
+#                                        (TxRep) in the Maia database (unless
+#                                        MAIA_TXREP_SQL=0)
+#   /etc/spamassassin/maia.pre           loads the plugins the above need
 #
 # Your own maia.local.conf (plain Perl assignments, e.g. $report_options = 0;)
 # is appended to maia.conf, so it overrides everything else. It is looked for
@@ -24,6 +28,8 @@ my $target     = '/etc/maia/maia.conf';
 my $local      = local_file($folder, 'maia.local.conf', 'maia.local.conf');
 my $local_hint = host_path("/etc/maia/$folder/maia.local.conf");
 my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
+my $txrep_file = '/etc/spamassassin/10_maia_txrep.cf';
+my $pre_file   = '/etc/spamassassin/maia.pre';
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {
@@ -123,19 +129,18 @@ write_private($target,
 # there is what lets the scripts that learn (here) and the filter that scores
 # (another container) share it. SpamAssassin reads this file before local.cf,
 # so a local.cf of your own can still override any line.
+# Without an override SpamAssassin files its data under the Unix account it
+# runs as, which upstream names "maia". Every scanner and this container must
+# agree on the name; it serves Bayes and the sender reputation alike.
+my $bayes_user = env_value('MAIA_BAYES_USER', 'maia');
+die "maia: MAIA_BAYES_USER may only contain letters, digits and . _ \@ -\n"
+    unless $bayes_user =~ /^[A-Za-z0-9._\@-]+$/;
+# In SpamAssassin's configuration "#" starts a comment unless escaped.
+(my $sa_pass = $db_pass) =~ s/#/\\#/g;
+(my $sa_user = $db_user) =~ s/#/\\#/g;
+
 if (env_bool('MAIA_BAYES_SQL', 1)) {
-    # Without an override SpamAssassin files Bayes data under the Unix account
-    # it runs as, which upstream names "maia". Every scanner and this container
-    # must agree on the name.
-    my $bayes_user = env_value('MAIA_BAYES_USER', 'maia');
-    die "maia: MAIA_BAYES_USER may only contain letters, digits and . _ \@ -\n"
-        unless $bayes_user =~ /^[A-Za-z0-9._\@-]+$/;
-
     my $module = $db_type eq 'mysql' ? 'MySQL' : 'PgSQL';
-    # In SpamAssassin's configuration "#" starts a comment unless escaped.
-    (my $sa_pass = $db_pass) =~ s/#/\\#/g;
-    (my $sa_user = $db_user) =~ s/#/\\#/g;
-
     write_private($bayes_file, join("\n",
         '# Generated at container start by maia-write-conf (MAIA_BAYES_SQL, MAIA_BAYES_USER).',
         'use_bayes 1',
@@ -144,7 +149,46 @@ if (env_bool('MAIA_BAYES_SQL', 1)) {
         "bayes_sql_username $sa_user",
         "bayes_sql_password $sa_pass",
         "bayes_sql_override_username $bayes_user",
+        # Old Bayes data is removed by maia-cron's schedule, once a night.
+        # SpamAssassin must not start that clean-up by itself in the middle
+        # of scanning a message, where it holds the message up.
+        'bayes_auto_expire 0',
         ''));
 } elsif (-e $bayes_file) {
     unlink($bayes_file) or die "maia: cannot remove $bayes_file: $!\n";
+}
+
+# --- SpamAssassin: sender reputation (TxRep) in the Maia database ------------
+# TxRep remembers what scores each sender's mail has had and pulls a new
+# message's score toward that history. Kept in the database, the filter and
+# the scripts that learn from confirmed mail share it, as with Bayes. The
+# table is not part of upstream's schema; maia-db-init creates it. Its old
+# entries are removed by maia-cron (MAIA_TXREP_EXPIRE_DAYS).
+my @plugins;
+if (env_bool('MAIA_TXREP_SQL', 1)) {
+    write_private($txrep_file, join("\n",
+        '# Generated at container start by maia-write-conf (MAIA_TXREP_SQL, MAIA_BAYES_USER).',
+        'use_txrep 1',
+        'txrep_factory Mail::SpamAssassin::SQLBasedAddrList',
+        "user_awl_dsn $dsn",
+        "user_awl_sql_username $sa_user",
+        "user_awl_sql_password $sa_pass",
+        'user_awl_sql_table txrep',
+        "user_awl_sql_override_username $bayes_user",
+        ''));
+    push @plugins, 'Mail::SpamAssassin::Plugin::TxRep';
+} elsif (-e $txrep_file) {
+    unlink($txrep_file) or die "maia: cannot remove $txrep_file: $!\n";
+}
+
+# Plugins have to be loaded from a .pre file: SpamAssassin reads those before
+# its rules, and the rules that belong to a plugin are skipped when the plugin
+# is not there yet.
+if (@plugins) {
+    write_private($pre_file, join("\n",
+        '# Generated at container start by maia-write-conf.',
+        (map { "loadplugin $_" } @plugins),
+        ''));
+} elsif (-e $pre_file) {
+    unlink($pre_file) or die "maia: cannot remove $pre_file: $!\n";
 }

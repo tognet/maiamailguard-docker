@@ -90,19 +90,82 @@ maia_has_settings() {
     grep -q -v -E '^[[:space:]]*([#;].*)?$' "$1" 2>/dev/null
 }
 
-# maia_spamassassin_local
-#   maia-cron and maia-scan: your own SpamAssassin settings, local.cf in the
-#   shared spamassassin folder. The file may be root-only on the host; the copy
-#   is readable by the maia user. SpamAssassin reads it after the generated
-#   Bayes settings, so its lines win.
-maia_spamassassin_local() {
+# maia_spamassassin_files
+#   maia-cron and maia-scan: your own SpamAssassin files. Every .cf (settings
+#   and rules), .pre (which plugins are loaded) and .pm (plugins) in the shared
+#   spamassassin folder is copied to /etc/spamassassin, where SpamAssassin
+#   reads it.
+#
+#   - A file of yours replaces the image's file of the same name; the log
+#     names it. When your file is gone again, the image's comes back.
+#   - The files this image writes itself keep their names to themselves.
+#   - The files may be root-only on the host; the copies are readable by the
+#     maia user.
+#   - Afterwards SpamAssassin is asked what it makes of the result
+#     (spamassassin --lint). Its complaints go to the log; the container
+#     starts all the same, with whatever SpamAssassin could read.
+maia_spamassassin_files() {
     maia_populate spamassassin local.cf
-    _maia_sa=$(maia_local spamassassin local.cf spamassassin-local.cf)
-    [ -n "$_maia_sa" ] || return 0
-    install -o root -g maia -m 0640 "$_maia_sa" /etc/spamassassin/local.cf
-    if maia_has_settings "$_maia_sa"; then
-        echo "maia: using your SpamAssassin settings, $(maia_host_path "$_maia_sa")" >&2
+    _maia_sa_dir=${MAIA_ETC_DIR:-/etc/maia}/spamassassin
+    _maia_sa_dist=/usr/share/maia/spamassassin-dist
+    _maia_sa_list=/etc/spamassassin/.maia-yours
+    _maia_sa_lint=0
+
+    # Take back what the last start put there, so that a file removed from
+    # the folder is removed here too.
+    if [ -f "$_maia_sa_list" ]; then
+        while IFS= read -r _maia_sa_name; do
+            [ -n "$_maia_sa_name" ] || continue
+            rm -f "/etc/spamassassin/$_maia_sa_name"
+            if [ -f "$_maia_sa_dist/$_maia_sa_name" ]; then
+                cp -p "$_maia_sa_dist/$_maia_sa_name" "/etc/spamassassin/$_maia_sa_name"
+            fi
+        done <"$_maia_sa_list"
     fi
+    : >"$_maia_sa_list"
+
+    for _maia_sa in "$_maia_sa_dir"/*.cf "$_maia_sa_dir"/*.pre "$_maia_sa_dir"/*.pm; do
+        [ -f "$_maia_sa" ] || continue
+        _maia_sa_name=${_maia_sa##*/}
+        case "$_maia_sa_name" in
+            10_maia_*.cf | maia.pre)
+                echo "maia: $(maia_host_path "$_maia_sa") is not used: this image writes a file of that name itself" >&2
+                continue ;;
+            *[!A-Za-z0-9._-]* | .*)
+                echo "maia: $(maia_host_path "$_maia_sa") is not used: file names here may hold letters, digits and . _ - only" >&2
+                continue ;;
+        esac
+        install -o root -g maia -m 0640 "$_maia_sa" "/etc/spamassassin/$_maia_sa_name"
+        echo "$_maia_sa_name" >>"$_maia_sa_list"
+        # The starter local.cf holds only comments: nothing to report.
+        if [ "$_maia_sa_name" = local.cf ] && ! maia_has_settings "$_maia_sa"; then
+            continue
+        fi
+        _maia_sa_lint=1
+        if [ "$_maia_sa_name" != local.cf ] && [ -f "$_maia_sa_dist/$_maia_sa_name" ]; then
+            echo "maia: using your $(maia_host_path "$_maia_sa") in place of the image's $_maia_sa_name" >&2
+        else
+            echo "maia: using your SpamAssassin file $(maia_host_path "$_maia_sa")" >&2
+        fi
+    done
+
+    # A local.cf mounted by itself, from before the folders existed.
+    if [ ! -f "$_maia_sa_dir/local.cf" ] && [ -f "${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" ]; then
+        install -o root -g maia -m 0640 "${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" /etc/spamassassin/local.cf
+        echo local.cf >>"$_maia_sa_list"
+        _maia_sa_lint=1
+        echo "maia: using your SpamAssassin settings, ${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" >&2
+    fi
+
+    if [ "$_maia_sa_lint" = 1 ] && [ "${MAIA_SA_LINT:-1}" != 0 ]; then
+        if ! _maia_sa_out=$(setpriv --reuid=maia --regid=maia --init-groups \
+                env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+                spamassassin --lint 2>&1); then
+            printf '%s\n' "$_maia_sa_out" | sed 's/^/maia: spamassassin --lint: /' >&2
+            echo "maia: SpamAssassin has complaints about its configuration with your files (above). It runs with what it could read." >&2
+        fi
+    fi
+    return 0
 }
 
 # maia_db_env

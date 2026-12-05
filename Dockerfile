@@ -413,6 +413,15 @@ RUN set -eux; \
     perl -I/usr/local/lib/maia -MMaiaMail -e 1; \
     command -v sa-learn
 
+# One script of this image's own beside upstream's: the weekly clean-up of
+# SpamAssassin's sender reputation.
+COPY perl/maia-txrep-expire.pl /var/lib/maia/scripts/maia-txrep-expire.pl
+RUN set -eux; \
+    chmod 0755 /var/lib/maia/scripts/maia-txrep-expire.pl; \
+    perl -c /var/lib/maia/scripts/maia-txrep-expire.pl; \
+    # SpamAssassin can do what the generated settings ask of it.
+    perl -MMail::SpamAssassin::Plugin::TxRep -MMail::SpamAssassin::SQLBasedAddrList -e 1
+
 # ---------------------------------------------------------------------------
 # maia-cron: Maia's maintenance scripts on a schedule
 # ---------------------------------------------------------------------------
@@ -441,6 +450,10 @@ RUN set -eux; \
     # The stock schedule is one cron accepts.
     crontab -u root /usr/share/maia/local/cron/crontab; \
     crontab -u root -r; \
+    # SpamAssassin's files as this image has them. A file of your own may take
+    # the place of one of these; when yours is gone, this copy comes back.
+    install -d /usr/share/maia/spamassassin-dist; \
+    find /etc/spamassassin -maxdepth 1 -type f -exec cp -p {} /usr/share/maia/spamassassin-dist/ \; ; \
     # Compile the scheduled scripts against the installed modules (no database needed).
     cd /var/lib/maia/scripts; \
     for s in maiadbtool.pl expire-quarantine-cache.pl stats-snapshot.pl process-quarantine.pl \
@@ -463,6 +476,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
 #                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
 #                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#   pyzor          the Pyzor client SpamAssassin runs for each message
 #   ClamAV         clamd and freshclam
 #   unpackers      for looking inside attachments
 #   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
@@ -476,7 +490,7 @@ RUN set -eux; \
         libmime-tools-perl libnet-server-perl libarchive-zip-perl \
         libconvert-tnef-perl libconvert-uulib-perl libunix-syslog-perl \
         libmail-spf-perl libmail-dkim-perl libnet-cidr-lite-perl \
-        libencode-detect-perl libwww-perl razor \
+        libencode-detect-perl libwww-perl razor pyzor \
         clamav-daemon clamav-freshclam \
         file bzip2 cpio lzop cabextract \
         gpg gpg-agent curl; \
@@ -491,7 +505,8 @@ RUN set -eux; \
     install -d -o clamav -g clamav -m 0755 /var/lib/clamav /run/clamav; \
     # maiad unpacks each message here; clamd reads it through the clamav group.
     install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
-    install -d -o maia -g maia -m 0755 /var/lib/maia/.razor; \
+    install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
+    command -v pyzor; \
     # sa-update verifies rule updates against SpamAssassin's signing key.
     if [ -f /usr/share/spamassassin/GPG.KEY ]; then \
         sa-update --import /usr/share/spamassassin/GPG.KEY; \
@@ -505,6 +520,7 @@ COPY --from=source /src/linux/cfg_tpl/maiad.conf.tmpl /usr/share/maia/maiad.conf
 # Rules that let SpamAssassin score ClamAV's junk-mail signatures (as upstream
 # installs them).
 COPY --from=source /src/files/clamav.cf /src/files/sanesecurity.cf /etc/spamassassin/
+COPY scan/10_maia_pyzor.cf /etc/spamassassin/10_maia_pyzor.cf
 
 COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
@@ -527,7 +543,14 @@ RUN set -eux; \
     head -n 1 /var/lib/maia/maiad; \
     perl -T -c /var/lib/maia/maiad; \
     command -v clamd freshclam sa-update; \
-    clamd --version
+    clamd --version; \
+    chmod 0644 /etc/spamassassin/10_maia_pyzor.cf; \
+    # SpamAssassin's files as this image has them. A file of your own may take
+    # the place of one of these; when yours is gone, this copy comes back.
+    install -d /usr/share/maia/spamassassin-dist; \
+    find /etc/spamassassin -maxdepth 1 -type f -exec cp -p {} /usr/share/maia/spamassassin-dist/ \; ; \
+    # SpamAssassin reads this image's own settings without complaint.
+    spamassassin --lint
 
 # Mail in from your mail server (LMTP).
 EXPOSE 10024
