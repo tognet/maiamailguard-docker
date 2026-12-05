@@ -123,7 +123,7 @@ docker compose exec -T maia-scan sh -c '
         echo "$name ${pss:-0} ${rss:-0} ${size:-0}"
     done | awk "
         { n[\$1]++; pss[\$1] += \$2; if (\$3 > rss[\$1]) rss[\$1] = \$3; if (\$4 > size[\$1]) size[\$1] = \$4 }
-        END { for (k in n) if (pss[k] > 10240) printf \"  %-10s %2d process(es): %5d MB in all, shared pages counted once; the largest has %4d MB resident and %4d MB addressed\\n\", k, n[k], pss[k] / 1024, rss[k] / 1024, size[k] / 1024 }"'
+        END { for (k in n) if (rss[k] > 10240) printf \"  %-10s %2d process(es); the largest has %4d MB resident and %4d MB addressed%s\\n\", k, n[k], rss[k] / 1024, size[k] / 1024, (pss[k] > 0 ? sprintf(\"; %d MB in all, shared pages counted once\", pss[k] / 1024) : \"\") }"'
 maiad_processes=$(docker compose exec -T maia-scan sh -c 'n=0; for p in /proc/[0-9]*; do case "$(cat "$p/comm" 2>/dev/null)" in maiad*) n=$((n + 1)) ;; esac; done; echo $n' | tr -d '[:space:]')
 if [ "$maiad_processes" = 9 ]; then
     echo "ok   - maiad runs its master and the default 8 processes"

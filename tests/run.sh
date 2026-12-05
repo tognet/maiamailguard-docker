@@ -753,12 +753,15 @@ SQL
     failures_now() { docker exec "$scan" sh -c 'head -n 1 /run/maia/failures 2>/dev/null' | tr -d '[:space:]'; }
     before=$(maiad_master)
     docker exec "$scan" chmod 000 /run/clamav/clamd.ctl
-    if lmtp --kind clean --subject "Maia failing 1" >/dev/null 2>&1; then
-        fail "a message was accepted although maiad cannot reach clamd"
+    answer=$(lmtp --kind clean --subject "Maia failing 1" 2>&1) || true
+    if grep -q '^answer: 45' <<<"$answer"; then
+        ok "a message maiad cannot scan is refused for now, for the mail server to try again: ${answer#answer: }"
+    else
+        fail "with clamd out of maiad's reach the message got: $answer"
     fi
     sleep 1
     if [ "$(failures_now)" = 1 ]; then
-        ok "a message maiad cannot process is refused for now, and counted from its log"
+        ok "and it is counted from maiad's log"
     else
         fail "after one failed message the count is '$(failures_now)'"
         docker logs "$scan" 2>&1 | grep -i -e trouble -e 'failing 1' | tail -n 5
