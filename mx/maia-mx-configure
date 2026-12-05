@@ -88,7 +88,7 @@ host_ok "$scan_host" || die "MAIA_SCAN_HOST ('$scan_host') is not a host name"
 port_ok "$scan_port" || die "MAIA_SCAN_PORT ('$scan_port') is not a port number"
 # Messages handed to the filter at the same time: one fewer than the filter
 # has processes, so its health check always finds one free.
-scan_processes=${MAIA_SCAN_PROCESSES:-3}
+scan_processes=${MAIA_SCAN_PROCESSES:-8}
 case "$scan_processes" in
     "" | *[!0-9]*) die "MAIA_SCAN_PROCESSES must be a whole number (got '$scan_processes')" ;;
 esac

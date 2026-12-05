@@ -1,12 +1,30 @@
 #!/bin/sh
-# Container health check for the mail filter: clamd answers on its socket and
-# maiad greets on port 10024.
-exec perl -MIO::Socket::UNIX -MIO::Socket::INET -e '
-    my $clamd = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or exit 1;
-    print $clamd "PING\n";
-    my $pong = <$clamd>;
-    exit 1 unless defined $pong && $pong =~ /PONG/;
-    my $maiad = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => 10024, Timeout => 5) or exit 1;
-    my $greeting = <$maiad>;
-    print $maiad "QUIT\r\n";
-    exit(defined $greeting && $greeting =~ /^220/ ? 0 : 1);'
+# Docker's health check for the mail filter. It does no probing of its own:
+# maia-scan-run probes clamd and maiad once a minute and watches maiad's log,
+# and writes what it finds to /run/maia/health. This reports that.
+#
+# Healthy when the last probe was good and recent, and maiad is not failing
+# message after message.
+dir=${MAIA_RUN_DIR:-/run/maia}
+if [ ! -s "$dir/health" ]; then
+    echo "the filter is still starting"
+    exit 1
+fi
+read -r state when reason <"$dir/health"
+now=$(date +%s)
+if [ "$state" != ok ]; then
+    echo "${reason:-the filter does not answer}"
+    exit 1
+fi
+if [ $((now - when)) -gt 200 ]; then
+    echo "the filter has not been checked for $((now - when)) seconds"
+    exit 1
+fi
+failures=0
+[ -s "$dir/failures" ] && read -r failures <"$dir/failures"
+if [ "${failures:-0}" -ge 3 ]; then
+    echo "maiad failed on its last $failures messages: $(sed -n 2p "$dir/failures")"
+    exit 1
+fi
+echo "clamd and maiad answer"
+exit 0

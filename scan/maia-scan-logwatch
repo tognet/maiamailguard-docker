@@ -1,0 +1,65 @@
+#!/usr/bin/perl
+# maia-scan-logwatch
+#
+# maiad's log passes through here on its way to the container log. Every line
+# goes on unchanged; besides that, this keeps count of how many messages in a
+# row maiad has failed to process, for maia-scan-run to act on.
+#
+#   a failed message    a line maiad writes when a task dies: "TROUBLE in
+#                       check_mail", "TROUBLE in process_request", "TROUBLE:
+#                       451", or "Child task exceeded N seconds". Several such
+#                       lines about one task count once.
+#   a finished message  maiad's "Passed ..." or "Blocked ..." line. It sets
+#                       the count back to zero.
+#   maiad starting      also sets the count back to zero.
+#
+# There is no time window: the count says how many messages have failed since
+# the last one that went through, however long that took.
+#
+# Written to MAIA_RUN_DIR (default /run/maia):
+#   failures   the count, and below it the last failure line
+#   passed     touched whenever a message goes through
+use strict;
+use warnings;
+
+my $dir      = $ENV{MAIA_RUN_DIR} || '/run/maia';
+my $failures = 0;
+my $last_task = '';
+my $last_line = '';
+
+sub save {
+    my $tmp = "$dir/failures.$$";
+    open(my $out, '>', $tmp) or return;
+    print $out "$failures\n$last_line\n";
+    close($out);
+    rename($tmp, "$dir/failures");
+}
+
+$| = 1;
+select(STDERR);
+$| = 1;
+save();
+
+while (my $line = <STDIN>) {
+    print STDERR $line;
+    # "Dec  5 00:01:02 host maiad[123]: (00123-01) text"; the task in brackets
+    # is missing on lines that belong to no message.
+    my ($task, $text) = $line =~ /\]: (?:\(([^)]*)\) )?(.*)$/s ? ($1, $2) : (undef, $line);
+    if ($text =~ /^starting\.\s/) {
+        ($failures, $last_task, $last_line) = (0, '', '');
+        save();
+    } elsif ($text =~ /^(?:Passed|Blocked) /) {
+        if (open(my $touch, '>', "$dir/passed")) { close($touch); }
+        if ($failures) {
+            ($failures, $last_task, $last_line) = (0, '', '');
+            save();
+        }
+    } elsif ($text =~ /TROUBLE in (?:check_mail|process_request|child_init_hook)|\bTROUBLE: 451 |^Child task exceeded \d+ seconds/) {
+        next if defined $task && $task ne '' && $task eq $last_task;
+        $failures++;
+        $last_task = defined $task ? $task : '';
+        chomp(my $shown = $text);
+        $last_line = substr($shown, 0, 300);
+        save();
+    }
+}
