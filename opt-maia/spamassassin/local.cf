@@ -59,6 +59,12 @@
 #use_razor2 0
 #use_pyzor 0
 #
+# DCC is a third such network. It is not in the images we publish, because of
+# its license. To have it, build your own with MAIA_BUILD_DCC=1 in .env; see
+# "DCC" in the README. These lines do nothing in an image without it.
+#score DCC_CHECK 2.2               # default 1.1
+#use_dcc 0
+#
 # Bayes, at its most and least certain.
 #score BAYES_99 4.5                # default 3.8
 #score BAYES_00 -2.5               # default -1.5

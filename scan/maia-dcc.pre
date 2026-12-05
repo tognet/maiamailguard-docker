@@ -1,0 +1,2 @@
+# Installed in maia-scan images that were built with DCC (MAIA_BUILD_DCC=1).
+loadplugin Mail::SpamAssassin::Plugin::DCC
