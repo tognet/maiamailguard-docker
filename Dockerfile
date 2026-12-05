@@ -21,7 +21,9 @@
 
 ARG DEBIAN_TAG=trixie-slim
 
-# Upstream source, pinned to a commit. Override with --build-arg MAIA_REF=<sha|branch>.
+# Upstream source, pinned to a commit. Override with --build-arg, or with
+# MAIA_REPO and MAIA_REF in .env when building through Docker Compose. The same
+# two values are shown, commented out, in .env.example: change them together.
 ARG MAIA_REPO=https://github.com/einheit/maia_mailguard_1.05
 ARG MAIA_REF=f896b1e92a17f986ba386729b7e7e6ed736a1a60
 

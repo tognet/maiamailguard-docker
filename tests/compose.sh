@@ -146,6 +146,50 @@ else
     fail "examples/compose.override.yaml is not accepted by Docker Compose"
 fi
 
+# Where Maia's source comes from. .env.example shows the Dockerfile's own
+# values, commented out, and Docker Compose hands MAIA_REPO and MAIA_REF to
+# the build only when .env has them.
+for name in MAIA_REPO MAIA_REF; do
+    in_dockerfile=$(sed -n "s/^ARG $name=//p" "$root/Dockerfile" | head -n 1)
+    in_example=$(sed -n "s/^#$name=//p" "$root/.env.example" | head -n 1)
+    if [ -n "$in_dockerfile" ] && [ "$in_dockerfile" = "$in_example" ]; then
+        ok ".env.example shows the Dockerfile's $name"
+    else
+        fail ".env.example shows $name as '$in_example', the Dockerfile has '$in_dockerfile'"
+    fi
+done
+build_args() { compose "$1" --profile '*' config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+seen = sorted({json.dumps(s.get("build", {}).get("args") or {}, sort_keys=True) for s in services.values()})
+print(len(services), " ".join(seen))'; }
+dir=$(make_host check-source-default "$root/.env.example")
+got=$(build_args "$dir")
+if [ "$got" = "5 {}" ]; then
+    ok "without MAIA_REPO and MAIA_REF in .env, no image is given a source of its own"
+else
+    fail "without MAIA_REPO and MAIA_REF in .env the builds are given: $got"
+fi
+dir=$(make_host check-source-fork "$root/.env.example")
+printf 'MAIA_REPO=https://example.invalid/fork\nMAIA_REF=0123abc\n' >>"$dir/.env"
+got=$(build_args "$dir")
+if [ "$got" = '5 {"MAIA_REF": "0123abc", "MAIA_REPO": "https://example.invalid/fork"}' ]; then
+    ok "MAIA_REPO and MAIA_REF in .env reach the build of every image"
+else
+    fail "MAIA_REPO and MAIA_REF in .env give the builds: $got"
+fi
+dir=$(make_host check-source-kept)
+setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \
+    || fail "maia-setup for a host built from a fork"
+printf 'MAIA_REPO=https://example.invalid/fork\nMAIA_REF=0123abc\n' >>"$dir/.env"
+# Run again with a changed answer, so that .env is written anew.
+setup_host "$dir" MAIA_MX_HOSTNAME=mx2.example.com >/dev/null 2>&1 || fail "maia-setup run again on that host"
+if grep -q -x 'MAIA_MX_HOSTNAME=mx2.example.com' "$dir/.env" && grep -q -x 'MAIA_REPO=https://example.invalid/fork' "$dir/.env" && grep -q -x 'MAIA_REF=0123abc' "$dir/.env"; then
+    ok "maia-setup, run again, keeps MAIA_REPO and MAIA_REF"
+else
+    fail "maia-setup, run again, drops MAIA_REPO or MAIA_REF from .env"
+fi
+
 # --- 2. everything on one host ---------------------------------------------------------
 note "compose.yaml on one host"
 one=$(make_host one "$root/.env.example")
