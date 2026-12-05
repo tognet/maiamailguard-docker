@@ -1465,7 +1465,7 @@ fi
     if here web && [ "$https_open" = 1 ]; then
         echo "  $_n. Before real use: put a reverse proxy with a real certificate in front"
         echo "     of the web interface, then close port $https_port by running this tool again."
-        echo "     The README has both, in its second part."
+        echo "     The README has both, in its third part."
     fi
     echo
     echo "Your own files (templates, extra settings) are in $maia_dir; the README"
