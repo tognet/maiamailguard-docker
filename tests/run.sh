@@ -19,6 +19,8 @@ kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres}
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
+# A maia-scan image built with MAIA_BUILD_DCC=1, if there is one to test.
+SCAN_DCC_IMAGE=${SCAN_DCC_IMAGE:-}
 MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
@@ -34,6 +36,7 @@ sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
 scan2=maia-test-$kind-scan2
 scan3=maia-test-$kind-scan3
+scan_dcc=maia-test-$kind-scan-dcc
 mx=maia-test-$kind-mx
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
@@ -56,7 +59,7 @@ signatures=""
 mx_local=""
 own=""
 cleanup() {
-    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$scan_dcc" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -721,6 +724,17 @@ if [ "$kind" = maia-database ] && [ "$(date -u +%H%M)" -lt 2355 ]; then
         -e MAIA_SCAN_RESTART_AT="$nightly_at" "$SCAN_IMAGE" >/dev/null
 fi
 
+# And, where an image with DCC built in was made, a filter from that image.
+dcc_tested=0
+if [ "$kind" = maia-database ] && [ -n "$SCAN_DCC_IMAGE" ]; then
+    if docker image inspect "$SCAN_DCC_IMAGE" >/dev/null 2>&1; then
+        dcc_tested=1
+        docker run -d --name "$scan_dcc" --network "$net" "${scan_env[@]}" "$SCAN_DCC_IMAGE" >/dev/null
+    else
+        echo "note - there is no image $SCAN_DCC_IMAGE (its build failed or was left out), so DCC is not tested"
+    fi
+fi
+
 scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
@@ -980,6 +994,56 @@ SQL
         docker rm -f -v "$scan3" >/dev/null 2>&1 || true
     else
         echo "note - the nightly restart is tested with maia-database only (and not in the last minutes before midnight UTC)"
+    fi
+
+    # --- DCC, in an image built with it ---------------------------------------------------
+    if docker run --rm --entrypoint sh "$SCAN_IMAGE" -c 'command -v dccproc || ls /var/dcc /etc/spamassassin/*dcc* 2>/dev/null | grep .' >/dev/null 2>&1; then
+        fail "the ordinary filter image has DCC in it"
+    else
+        ok "the ordinary filter image has no DCC in it"
+    fi
+    if [ "$dcc_tested" = 1 ]; then
+        with_dcc() { docker exec "$scan_dcc" "$@"; }
+        # asked: what SpamAssassin, run as maiad's user, says about DCC for one message.
+        asked() {
+            with_dcc sh -c 'printf "%s\n" "From: sender@example.net" "To: admin@example.com" "Subject: a test for DCC" "" \
+                    "This is a test message with enough ordinary words in its body for a checksum." >/tmp/dcc-test.eml
+                setpriv --reuid=maia --regid=maia --init-groups env -i HOME=/var/lib/maia PATH=/usr/local/bin:/usr/bin:/bin \
+                    spamassassin -D dcc -t </tmp/dcc-test.eml 2>&1 | grep "dbg: dcc: "' 2>&1
+        }
+        dcc_socket() { with_dcc test -S /var/dcc/dccifd; }
+        if wait_for_scan "$scan_dcc" && with_dcc dccproc -V >/dev/null 2>&1 \
+                && grep -q 'maia-scan: dccifd started' <<<"$(docker logs "$scan_dcc" 2>&1)" && wait_until 30 dcc_socket; then
+            ok "a filter built with DCC has dccproc, and keeps dccifd running: $(with_dcc dccproc -V 2>&1 | head -n 1)"
+        else
+            fail "the filter built with DCC did not come up with dccifd"
+            docker logs "$scan_dcc" 2>&1 | grep -i -e dcc -e 'maia-scan:' | tail -n 10
+        fi
+        answer=$(asked)
+        if grep -q 'dcc: dccifd is available' <<<"$answer"; then
+            ok "SpamAssassin there asks DCC through dccifd"
+        else
+            fail "SpamAssassin does not find dccifd:"; echo "$answer" | tail -n 8
+        fi
+        echo "note - what DCC answered (it needs UDP port 6277 out to the Internet): $(grep -E 'dcc: (dccifd parsed|dccifd got|check|failed|.*X-DCC)' <<<"$answer" | sed 's/^.*dbg: dcc: //' | tail -n 2 | tr '\n' ';')"
+        # dccifd is stopped: until the supervisor has it back, SpamAssassin
+        # falls back to running dccproc for the message.
+        with_dcc sh -c 'kill "$(cat /run/dcc/dccifd.pid)"' 2>/dev/null || true
+        sleep 1
+        answer=$(asked)
+        if grep -q 'dcc: dccifd is not available' <<<"$answer" && grep -q 'dcc: dccproc is available' <<<"$answer"; then
+            ok "with dccifd gone, SpamAssassin runs dccproc for the message"
+        else
+            fail "without dccifd SpamAssassin did not turn to dccproc:"; echo "$answer" | tail -n 8
+        fi
+        if wait_until 40 dcc_socket && grep -q 'maia-scan: dccifd stopped' <<<"$(docker logs "$scan_dcc" 2>&1)" \
+                && [ "$(docker inspect -f '{{.State.Running}}' "$scan_dcc")" = "true" ]; then
+            ok "dccifd is started again, and the filter kept running meanwhile"
+        else
+            fail "dccifd did not come back after it was stopped"
+            docker logs "$scan_dcc" 2>&1 | grep -i -e dcc | tail -n 8
+        fi
+        docker rm -f -v "$scan_dcc" >/dev/null 2>&1 || true
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates

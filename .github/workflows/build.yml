@@ -49,12 +49,20 @@ jobs:
         id: scan
         run: docker build --target maia-scan -t maia-scan:ci .
 
+      # The filter once more with DCC built in, the way someone can build it
+      # for their own use. DCC's source comes from its authors' site while
+      # building; if that cannot be reached, the tests say that DCC was not
+      # tested and go on.
+      - name: Build maia-scan with DCC
+        continue-on-error: true
+        run: docker build --target maia-scan --build-arg MAIA_BUILD_DCC=1 -t maia-scan-dcc:ci .
+
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
 
       # The project's own database container.
       - name: Test with maia-database
-        run: tests/run.sh maia-database
+        run: SCAN_DCC_IMAGE=maia-scan-dcc:ci tests/run.sh maia-database
 
       # A MariaDB server and a PostgreSQL server that Maia did not set up
       # itself, as when you bring your own. Each runs even if an earlier test

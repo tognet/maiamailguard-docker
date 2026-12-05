@@ -128,7 +128,7 @@ maia_spamassassin_files() {
         [ -f "$_maia_sa" ] || continue
         _maia_sa_name=${_maia_sa##*/}
         case "$_maia_sa_name" in
-            10_maia_*.cf | maia.pre)
+            10_maia_*.cf | maia.pre | maia-*.pre)
                 echo "maia: $(maia_host_path "$_maia_sa") is not used: this image writes a file of that name itself" >&2
                 continue ;;
             *[!A-Za-z0-9._-]* | .*)
