@@ -7,7 +7,10 @@
 #               and SpamAssassin, quarantines in the Maia database, and hands
 #               the rest back to the mail server
 #
-# If any of them stops, everything is stopped and the container exits, so that
+# In an image built with DCC (MAIA_BUILD_DCC=1) there is one more, dccifd,
+# which SpamAssassin can do without and which is simply started again.
+#
+# If any of the others stops, everything is stopped and the container exits, so that
 # Docker's restart policy brings the whole set back. While the filter is away
 # the mail server keeps the mail in its queue.
 #
@@ -105,6 +108,10 @@ request_restart() {
 shutdown() {
     trap '' TERM INT
     rm -f "$restart_flag"
+    if [ -n "${dccifd_loop:-}" ]; then
+        kill -TERM "$dccifd_loop" 2>/dev/null || true
+        kill -TERM "$(cat "$run_dir/dccifd.pid" 2>/dev/null)" 2>/dev/null || true
+    fi
     stop_maiad
     # Give maiad a moment to finish the message it is working on.
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -222,6 +229,29 @@ fi
 # This filter's rule names go into the database at every start (it only adds
 # what is new), so a freshly set up database gets them from here.
 load_rule_names
+
+# --- dccifd, in images built with DCC ---------------------------------------------
+# SpamAssassin asks DCC through this daemon's socket when the socket is there,
+# and otherwise runs the dccproc program once for each message. So dccifd is a
+# convenience and not a part the filter depends on: if it stops, that is
+# logged, it is started again, and the container carries on.
+dccifd_loop=""
+if [ -x /var/dcc/libexec/dccifd ]; then
+    (
+        while :; do
+            rm -f /var/dcc/dccifd
+            /var/dcc/libexec/dccifd -b -h /var/dcc -I maia -R /run/dcc &
+            echo "$!" >"$run_dir/dccifd.pid"
+            status=0
+            wait "$!" || status=$?
+            echo "maia-scan: dccifd stopped (status $status); until it is back, SpamAssassin runs dccproc for each message" >&2
+            rm -f /var/dcc/dccifd "$run_dir/dccifd.pid"
+            sleep 10
+        done
+    ) &
+    dccifd_loop=$!
+    log "dccifd started: SpamAssassin asks DCC through it"
+fi
 
 # --- maiad ---------------------------------------------------------------------------
 # maiad_left: the process IDs of maiad processes that are still there.

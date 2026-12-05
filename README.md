@@ -535,6 +535,40 @@ only when they are in `.env`; without them nothing changes.
 
 - With plain `docker build`, pass the same two as `--build-arg`.
 
+### DCC
+
+DCC, the Distributed Checksum Clearinghouse, recognizes bulk mail much as
+Razor and Pyzor do. It is not in these images and will not be in published
+ones, because its license does not allow that; Debian has no package of it
+either. Built on your own host it is yours to use within its license, so
+read that first: <https://www.dcc-servers.net/dcc/LICENSE>. As its authors
+put it on their site, it is free for organizations that filter mail for
+their own users, Internet providers included, and not for those who sell
+filtering to others.
+
+To have it, add one line to `.env` and build:
+
+```
+MAIA_BUILD_DCC=1
+```
+
+```sh
+docker compose up -d --build
+```
+
+- **While building**, DCC's source is downloaded from its authors' site and
+  its client programs are compiled into `maia-scan`. That site offers the
+  current release only, so a rebuild may bring a newer one;
+  `MAIA_DCC_SOURCE` names another address to download from.
+- **While running**, `maia-scan` keeps DCC's daemon `dccifd` going, and
+  SpamAssassin asks DCC through it for every message. If `dccifd` stops, it
+  is started again, and until then SpamAssassin runs the `dccproc` program
+  for each message. `docker compose logs maia-scan | grep dccifd` shows it.
+- **Network:** DCC needs to send UDP packets to port 6277 on the Internet and
+  to get the answers back.
+- **Scores:** the example `local.cf` in `/opt/maia/spamassassin` has the
+  lines, commented.
+
 ## Settings
 
 Every setting is an environment variable. All images read the database
@@ -934,7 +968,8 @@ What to know before the first start:
   written for you and are not in `local.cf`. Old entries are removed by
   `maia-cron`; see [its schedule](#maia-cron).
 - **Razor and Pyzor** are in the image and asked about every message. The
-  example `local.cf` shows how to score them or leave one out.
+  example `local.cf` shows how to score them or leave one out. A third
+  network of that kind, [DCC](#dcc), can be built in on your own host.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),

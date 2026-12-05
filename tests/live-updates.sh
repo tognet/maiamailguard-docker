@@ -138,5 +138,8 @@ docker compose exec -T maia-scan sh -c '
         "in its body for a checksum to be made of it, and it is otherwise of no interest." >/tmp/checksum-test.eml
     setpriv --reuid=maia --regid=maia --init-groups env -i HOME=/var/lib/maia PATH=/usr/local/bin:/usr/bin:/bin \
         spamassassin -D pyzor,razor2,dcc -t </tmp/checksum-test.eml 2>&1 \
-        | grep -E "dbg: (pyzor|razor2|dcc): " | sed -e "s/^.*dbg: /  /" | cut -c1-150 | head -n 16
+        | grep -E "dbg: (pyzor|razor2|dcc): " | sed -e "s/^.*dbg: /  /" | cut -c1-150 | head -n 24
+    echo "  --- Razor asked directly:"
+    setpriv --reuid=maia --regid=maia --init-groups env -i HOME=/var/lib/maia PATH=/usr/local/bin:/usr/bin:/bin \
+        razor-check -d </tmp/checksum-test.eml 2>&1 | grep -v -e "^ *$" | sed -e "s/^/  /" | cut -c1-150 | tail -n 14
 ' || echo "  (could not ask)"

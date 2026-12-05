@@ -1,0 +1,9 @@
+# Installed in maia-scan images that were built with DCC (MAIA_BUILD_DCC=1).
+# SpamAssassin asks dccifd, which maia-scan keeps running, through its socket
+# in the DCC home directory; while there is no such socket it runs dccproc for
+# each message instead.
+ifplugin Mail::SpamAssassin::Plugin::DCC
+use_dcc 1
+dcc_home /var/dcc
+dcc_path /usr/local/bin/dccproc
+endif

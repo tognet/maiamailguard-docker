@@ -61,6 +61,10 @@ x-maia-common: &maia-common
 x-maia-build-args: &maia-build-args
   - MAIA_REPO
   - MAIA_REF
+  # MAIA_BUILD_DCC=1 in .env builds DCC into the mail filter; see "DCC" in
+  # the README.
+  - MAIA_BUILD_DCC
+  - MAIA_DCC_SOURCE
 
 x-maia-environment: &maia-environment
   # Only so that log messages can name your files by their path on this host.
