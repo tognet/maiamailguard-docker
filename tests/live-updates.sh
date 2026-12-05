@@ -131,3 +131,17 @@ else
     echo "FAIL - $maiad_processes maiad processes, expected the master and 8"
     exit 1
 fi
+
+# --- the checksum networks, for information --------------------------------------------
+# Razor and Pyzor are asked about every message. Whether their servers can be
+# reached from here depends on this machine's network, so this only reports.
+echo "the checksum networks, asked from inside the filter (for information):"
+docker compose exec -T maia-scan sh -c '
+    printf "%s\n" "From: sender@example.net" "To: admin@example.com" "Subject: a test for the checksum networks" \
+        "Message-Id: <checksum-test@example.net>" "Date: Sat, 05 Dec 2026 12:00:00 +0000" "" \
+        "This is a test message for the checksum networks. It has enough ordinary words" \
+        "in its body for a checksum to be made of it, and it is otherwise of no interest." >/tmp/checksum-test.eml
+    setpriv --reuid=maia --regid=maia --init-groups env -i HOME=/var/lib/maia PATH=/usr/local/bin:/usr/bin:/bin \
+        spamassassin -D pyzor,razor2,dcc -t </tmp/checksum-test.eml 2>&1 \
+        | grep -E "dbg: (pyzor|razor2|dcc): " | sed -e "s/^.*dbg: /  /" | cut -c1-150 | head -n 16
+' || echo "  (could not ask)"
