@@ -36,12 +36,14 @@ ARG MAIA_REF=f896b1e92a17f986ba386729b7e7e6ed736a1a60
 # MAIA_DCC_SOURCE is where its source is downloaded from: its authors' site,
 # which offers only the current release under this name.
 # ClamAV's RAR support (Debian's libclamunrar) is in the mail filter unless the
-# build is told MAIA_CLAMAV_RAR=0. Without it ClamAV does not look inside RAR
+# build is told MAIA_CLAMAV_RAR=0, and so is the unrar program where the maiad
+# being built can use it (see the maia-scan stage). Without it ClamAV does not look inside RAR
 # archives at all. It is built from RARLAB's UnRAR source, which is not free
 # software: Debian carries it in "non-free". Its license allows it to be used
 # and passed on, as long as its license text and copyright notices stay with
 # it; the build keeps them in the image and stops if they are missing:
 #   /usr/share/doc/libclamunrar*/copyright
+#   /usr/share/doc/unrar/copyright
 ARG MAIA_CLAMAV_RAR=1
 
 ARG MAIA_BUILD_DCC=0
@@ -634,6 +636,27 @@ RUN set -eux; \
         grep -q 'Maia-Selftest-Rar-Member.*FOUND' /tmp/rar-selftest \
             || { echo "maia: ClamAV does not read RAR archives although libclamunrar is installed"; exit 1; }; \
         rm -f /tmp/rar-selftest; \
+    fi; \
+    # unrar itself, in place of unrar-free, for maiad to unpack RAR archives
+    # with. It is under the same license as ClamAV's RAR support, so the same
+    # setting decides and the same care is taken of its license text. It only
+    # goes in when the maiad being built can read what it prints: a maiad
+    # that can not would unpack nothing and still drop the archive, where
+    # with unrar-free it at least hands the archive on to ClamAV.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /var/lib/maia/maiad; then \
+        apt-get update; \
+        apt-get install -y --no-install-recommends unrar; \
+        apt-get purge -y unrar-free || true; \
+        rm -rf /var/lib/apt/lists/*; \
+        grep -q -i 'unrar' /usr/share/doc/unrar/copyright \
+            || { echo "maia: unrar's copyright file, with its license terms, is not in the image"; exit 1; }; \
+        unrar v /usr/share/maia/selftest/rar-member.rar | grep -q 'maia-rar-selftest.txt' \
+            || { echo "maia: unrar does not list the RAR self-test archive"; exit 1; }; \
+        unrar p -inul /usr/share/maia/selftest/rar-member.rar maia-rar-selftest.txt | grep -q 'Maia Mailguard self-test file' \
+            || { echo "maia: unrar does not extract from the RAR self-test archive"; exit 1; }; \
+        echo "maia: RAR archives are unpacked with unrar"; \
+    elif [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        echo "maia: this maiad can not read unrar's listing; RAR archives are left to ClamAV"; \
     fi; \
     perl -c /usr/local/sbin/maia-write-maiad-conf; \
     perl -c /usr/local/bin/maia-scan-probe; \

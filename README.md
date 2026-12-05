@@ -1006,6 +1006,19 @@ attachment would otherwise not be found by its contents.
   on with that file in it.
 - **Only this image.** Debian's non-free section is switched on in
   `maia-scan` and nowhere else.
+- **The unrar program too, when it can be used.** `unrar`, from the same
+  source and under the same license, takes the place of `unrar-free` so that
+  the filter itself can unpack RAR archives, but only in an image built from
+  a Maia source whose `maiad` reads what current unrar versions print. The
+  pinned upstream source does not yet: with it the image keeps `unrar-free`,
+  and RAR archives reach ClamAV packed. The build log says which it was
+  ("RAR archives are unpacked with unrar"), and so does:
+
+  ```sh
+  docker compose exec maia-scan sh -c 'ls -l /etc/alternatives/unrar'
+  ```
+
+  Its license text is at `/usr/share/doc/unrar/copyright`.
 - **Checked while building.** The build has ClamAV scan a small RAR archive
   that holds one harmless text file, and stops if ClamAV does not find the
   text. The same check on a running filter:

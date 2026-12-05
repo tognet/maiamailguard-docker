@@ -976,6 +976,18 @@ if [ "$scan_up" = 1 ]; then
     else
         fail "clamd does not look inside a RAR archive: $rar_answer"
     fi
+    # unrar itself belongs in the image exactly when this maiad can read its
+    # listing; with any other maiad it would make RAR attachments vanish.
+    if docker exec "$scan" sh -c '
+            if grep -q "^sub do_unrar_members" /var/lib/maia/maiad; then
+                [ -x /usr/bin/unrar-nonfree ] && grep -q -i unrar /usr/share/doc/unrar/copyright
+            else
+                [ ! -e /usr/bin/unrar-nonfree ]
+            fi'; then
+        ok "the unrar program is in the image only with a maiad that can use it"
+    else
+        fail "the unrar program and this maiad do not go together"
+    fi
     if docker exec "$scan" sh -c 'grep -q -i unrar /usr/share/doc/libclamunrar*/copyright'; then
         ok "the license text of ClamAV's RAR support is in the image"
     else
