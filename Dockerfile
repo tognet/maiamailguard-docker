@@ -35,6 +35,15 @@ ARG MAIA_REF=f896b1e92a17f986ba386729b7e7e6ed736a1a60
 #   https://www.dcc-servers.net/dcc/LICENSE
 # MAIA_DCC_SOURCE is where its source is downloaded from: its authors' site,
 # which offers only the current release under this name.
+# ClamAV's RAR support (Debian's libclamunrar) is in the mail filter unless the
+# build is told MAIA_CLAMAV_RAR=0. Without it ClamAV does not look inside RAR
+# archives at all. It is built from RARLAB's UnRAR source, which is not free
+# software: Debian carries it in "non-free". Its license allows it to be used
+# and passed on, as long as its license text and copyright notices stay with
+# it; the build keeps them in the image and stops if they are missing:
+#   /usr/share/doc/libclamunrar*/copyright
+ARG MAIA_CLAMAV_RAR=1
+
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
 
@@ -529,6 +538,7 @@ CMD ["cron"]
 FROM perl-base AS maia-scan
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG MAIA_CLAMAV_RAR
 
 # What maiad needs beyond perl-base, following upstream's Debian 13 installer:
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
@@ -557,6 +567,21 @@ RUN set -eux; \
         apt-get install -y --no-install-recommends "$optional" \
             || echo "maia: optional package $optional is not available; skipped"; \
     done; \
+    # ClamAV's RAR support, from Debian's non-free section (see MAIA_CLAMAV_RAR
+    # at the top). Only this image gets that section.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        sed -i -E 's/^(Components:[[:space:]]*main)[[:space:]]*$/\1 non-free/' \
+            /etc/apt/sources.list.d/debian.sources; \
+        grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
+            || { echo "maia: could not turn on Debian's non-free section for libclamunrar"; exit 1; }; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends libclamunrar; \
+        # Its license asks that the license text travels with it.
+        ls /usr/share/doc/libclamunrar*/copyright >/dev/null \
+            || { echo "maia: libclamunrar's copyright file is not in the image"; exit 1; }; \
+        grep -q -i 'unrar' /usr/share/doc/libclamunrar*/copyright \
+            || { echo "maia: libclamunrar's copyright file does not carry the UnRAR terms"; exit 1; }; \
+    fi; \
     rm -rf /var/lib/apt/lists/*; \
     # Signatures arrive at run time, into a volume; none ship in the image.
     rm -rf /var/lib/clamav/*; \
@@ -584,6 +609,9 @@ COPY --from=dcc /out/ /
 COPY scan/10_maia_dcc.cf scan/maia-dcc.pre /usr/share/maia/dcc/
 
 COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
+# A small RAR archive holding one harmless text file, and a signature for that
+# text: with them the build, and anyone later, can see whether ClamAV reads RAR.
+COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
@@ -596,6 +624,16 @@ RUN set -eux; \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
                /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
+    chmod 0755 /usr/share/maia/selftest; chmod 0644 /usr/share/maia/selftest/*; \
+    # ClamAV has to find the text inside the RAR archive; a libclamunrar that
+    # this ClamAV can not load would otherwise go unnoticed.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        clamscan --no-summary -d /usr/share/maia/selftest/rar-member.hdb \
+                 /usr/share/maia/selftest/rar-member.rar | tee /tmp/rar-selftest || true; \
+        grep -q 'Maia-Selftest-Rar-Member.*FOUND' /tmp/rar-selftest \
+            || { echo "maia: ClamAV does not read RAR archives although libclamunrar is installed"; exit 1; }; \
+        rm -f /tmp/rar-selftest; \
+    fi; \
     perl -c /usr/local/sbin/maia-write-maiad-conf; \
     perl -c /usr/local/bin/maia-scan-probe; \
     perl -c /usr/local/bin/maia-scan-logwatch; \

@@ -65,6 +65,9 @@ x-maia-build-args: &maia-build-args
   # the README.
   - MAIA_BUILD_DCC
   - MAIA_DCC_SOURCE
+  # MAIA_CLAMAV_RAR=0 in .env leaves ClamAV's RAR support out of the mail
+  # filter; see "RAR archives" in the README.
+  - MAIA_CLAMAV_RAR
 
 x-maia-environment: &maia-environment
   # Only so that log messages can name your files by their path on this host.

@@ -852,6 +852,8 @@ own=""
 note "the mail filter (maia-scan)"
 signatures=$(mktemp -d)
 printf '44d88612fea8a8f36de82e1278abb02f:68:Maia-Test-Eicar\n' >"$signatures/maia-test.hdb"
+# ... and the signature for the text inside the image's RAR self-test archive.
+cat "$root/scan/selftest/rar-member.hdb" >>"$signatures/maia-test.hdb"
 chmod 0755 "$signatures"
 chmod 0644 "$signatures"/*
 scan_env=(
@@ -962,6 +964,21 @@ scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
     ok "clamd and maiad are up"
+
+    # ClamAV's RAR support: clamd, as it runs in the container, has to find the
+    # text inside the RAR self-test archive, and the license text of that
+    # support has to be in the image.
+    rar_answer=$(docker exec "$scan" clamdscan --no-summary --stream /usr/share/maia/selftest/rar-member.rar 2>&1 || true)
+    if grep -q 'Maia-Selftest-Rar-Member.*FOUND' <<<"$rar_answer"; then
+        ok "clamd finds a signature inside a RAR archive"
+    else
+        fail "clamd does not look inside a RAR archive: $rar_answer"
+    fi
+    if docker exec "$scan" sh -c 'grep -q -i unrar /usr/share/doc/libclamunrar*/copyright'; then
+        ok "the license text of ClamAV's RAR support is in the image"
+    else
+        fail "the license text of ClamAV's RAR support is not in the image"
+    fi
 
     scan_log=$(docker logs "$scan" 2>&1)
     if [ -s "$own/scan/maiad.local.conf" ] && grep -q 'maia: new file /opt/maia/scan/maiad.local.conf' <<<"$scan_log"; then
