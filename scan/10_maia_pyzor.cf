@@ -1,0 +1,5 @@
+# Part of the maia-scan image. Pyzor keeps its few files with the "maia" user
+# maiad runs as.
+ifplugin Mail::SpamAssassin::Plugin::Pyzor
+pyzor_options --homedir /var/lib/maia/.pyzor
+endif

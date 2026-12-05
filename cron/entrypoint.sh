@@ -31,10 +31,38 @@ maia-write-conf
 # Mail templates: Maia's own, with yours on top.
 maia-install-templates
 
-maia_spamassassin_local
+maia_spamassassin_files
 
 if [ "${1:-cron}" != "cron" ]; then
     exec "$@"
+fi
+
+# SpamAssassin's sender reputation (TxRep) lives in a table that upstream's
+# schema does not have. A database that was set up before gets it now. Without
+# a database to reach, that waits for the next start.
+if [ "${MAIA_TXREP_SQL:-1}" != 0 ]; then
+    MAIA_DB_WAIT=30 maia-db-init --txrep \
+        || echo "maia: could not look for the txrep table (above); SpamAssassin's sender reputation needs it" >&2
+fi
+# Senders not seen for this many days are dropped from it, once a week.
+# SpamAssassin itself never removes any. This job is the image's own, beside
+# your schedule, so that it is there whatever your crontab holds.
+txrep_days=${MAIA_TXREP_EXPIRE_DAYS:-120}
+case "$txrep_days" in
+    "" | *[!0-9]*)
+        echo "maia: MAIA_TXREP_EXPIRE_DAYS must be a whole number of days (0: never)" >&2
+        exit 1 ;;
+esac
+rm -f /etc/cron.d/maia-txrep
+if [ "${MAIA_TXREP_SQL:-1}" != 0 ] && [ "$txrep_days" -gt 0 ]; then
+    {
+        echo "# Written at container start by maia-cron (MAIA_TXREP_EXPIRE_DAYS)."
+        echo "SHELL=/bin/sh"
+        echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        echo "37 4 * * sun root maia-cron-run maia-txrep-expire.pl $txrep_days"
+    } >/etc/cron.d/maia-txrep
+    chmod 0644 /etc/cron.d/maia-txrep
+    echo "maia: senders not seen for $txrep_days days leave SpamAssassin's reputation table on Sundays at 04:37 (MAIA_TXREP_EXPIRE_DAYS)" >&2
 fi
 
 crontab_file=$(maia_local cron crontab crontab)

@@ -326,7 +326,8 @@ its own part of it:
 │   ├── reminder.tpl           the reminder mail
 │   └── newuser.tpl            the mail a new account receives
 ├── spamassassin/            maia-scan and maia-cron
-│   └── local.cf               SpamAssassin settings and rules of your own
+│   ├── local.cf               SpamAssassin settings of your own, with examples
+│   └── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
 ├── web/                     maia-web
 │   ├── config.local.php       Maia settings that have no line in .env (LDAP, ...)
 │   └── php.ini                PHP settings
@@ -668,7 +669,9 @@ for TLS.
 |---|---|---|
 | `MAIA_BASE_URL` | | Public URL of the web interface without a trailing slash, used for links in digest mail |
 | `MAIA_BAYES_SQL` | `1` | Keep SpamAssassin's Bayes data in the Maia database |
-| `MAIA_BAYES_USER` | `maia` | Name the Bayes data is filed under; every scanner must use the same one |
+| `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one |
+| `MAIA_TXREP_SQL` | `1` | Keep SpamAssassin's sender reputation (TxRep) in the Maia database; `0` switches TxRep off |
+| `MAIA_TXREP_EXPIRE_DAYS` | `120` | Senders not seen for this many days are removed from the reputation table, once a week; `0` for never |
 | `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl` |
 | `MAIA_AUTH_METHOD`, `MAIA_ADDRESS_REWRITING_TYPE`, `MAIA_ROUTING_DOMAIN` | | Same values as maia-web's main instance |
 | `MAIA_KEY_FILE` | | Only if the filter stores mail encrypted |
@@ -680,8 +683,32 @@ Your own files (`/opt/maia/cron`, `/opt/maia/templates` and
 |---|---|
 | `/etc/maia/cron/maia.local.conf` | Perl settings appended to the generated `maia.conf` |
 | `/etc/maia/cron/crontab` | The schedule in use; it starts as [`opt-maia/cron/crontab`](opt-maia/cron/crontab) |
-| `/etc/maia/spamassassin/local.cf` | Your own SpamAssassin settings; they override the generated Bayes settings |
+| `/etc/maia/spamassassin/` | Your own SpamAssassin files: every `.cf`, `.pre` and `.pm`; see [maia-scan](#maia-scan) |
 | `/etc/maia/templates/` | The mail templates |
+
+What runs, and when (times in the container's `TZ`):
+
+| When | Job | What it does |
+|---|---|---|
+| Every 10 minutes | `process-quarantine.pl --learn` | Teaches SpamAssassin from the mail people confirmed as spam or not spam |
+| Every 5 minutes | `send-quarantine-digests.pl` | Sends the quarantine digests that are due |
+| Every hour | `stats-snapshot.pl` | Records the statistics the web interface charts |
+| 05:10 every night | `expire-quarantine-cache.pl` | Removes old mail from the quarantine |
+| 05:22 every night | `maiadbtool.pl --expire-bayes` | Removes old Bayes data |
+| Tuesdays and Fridays, 08:30 | `send-quarantine-reminders.pl` | Reminds people of mail waiting in their quarantine |
+| Sundays, 04:37 | `maia-txrep-expire.pl` | Removes senders not seen for 120 days from SpamAssassin's reputation table |
+
+**Expiry is done here, on purpose, and not by the filter.** Left alone,
+SpamAssassin clears out old Bayes data whenever it decides the time has come,
+which is in the middle of scanning somebody's message, and that message waits.
+Its sender reputation (TxRep) it never clears out at all, so that table only
+grows. In these images the filter is told to leave Bayes expiry alone
+(`bayes_auto_expire 0`), and both clean-ups run from this schedule, at night.
+
+All jobs but the last are in the schedule you can edit
+(`/opt/maia/cron/crontab`). The reputation clean-up is installed beside it, so
+that it runs whatever that file holds; `MAIA_TXREP_EXPIRE_DAYS` changes or
+stops it.
 
 Run one script by hand:
 
@@ -706,7 +733,8 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_RESTART_AT` | a random minute between 02:00 and 05:00 | When maiad is started again each night, as `HH:MM`; `off` for never |
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
-| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER` | `1`, `maia` | As for maia-cron; both must agree |
+| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
+| `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests |
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
@@ -720,7 +748,7 @@ Files and volumes:
 | `/var/lib/spamassassin` | Volume: SpamAssassin rule updates |
 | `/var/lib/maia/.razor` | Volume: the Razor identity |
 | `/etc/maia/scan/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold; `/opt/maia/scan` on the host |
-| `/etc/maia/spamassassin/local.cf` | Your own SpamAssassin settings and rules; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
+| `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
 
 What to know before the first start:
 
@@ -759,6 +787,25 @@ What to know before the first start:
   If that restart does not help, it is not repeated for an hour, and the log
   says so. `docker ps` shows the filter as unhealthy while either is the
   case. Mail that was in flight is retried by Postfix.
+- **Your own SpamAssassin files.** Every `.cf`, `.pre` and `.pm` in
+  `/opt/maia/spamassassin` is installed for SpamAssassin at the start of
+  `maia-scan` and `maia-cron`, so rule sets from another installation can be
+  copied in as they are.
+  - A file of yours replaces the image's file of the same name (`init.pre`,
+    `v310.pre` and so on); the log names each one. Take yours away and the
+    image's comes back.
+  - Paths inside your files have to be Debian's. A plugin of your own in the
+    folder is loaded as `/etc/spamassassin/NAME.pm`.
+  - After installing them the container runs `spamassassin --lint` and logs
+    what SpamAssassin objects to. It starts all the same.
+  - The names `10_maia_*.cf` and `maia.pre` are the image's own.
+- **Bayes and sender reputation, in the database.** Bayes and TxRep are both
+  on and both kept in the Maia database, so that the filter and the scripts
+  that learn from confirmed mail share them. Their database settings are
+  written for you and are not in `local.cf`. Old entries are removed by
+  `maia-cron`; see [its schedule](#maia-cron).
+- **Razor and Pyzor** are in the image and asked about every message. The
+  example `local.cf` shows how to score them or leave one out.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),

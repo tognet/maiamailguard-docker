@@ -371,13 +371,17 @@ if in_container maia-cron grep -q 'maia-test-marker' /etc/maia/maia.conf \
 else
     fail "cron/maia.local.conf did not reach maia.conf"
 fi
-if grep -q 'maia-test-marker' <<<"$(in_container maia-cron crontab -l || true)"; then
+# maia-cron installs the schedule as the last thing at its start, after it has
+# had SpamAssassin look over the edited local.cf.
+new_schedule() { grep -q 'maia-test-marker' <<<"$(in_container maia-cron crontab -l || true)"; }
+if wait_until 90 new_schedule; then
     ok "cron/crontab is the schedule in use"
 else
     fail "the edited cron/crontab is not the schedule in use"
 fi
-if in_container maia-cron grep -q '^required_score 4.2' /etc/spamassassin/local.cf; then
-    ok "spamassassin/local.cf is SpamAssassin's local.cf"
+if in_container maia-cron grep -q '^required_score 4.2' /etc/spamassassin/local.cf \
+        && in_container maia-cron test -s /etc/cron.d/maia-txrep; then
+    ok "spamassassin/local.cf is SpamAssassin's local.cf, and the weekly reputation clean-up is scheduled"
 else
     fail "spamassassin/local.cf did not reach /etc/spamassassin/local.cf in maia-cron"
 fi

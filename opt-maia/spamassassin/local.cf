@@ -2,13 +2,71 @@
 # scripts that learn from confirmed mail (maia-cron). Read after the image's
 # own settings, so a line here wins. Restart both after a change.
 #
-# Remove the leading # from a line to use it.
+# Everything below is an example: remove the leading # from a line to use it.
+#
+# Rule sets of your own go beside this file. Every .cf here is read, a .pre
+# here decides which plugins are loaded (and replaces the image's file of the
+# same name), and a .pm here is a plugin a .pre can load from
+# /etc/spamassassin/NAME.pm.
 
+# --- Already taken care of ---------------------------------------------------
+# Bayes is kept in the Maia database, shared by the filter and the scripts.
+# Its old data is removed once a night by maia-cron, so SpamAssassin is told
+# not to do that itself while it scans a message.
+#
+# TxRep, the reputation of each sender from the scores of their earlier mail,
+# is on and kept in the Maia database too. maia-cron removes senders not seen
+# for 120 days. MAIA_TXREP_SQL=0 in .env switches it off.
+
+# --- Learning by itself --------------------------------------------------------
+# SpamAssassin can teach Bayes from mail it is sure about, besides what people
+# confirm in Maia. It does so by default, for scores below 0.1 and above 12;
+# these are narrower limits for non-spam and a lower one for spam.
+#bayes_auto_learn 1
+#bayes_auto_learn_threshold_nonspam -3.0
+#bayes_auto_learn_threshold_spam 7.0
+
+# --- Your networks ----------------------------------------------------------------
 # Mail servers of yours that mail passes through before it reaches Maia.
 #trusted_networks 192.0.2.0/24
 
-# Give a test a score of your own; 0 switches the test off.
-#score RCVD_IN_DNSWL_NONE 0
+# --- Languages -----------------------------------------------------------------------
+# Character sets you expect mail in; others score as foreign. "all" is the
+# default; en covers Western languages, and there are ja ko ru th zh.
+#ok_locales en
 
-# Leave out the DNS blocklist tests.
+# --- Scores ----------------------------------------------------------------------------
+# "score NAME n" gives a test your own score; 0 switches the test off.
+#
+# Web addresses in the message that are on a blocklist. These and the next
+# group are asked through DNS and need a resolver of your own: the lists
+# refuse the big public resolvers.
+#score URIBL_BLACK 3.0             # default 1.7
+#score URIBL_DBL_SPAM 3.0          # default 2.5
+#score URIBL_ABUSE_SURBL 2.5       # default 1.9
+#
+# The sending server is on a Spamhaus list.
+#score RCVD_IN_SBL 3.0             # default 2.6
+#score RCVD_IN_XBL 2.0             # default 0.7
+#score RCVD_IN_PBL 3.5             # default 3.6
+#
+# Razor2 and Pyzor: networks that recognize a message many others have
+# received. Both are in the image and asked for every message.
+#score RAZOR2_CHECK 2.5            # default 1.7
+#score RAZOR2_CF_RANGE_51_100 3.0  # default 2.4
+#score PYZOR_CHECK 2.5             # default 2.0
+# To leave one out:
+#use_razor2 0
+#use_pyzor 0
+#
+# Bayes, at its most and least certain.
+#score BAYES_99 4.5                # default 3.8
+#score BAYES_00 -2.5               # default -1.5
+#
+# Leave out every DNS blocklist test.
 #skip_rbl_checks 1
+
+# --- The subject of spam -------------------------------------------------------------
+# "rewrite_header Subject" does nothing here: maiad never lets SpamAssassin
+# change a message. The text put in front of a spam subject is
+# $sa_spam_subject_tag, in the scan folder's maiad.local.conf.

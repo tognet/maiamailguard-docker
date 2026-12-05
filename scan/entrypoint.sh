@@ -41,7 +41,7 @@ maia_populate scan maiad.local.conf
 maia-write-conf --filter
 maia-write-maiad-conf
 
-maia_spamassassin_local
+maia_spamassassin_files
 
 if [ "${1:-scan}" != "scan" ]; then
     exec "$@"

@@ -5,6 +5,10 @@
 # Times are in the container's TZ.
 #
 # This is the schedule in use: change it here and restart maia-cron.
+#
+# One job runs besides these and is not listed here, so that it runs whatever
+# this file holds: on Sundays at 04:37, senders not seen for 120 days are
+# removed from SpamAssassin's reputation table (MAIA_TXREP_EXPIRE_DAYS in .env).
 
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

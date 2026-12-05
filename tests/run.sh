@@ -516,6 +516,107 @@ if cron maia-cron-run maiadbtool.pl --expire-bayes </dev/null; then
 else
     fail "maiadbtool.pl --expire-bayes"
 fi
+# Expiry is the schedule's job, so SpamAssassin is told not to do it by
+# itself while it scans.
+if cron grep -q '^bayes_auto_expire 0$' /etc/spamassassin/10_maia_bayes.cf </dev/null; then
+    ok "SpamAssassin is told to leave Bayes expiry to the schedule"
+else
+    fail "bayes_auto_expire 0 is not in the generated Bayes settings"
+fi
+
+# --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
+# The table is not in upstream's schema; the first-time setup added it.
+if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
+    ok "the first-time setup created the txrep table"
+else
+    fail "there is no txrep table in the database"
+fi
+txrep_conf=$(cron sh -c 'cat /etc/spamassassin/maia.pre; grep -v password /etc/spamassassin/10_maia_txrep.cf' </dev/null 2>&1)
+if grep -q '^loadplugin Mail::SpamAssassin::Plugin::TxRep$' <<<"$txrep_conf" && grep -q '^use_txrep 1$' <<<"$txrep_conf" \
+        && grep -q "^user_awl_sql_override_username $bayes_user\$" <<<"$txrep_conf"; then
+    ok "TxRep is loaded and kept in the Maia database, under the same name as Bayes"
+else
+    fail "the generated TxRep settings:"; echo "$txrep_conf"
+fi
+cron_extra=(-e MAIA_TXREP_SQL=0)
+off=$(cron sh -c 'ls /etc/spamassassin' </dev/null 2>&1)
+cron_extra=()
+if grep -q -e '10_maia_txrep.cf' -e 'maia.pre' <<<"$off"; then
+    fail "MAIA_TXREP_SQL=0 still writes TxRep settings"
+else
+    ok "MAIA_TXREP_SQL=0 leaves TxRep out"
+fi
+# Old entries: one sender last seen 200 days ago and one seen now; the weekly
+# job, run by hand with its default of 120 days, removes the first only.
+if [ "$db_type" = mysql ]; then
+    echo "INSERT INTO txrep (username, email, ip, msgcount, totscore, signedby, last_hit) VALUES
+          ('$bayes_user', 'old@example.net', '192.0.2', 3, 1.5, '', NOW() - INTERVAL 200 DAY),
+          ('$bayes_user', 'new@example.net', '192.0.2', 3, 1.5, '', NOW());" | sql
+else
+    echo "INSERT INTO txrep (username, email, ip, msgcount, totscore, signedby, last_hit) VALUES
+          ('$bayes_user', 'old@example.net', '192.0.2', 3, 1.5, '', now() - INTERVAL '200 day'),
+          ('$bayes_user', 'new@example.net', '192.0.2', 3, 1.5, '', now());" | sql
+fi
+expired=$(cron maia-cron-run maia-txrep-expire.pl 120 </dev/null 2>&1) || true
+left=$(echo "SELECT email FROM txrep WHERE email LIKE '%@example.net' ORDER BY email;" | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
+if [ "$left" = "new@example.net" ] && grep -q 'removed 1 sender' <<<"$expired"; then
+    ok "the clean-up removes a sender not seen for 200 days and keeps one seen today"
+else
+    fail "after the clean-up txrep holds '$left'; it said: $expired"
+fi
+echo "DELETE FROM txrep WHERE email LIKE '%@example.net';" | sql
+
+# --- your own SpamAssassin files ---------------------------------------------------------
+# A folder as /opt/maia/spamassassin might hold it: a rule file, a .pre that
+# stands in for one of the image's, a file under a name the image keeps for
+# itself, one with a name that cannot be used, and one SpamAssassin cannot
+# make sense of. A container started with it says what it does with each.
+own=$(mktemp -d)
+mkdir "$own/sa-files"
+printf '%s\n' 'score BAYES_99 4.5' >"$own/sa-files/local.cf"
+printf '%s\n' 'header MAIA_TEST_EXTRA Subject =~ /never/' 'score MAIA_TEST_EXTRA 0.1' >"$own/sa-files/70_extra.cf"
+printf '%s\n' '# mine, with nothing switched on' >"$own/sa-files/v343.pre"
+printf '%s\n' 'use_bayes 0' >"$own/sa-files/10_maia_bayes.cf"
+printf '%s\n' 'score BAYES_00 -1' >"$own/sa-files/my rules.cf"
+printf '%s\n' 'this is not something SpamAssassin knows' >"$own/sa-files/99_broken.cf"
+chmod 0755 "$own" "$own/sa-files"
+chmod 0644 "$own/sa-files"/*
+cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
+files_log=$(cron sh -c 'echo "--- installed:"; ls /etc/spamassassin; echo "--- v343.pre:"; cat /etc/spamassassin/v343.pre; echo "--- bayes:"; grep -c use_bayes /etc/spamassassin/10_maia_bayes.cf' </dev/null 2>&1)
+cron_extra=()
+check_files() { # TEXT PATTERN
+    if grep -q -e "$2" <<<"$files_log"; then ok "$1"; else fail "$1"; fi
+}
+check_files "a rule file of your own is used, and named by its path on the host" 'using your SpamAssassin file /opt/maia/spamassassin/70_extra.cf'
+check_files "a .pre of yours takes the place of the image's, and the log says so" "using your /opt/maia/spamassassin/v343.pre in place of the image's v343.pre"
+check_files "and it is your text that is installed" '^# mine, with nothing switched on$'
+check_files "a file under a name the image writes itself is refused" '10_maia_bayes.cf is not used: this image writes a file of that name itself'
+check_files "a file name with a space is refused" 'my rules.cf is not used'
+check_files "SpamAssassin's complaint about a broken file is in the log" 'spamassassin --lint: .*99_broken.cf'
+check_files "and the container starts all the same" '^--- installed:$'
+if [ "$(sed -n '/^--- bayes:/{n;p;}' <<<"$files_log")" = 1 ] && grep -q '^use_bayes 1' <<<"$(cron grep use_bayes /etc/spamassassin/10_maia_bayes.cf </dev/null 2>&1)"; then
+    ok "the image's own Bayes settings are what stays in place"
+else
+    fail "the generated Bayes settings were replaced"
+fi
+# Inside one container: when your file is gone from the folder, the image's
+# own comes back at the next start.
+cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
+restored=$(cron sh -c '. /usr/local/lib/maia/common.sh
+    rm /etc/maia/spamassassin/v343.pre /etc/maia/spamassassin/70_extra.cf
+    MAIA_SA_LINT=0 maia_spamassassin_files >/dev/null 2>&1
+    cmp -s /etc/spamassassin/v343.pre /usr/share/maia/spamassassin-dist/v343.pre && echo pre-restored
+    [ ! -e /etc/spamassassin/70_extra.cf ] && echo extra-removed' </dev/null 2>&1)
+cron_extra=()
+if grep -q pre-restored <<<"$restored" && grep -q extra-removed <<<"$restored"; then
+    ok "a file taken out of the folder is taken out of SpamAssassin, and the image's own comes back"
+else
+    fail "after removing files from the folder: $(tail -n 3 <<<"$restored")"
+    cron ls /usr/share/maia/spamassassin-dist </dev/null 2>&1 | tail -n 20
+fi
+docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+rmdir "$own" 2>/dev/null || true
+own=""
 
 # --- maia-scan: the mail filter ------------------------------------------------------
 # Three messages go in over LMTP, the way a mail server hands them over: a clean
@@ -571,8 +672,34 @@ header   MAIA_TEST_OWN_RULE Subject =~ /Maia GTUBE test/
 describe MAIA_TEST_OWN_RULE A rule from the administrator's own local.cf
 score    MAIA_TEST_OWN_RULE 0.1
 CF
+# Beside it, the three kinds of file a rule set of one's own can consist of: a
+# plugin (.pm), the line that loads it (.pre), and a rule that needs it (.cf).
+cat >"$own/spamassassin/MaiaTestPlugin.pm" <<'PM'
+package MaiaTestPlugin;
+use strict;
+use warnings;
+use Mail::SpamAssassin::Plugin;
+our @ISA = qw(Mail::SpamAssassin::Plugin);
+sub new {
+    my ($class, $main) = @_;
+    my $self = $class->SUPER::new($main);
+    bless($self, $class);
+    $self->register_eval_rule('maia_test_eval');
+    return $self;
+}
+sub maia_test_eval { return 1; }
+1;
+PM
+echo 'loadplugin MaiaTestPlugin /etc/spamassassin/MaiaTestPlugin.pm' >"$own/spamassassin/own.pre"
+cat >"$own/spamassassin/90_own_rules.cf" <<'CF'
+ifplugin MaiaTestPlugin
+header   MAIA_TEST_OWN_PLUGIN eval:maia_test_eval()
+describe MAIA_TEST_OWN_PLUGIN A rule that needs the administrator's own plugin
+score    MAIA_TEST_OWN_PLUGIN 0.1
+endif
+CF
 chmod 0755 "$own" "$own/scan" "$own/spamassassin"
-chmod 0644 "$own/spamassassin/local.cf"
+chmod 0644 "$own/spamassassin"/*
 own_rule_before=$(cksum <"$own/spamassassin/local.cf")
 
 # This first filter hands its mail straight to the test mail server, a fixed
@@ -610,7 +737,7 @@ if [ "$scan_up" = 1 ]; then
     else
         ok "the untouched starter file is not reported as settings"
     fi
-    if grep -q 'using your SpamAssassin settings, /opt/maia/spamassassin/local.cf' <<<"$scan_log" \
+    if grep -q 'using your SpamAssassin file /opt/maia/spamassassin/local.cf' <<<"$scan_log" \
             && [ "$(cksum <"$own/spamassassin/local.cf")" = "$own_rule_before" ]; then
         ok "a local.cf that is already in the spamassassin folder is used and left as it is"
     else
@@ -659,6 +786,26 @@ SQL
     else
         fail "the rule from the spamassassin folder's local.cf did not fire (count: $own_rule)"
     fi
+    own_plugin=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules r ON r.id = t.rule_id
+                        JOIN maia_mail m ON m.id = t.mail_id
+                       WHERE r.rule_name = 'MAIA_TEST_OWN_PLUGIN' AND m.subject = 'Maia GTUBE test';" | sql | tr -d '[:space:]')
+    if [ "$own_plugin" = 1 ]; then
+        ok "so did a rule from another .cf that needs a plugin of the administrator's own, loaded by a .pre"
+    else
+        fail "the rule that needs the folder's own plugin did not fire (count: $own_plugin)"
+        docker logs "$scan" 2>&1 | grep -i -e MaiaTestPlugin -e 'lint' | tail -n 5
+    fi
+    senders=$(echo "SELECT COUNT(*) FROM txrep WHERE username = '$bayes_user';" | sql | tr -d '[:space:]')
+    if [ "${senders:-0}" -ge 1 ]; then
+        ok "SpamAssassin keeps the senders' reputation in the txrep table ($senders so far, under '$bayes_user')"
+    else
+        fail "the filter scanned mail but wrote nothing to the txrep table"
+        docker logs "$scan" 2>&1 | grep -i -e txrep -e welcomelist | tail -n 5
+    fi
+    # The spam test message scores a thousand points, and reputation works as
+    # it should: mail from the same sender would now be pulled toward that.
+    # The messages that follow are judged afresh.
+    echo "DELETE FROM txrep;" | sql
 
     if [ "$(quarantined 'Maia EICAR test' "'V'")" = 1 ]; then
         ok "the EICAR message is in the virus quarantine"
