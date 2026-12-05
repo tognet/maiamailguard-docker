@@ -44,6 +44,14 @@ x-maia-common: &maia-common
     - path: .env
       required: false
 
+# Where Maia's source is downloaded from when the images are built. MAIA_REPO
+# and MAIA_REF in .env are handed to the build; left out of .env, as they
+# normally are, the Dockerfile's own pinned defaults apply. See "Building from
+# a fork or another commit" in the README.
+x-maia-build-args: &maia-build-args
+  - MAIA_REPO
+  - MAIA_REF
+
 x-maia-environment: &maia-environment
   # Only so that log messages can name your files by their path on this host.
   MAIA_DIR: ${MAIA_DIR:-/opt/maia}
@@ -70,6 +78,7 @@ services:
     build:
       context: .
       target: maia-database
+      args: *maia-build-args
     stop_grace_period: 1m
     environment:
       MAIA_DB_PASSWORD: ${MAIA_DB_PASSWORD:?run ./maia-setup, which writes .env (or copy .env.example to .env and edit it)}
@@ -91,6 +100,7 @@ services:
     build:
       context: .
       target: maia-mx
+      args: *maia-build-args
     environment:
       <<: *maia-environment
       # Port 10025 delivers anything it is given: for Maia's own containers
@@ -118,6 +128,7 @@ services:
     build:
       context: .
       target: maia-scan
+      args: *maia-build-args
     environment:
       <<: *maia-environment
       # Who may hand mail to the filter: Maia's own containers and hosts.
@@ -141,6 +152,7 @@ services:
     build:
       context: .
       target: maia-web
+      args: *maia-build-args
     environment:
       <<: *maia-environment
     ports:
@@ -161,6 +173,7 @@ services:
     build:
       context: .
       target: maia-cron
+      args: *maia-build-args
     environment:
       <<: *maia-environment
     volumes:

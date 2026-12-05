@@ -384,10 +384,39 @@ Build arguments:
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `MAIA_REF` | a pinned commit | Upstream commit or branch to build from |
+| `MAIA_REPO` | upstream Maia Mailguard on GitHub | Repository the source is downloaded from |
+| `MAIA_REF` | a pinned commit | Commit (or branch) of that repository to build from |
 | `PHP_VERSION` | `8.6` | PHP version, from packages.sury.org |
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
+
+### Building from a fork or another commit
+
+The images are built from upstream Maia Mailguard at one pinned commit. To
+build from a fork, or from another commit, name both in `.env`; `.env.example`
+has the two lines, commented out, with the values used otherwise:
+
+```sh
+MAIA_REPO=https://github.com/example/maia_mailguard_1.05
+MAIA_REF=0123456789abcdef0123456789abcdef01234567
+```
+
+then `docker compose up -d --build`. Docker Compose hands them to the build
+only when they are in `.env`; without them nothing changes.
+
+- Give `MAIA_REF` as a full commit ID. A branch name works once, but Docker's
+  build cache then keeps that download, and later commits on the branch are
+  not picked up.
+- The setting belongs to the host: each host builds what its own `.env` says,
+  so one host can run a filter built from a fork while the others stay as
+  they are.
+- Every image records what it was built from:
+
+  ```sh
+  docker compose exec maia-scan cat /usr/share/maia/upstream-source
+  ```
+
+- With plain `docker build`, pass the same two as `--build-arg`.
 
 ## Settings
 
