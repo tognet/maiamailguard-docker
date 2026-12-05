@@ -408,26 +408,33 @@ case "$got" in
     *) fail "over HTTPS / should redirect to $tls_base/mail/, got: $got" ;;
 esac
 # Maia marks its session cookie "Secure" when PHP sees the request as HTTPS.
-secure_cookie() { curl -ksS -o /dev/null -D - "$@" | grep -i '^set-cookie:' | grep -qi '; *secure'; }
-if secure_cookie "$tls_base/mail/login.php"; then
+# A page that needs a login starts the session (and sends the visitor on to
+# the login page).
+session_cookie() { curl -ksS -o /dev/null -D - "$@" | tr -d '\r' | grep -i '^set-cookie:' || true; }
+secure_cookie() { grep -qi '; *secure' <<<"$(session_cookie "$@")"; }
+if [ -z "$(session_cookie "$base/mail/welcome.php")" ]; then
+    fail "welcome.php, asked for without a login, sets no session cookie to look at"
+fi
+if secure_cookie "$tls_base/mail/welcome.php"; then
     ok "over HTTPS the session cookie is marked Secure"
 else
     fail "over HTTPS the session cookie is not marked Secure"
 fi
-if secure_cookie "$base/mail/login.php"; then
+if secure_cookie "$base/mail/welcome.php"; then
     fail "over plain HTTP the session cookie is marked Secure"
-elif secure_cookie -H 'X-Forwarded-Proto: https' "$base/mail/login.php"; then
+elif secure_cookie -H 'X-Forwarded-Proto: https' "$base/mail/welcome.php"; then
     ok "over plain HTTP it is not, unless a reverse proxy says the visitor came by HTTPS"
 else
     fail "behind a reverse proxy (X-Forwarded-Proto: https) the session cookie is not marked Secure"
 fi
-served=$(openssl s_client -connect "127.0.0.1:$tls_port" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//')
-if [ -n "$served" ] && docker logs "$web" 2>&1 | grep -q -F "$served"; then
+served=$(openssl s_client -connect "127.0.0.1:$tls_port" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^[^=]*=//') || true
+web_log=$(docker logs "$web" 2>&1)
+if [ -n "$served" ] && grep -q -F "$served" <<<"$web_log"; then
     ok "the certificate is self-signed, and the log has the fingerprint a browser would show"
 else
     fail "the served certificate's fingerprint ($served) is not in the log"
 fi
-if docker logs "$web" 2>&1 | grep -q 'will be a different one after the container is re-created'; then
+if grep -q 'will be a different one after the container is re-created' <<<"$web_log"; then
     ok "without a folder to keep it in, the log says the certificate will not last"
 else
     fail "a maia-web without its folder does not say that the certificate is temporary"
@@ -453,15 +460,15 @@ if [ "$kind" = maia-database ]; then
     # served2 FIELD: that field of the certificate web2 serves on port 443.
     served2() {
         docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -$1" 2>/dev/null \
-            | sed 's/^[^=]*=//'
+            | sed 's/^[^=]*=//' || true
     }
     in_folder() { docker run --rm -v "$web_own:/own" "$PYTHON_IMAGE" sh -c "$1"; }
 
     start_web2 || fail "a second maia-web, with its folder, did not start"
     first_print=$(served2 "fingerprint -sha256")
-    names=$(docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName" 2>/dev/null | tr -d '\n')
+    names=$(docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName" 2>/dev/null | tr -d '\n') || true
     if [ -n "$first_print" ] && in_folder 'test -s /own/self-signed.pem && test -s /own/self-signed.key && [ "$(stat -c %a /own/self-signed.key)" = 600 ]' \
-            && docker logs "$web2" 2>&1 | grep -q 'new file /opt/maia/web/self-signed.pem'; then
+            && grep -q 'new file /opt/maia/web/self-signed.pem' <<<"$(docker logs "$web2" 2>&1)"; then
         ok "with the folder, the self-signed certificate and its key (mode 600) are kept there, and the log names them"
     else
         fail "the self-signed certificate was not kept in the web folder"
@@ -485,7 +492,7 @@ if [ "$kind" = maia-database ]; then
     docker restart "$web2" >/dev/null
     for attempt in $(seq 1 30); do docker exec "$web2" maia-web-healthcheck 2>/dev/null && break; sleep 1; done
     if [ "$(served2 "fingerprint -sha256")" = "$real_print" ] \
-            && docker logs "$web2" 2>&1 | grep -q 'HTTPS with your certificate, /opt/maia/web/fullchain.pem'; then
+            && grep -q 'HTTPS with your certificate, /opt/maia/web/fullchain.pem' <<<"$(docker logs "$web2" 2>&1)"; then
         ok "fullchain.pem and privkey.pem in the folder are served after a restart, and the log says so"
     else
         fail "the certificate from the folder is not the one served"
@@ -498,7 +505,7 @@ if [ "$kind" = maia-database ]; then
     docker restart "$web2" >/dev/null
     for attempt in $(seq 1 30); do docker exec "$web2" maia-web-healthcheck 2>/dev/null && break; sleep 1; done
     if [ "$(served2 "fingerprint -sha256")" = "$first_print" ] \
-            && docker logs "$web2" 2>&1 | grep -q 'are not a certificate and its'; then
+            && grep -q 'are not a certificate and its' <<<"$(docker logs "$web2" 2>&1)"; then
         ok "with a key that does not fit, the self-signed certificate is served again and the log says why"
     else
         fail "a mismatched key: served $(served2 "fingerprint -sha256"), self-signed is $first_print"
