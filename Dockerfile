@@ -575,7 +575,8 @@ RUN set -eux; \
         grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
             || { echo "maia: could not turn on Debian's non-free section for libclamunrar"; exit 1; }; \
         apt-get update; \
-        apt-get install -y --no-install-recommends libclamunrar; \
+        # (clamav brings clamscan, which the check further down runs)
+        apt-get install -y --no-install-recommends libclamunrar clamav; \
         # Its license asks that the license text travels with it.
         ls /usr/share/doc/libclamunrar*/copyright >/dev/null \
             || { echo "maia: libclamunrar's copyright file is not in the image"; exit 1; }; \
