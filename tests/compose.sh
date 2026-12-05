@@ -116,9 +116,15 @@ fi
 
 # The layouts maia-setup offers, each from the answers it cannot do without.
 dir=$(make_host check-all)
-setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \
+MAIA_SETUP_HOST_MEMORY_MB=8192 setup_host "$dir" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia >/dev/null 2>&1 \
     || fail "maia-setup for everything on one host"
 check_services "$dir" "maia-setup, everything on one host," "maia-cron maia-database maia-mx maia-scan maia-web"
+# For a host with 8 GB the tool proposes a ceiling of 5700M for the filter.
+if grep -q 'mem_limit: "5976883200"' <<<"$(compose "$dir" config 2>/dev/null)"; then
+    ok "and the filter's container gets the memory ceiling maia-setup wrote"
+else
+    fail "the filter's memory ceiling from maia-setup did not reach the Compose configuration"
+fi
 
 dir=$(make_host check-own)
 setup_host "$dir" COMPOSE_PROFILES=scan,web,cron MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret \

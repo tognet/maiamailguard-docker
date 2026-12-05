@@ -508,17 +508,21 @@ COPY --from=source /src/files/clamav.cf /src/files/sanesecurity.cf /etc/spamassa
 
 COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
-COPY scan/maia-scan-run scan/maia-scan-healthcheck /usr/local/bin/
+COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
     chown root:root /var/lib/maia/maiad; \
     chmod 0755 /var/lib/maia/maiad /usr/local/sbin/maia-write-maiad-conf \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
+               /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
                /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
     perl -c /usr/local/sbin/maia-write-maiad-conf; \
+    perl -c /usr/local/bin/maia-scan-probe; \
+    perl -c /usr/local/bin/maia-scan-logwatch; \
+    bash -n /usr/local/bin/maia-scan-run; \
     # maiad compiles with every module it needs (it runs in taint mode, as upstream ships it).
     head -n 1 /var/lib/maia/maiad; \
     perl -T -c /var/lib/maia/maiad; \

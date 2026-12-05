@@ -23,6 +23,15 @@ install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp
 install -d -o clamav -g clamav -m 0755 /run/clamav /var/lib/clamav
 chown clamav:clamav /var/lib/clamav
 
+# clamd.conf has clamd keep one copy of the signatures in memory while it
+# loads new ones; MAIA_CLAMAV_CONCURRENT_RELOAD=1 lets it keep two.
+case "${MAIA_CLAMAV_CONCURRENT_RELOAD:-0}" in
+    1) concurrent_reload=yes ;;
+    0) concurrent_reload=no ;;
+    *) echo "maia: MAIA_CLAMAV_CONCURRENT_RELOAD must be 0 or 1" >&2; exit 1 ;;
+esac
+sed -i "s/^ConcurrentDatabaseReload .*/ConcurrentDatabaseReload $concurrent_reload/" /etc/clamav/clamd.conf
+
 # Your own files: /opt/maia/scan and /opt/maia/spamassassin on the host. What
 # is missing there is put there now; what is there is used.
 maia_populate scan maiad.local.conf

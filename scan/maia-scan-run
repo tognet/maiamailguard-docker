@@ -11,16 +11,84 @@
 # Docker's restart policy brings the whole set back. While the filter is away
 # the mail server keeps the mail in its queue.
 #
-#   MAIA_CLAMAV_UPDATE=0   do not run freshclam (signatures come from elsewhere)
-#   MAIA_SA_UPDATE=0       do not fetch SpamAssassin rule updates
-#   MAIA_SA_UPDATE_HOURS   hours between rule update checks (default 24)
+# maiad alone is also started again in place, with clamd left running:
+#
+#   - when new SpamAssassin rules have arrived
+#   - once a night, at a random minute between 02:00 and 05:00, so that several
+#     filters do not all restart together (MAIA_SCAN_RESTART_AT)
+#   - when it fails three messages in a row (maia-scan-logwatch counts them
+#     from its log), or does not answer three checks in a row
+#     (maia-scan-probe, once a minute). If that restart does not help, it is
+#     not repeated for an hour.
+#
+#   MAIA_CLAMAV_UPDATE=0     do not run freshclam (signatures come from elsewhere)
+#   MAIA_SA_UPDATE=0         do not fetch SpamAssassin rule updates
+#   MAIA_SA_UPDATE_HOURS     hours between rule update checks (default 24)
+#   MAIA_SCAN_TASK_MEMORY    the most memory one maiad process, with the tools
+#                            it runs on a message, may address (default 1G; 0
+#                            for no limit)
+#   MAIA_SCAN_RESTART_AT     HH:MM for the nightly restart, or "off"
+#   MAIA_SCAN_CHECK_SECONDS  how often the log count is looked at; the probe
+#                            runs every second time (default 30; for the tests)
 set -u
 
 log() { echo "maia-scan: $*" >&2; }
+die() { log "$*"; exit 1; }
 
-maiad_pid_file=/run/maia/maiad.supervised.pid
-reload_flag=/run/maia/reload-maiad
+run_dir=/run/maia
+maiad_pid_file=$run_dir/maiad.supervised.pid
+# Holds the reason while maiad is being started again in place.
+restart_flag=$run_dir/restart-maiad
+health_file=$run_dir/health
+tmp_dir=/var/lib/maia/tmp
+check_seconds=${MAIA_SCAN_CHECK_SECONDS:-30}
 pids=()
+
+# --- settings ----------------------------------------------------------------------
+# size_kb VALUE: a size such as 1G, 768M or 1GB, in kilobytes.
+size_kb() {
+    local value=${1%[Bb]} number
+    case "$value" in
+        "" | *[!0-9KkMmGg]* | [KkMmGg]* | *[KkMmGg]?*) return 1 ;;
+    esac
+    number=${value%[KkMmGg]}
+    case "$value" in
+        *[Kk]) echo "$number" ;;
+        *[Mm]) echo $((number * 1024)) ;;
+        *[Gg]) echo $((number * 1024 * 1024)) ;;
+        *) echo $((number / 1024)) ;;
+    esac
+}
+task_memory=${MAIA_SCAN_TASK_MEMORY:-1G}
+task_kb=""
+case "$task_memory" in
+    0 | off | OFF | none) ;;
+    *)
+        task_kb=$(size_kb "$task_memory") \
+            || die "MAIA_SCAN_TASK_MEMORY ('$task_memory') is not a size such as 1G or 768M, or 0 for no limit"
+        # maiad with SpamAssassin's rules loaded needs several hundred megabytes
+        # before it has seen a message.
+        [ "$task_kb" -ge $((512 * 1024)) ] \
+            || die "MAIA_SCAN_TASK_MEMORY ('$task_memory') is too little for maiad to start with; 512M is the least"
+        ;;
+esac
+
+restart_at=${MAIA_SCAN_RESTART_AT:-}
+restart_note=""
+case "$restart_at" in
+    off | OFF | no | none) restart_at=off ;;
+    "")
+        restart_at=$(printf '%02d:%02d' $((2 + SRANDOM % 3)) $((SRANDOM % 60)))
+        restart_note=" (a random time between 02:00 and 05:00; MAIA_SCAN_RESTART_AT sets another, or \"off\")"
+        ;;
+    [0-9]:[0-5][0-9] | [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) ;;
+    *) die "MAIA_SCAN_RESTART_AT ('$restart_at') is neither a time such as 03:30 nor \"off\"" ;;
+esac
+case "$check_seconds" in
+    "" | *[!0-9]* | 0) die "MAIA_SCAN_CHECK_SECONDS must be a whole number of seconds" ;;
+esac
+# What an earlier run of this container left behind.
+rm -f "$restart_flag" "$health_file" "$run_dir/failures" "$run_dir/passed"
 
 stop_maiad() {
     if [ -s "$maiad_pid_file" ]; then
@@ -28,9 +96,15 @@ stop_maiad() {
     fi
 }
 
+# request_restart REASON: has maiad started again in place.
+request_restart() {
+    printf '%s\n' "$1" >"$restart_flag"
+    stop_maiad
+}
+
 shutdown() {
     trap '' TERM INT
-    rm -f "$reload_flag"
+    rm -f "$restart_flag"
     stop_maiad
     # Give maiad a moment to finish the message it is working on.
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -138,8 +212,7 @@ if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
             if update_rules; then
                 load_rule_names
                 # maiad loads the rules when it starts: start it afresh.
-                touch "$reload_flag"
-                stop_maiad
+                request_restart "new SpamAssassin rules have arrived"
             fi
         done
     ) &
@@ -151,25 +224,182 @@ fi
 load_rule_names
 
 # --- maiad ---------------------------------------------------------------------------
-# Restarted in place only when new rules have arrived; any other exit ends the
-# container.
+# maiad_left: the process IDs of maiad processes that are still there.
+maiad_left() {
+    local comm
+    for comm in /proc/[0-9]*/comm; do
+        case "$(cat "$comm" 2>/dev/null)" in
+            maiad*) comm=${comm#/proc/}; echo "${comm%/comm}" ;;
+        esac
+    done
+}
+
+# Started again in place when a reason has been left in $restart_flag; any
+# other exit ends the container.
 (
+    # maiad writes its log to standard error. It goes through the log watch,
+    # which passes every line on and counts failed messages.
+    exec 3> >(maia-scan-logwatch)
     while :; do
         rm -f /run/maia/maiad.pid
-        /var/lib/maia/maiad foreground &
+        (
+            # One runaway message must not take the host's memory: maiad's
+            # processes, and the unpackers they run, are stopped by this limit.
+            if [ -n "$task_kb" ]; then
+                ulimit -v "$task_kb"
+            fi
+            # And if the container as a whole runs into its ceiling
+            # (MAIA_SCAN_MEMORY), the kernel is to pick one of these processes
+            # and not clamd, whose loss would take the whole filter down.
+            echo 700 >/proc/self/oom_score_adj 2>/dev/null || true
+            exec /var/lib/maia/maiad foreground 2>&3
+        ) &
         echo "$!" >"$maiad_pid_file"
         status=0
         wait "$!" || status=$?
-        if [ -e "$reload_flag" ]; then
-            rm -f "$reload_flag"
-            echo "maia-scan: starting maiad again with the new SpamAssassin rules" >&2
+        if [ -s "$restart_flag" ]; then
+            reason=$(cat "$restart_flag")
+            rm -f "$restart_flag"
+            # Its children get ten seconds to go, then they are made to.
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                if [ -z "$(maiad_left)" ]; then break; fi
+                sleep 1
+            done
+            for left in $(maiad_left); do
+                kill -KILL "$left" 2>/dev/null || true
+            done
+            # What unfinished and failed messages left in the work folder.
+            find "$tmp_dir" -mindepth 1 -delete 2>/dev/null || true
+            # The count of failed messages starts over with the new maiad.
+            printf '0\n\n' >"$run_dir/failures"
+            echo "maia-scan: starting maiad again: $reason" >&2
             continue
         fi
         exit "$status"
     done
 ) &
 pids+=($!)
-log "maiad started"
+if [ -n "$task_kb" ]; then
+    log "maiad started; each of its processes may address $task_memory at most (MAIA_SCAN_TASK_MEMORY)"
+else
+    log "maiad started, with no memory limit per process (MAIA_SCAN_TASK_MEMORY=$task_memory)"
+fi
+
+# --- watching maiad ---------------------------------------------------------------------
+write_health() {
+    printf '%s %s %s\n' "$1" "$(date +%s)" "${2:-}" >"$health_file.new" && mv "$health_file.new" "$health_file"
+}
+
+# The next time the clock shows $restart_at.
+next_restart() {
+    local at
+    at=$(date -d "today $restart_at" +%s)
+    if [ "$at" -le "$(date +%s)" ]; then
+        at=$(date -d "tomorrow $restart_at" +%s)
+    fi
+    echo "$at"
+}
+
+monitor() {
+    local now tick=0 seen_ok=0 probe_bad=0 probe_ok_since=1 failures problem
+    local next_nightly="" last_cause=0 told=0 grace_until replaced=""
+    if [ "$restart_at" != off ]; then
+        next_nightly=$(next_restart)
+    fi
+    # While maiad is starting, an unanswered probe means nothing yet.
+    grace_until=$(($(date +%s) + 180))
+
+    # restart_for KIND REASON: maiad is not working. Start it again, unless
+    # that was done less than an hour ago and nothing has worked since.
+    restart_for() {
+        local kind=$1 reason=$2 worked=0
+        case "$kind" in
+            log) if [ -e "$run_dir/passed" ]; then worked=1; fi ;;
+            probe) worked=$probe_ok_since ;;
+        esac
+        if [ $((now - last_cause)) -lt 3600 ] && [ "$worked" = 0 ]; then
+            if [ "$told" = 0 ]; then
+                log "$reason"
+                log "starting maiad again at $(date -d "@$last_cause" +%H:%M) did not help, so that is not repeated before $(date -d "@$((last_cause + 3600))" +%H:%M); the errors above say what is wrong"
+                told=1
+            fi
+            return 0
+        fi
+        log "$reason"
+        last_cause=$now
+        told=0
+        probe_ok_since=0
+        probe_bad=0
+        rm -f "$run_dir/passed"
+        grace_until=$((now + 180))
+        # The count on file belongs to the maiad that is being replaced; it
+        # is not looked at again before the new one is running.
+        replaced=$(cat "$maiad_pid_file" 2>/dev/null)
+        request_restart "$reason"
+    }
+
+    while :; do
+        # Until the first good probe, look often: the container counts as
+        # started from then on.
+        if [ "$seen_ok" = 1 ]; then sleep "$check_seconds"; else sleep 3; fi
+        now=$(date +%s)
+        tick=$((tick + 1))
+
+        if [ -n "$next_nightly" ] && [ "$now" -ge "$next_nightly" ]; then
+            next_nightly=$(next_restart)
+            grace_until=$((now + 180))
+            probe_bad=0
+            request_restart "the nightly restart (MAIA_SCAN_RESTART_AT=$restart_at)"
+            continue
+        fi
+
+        failures=0
+        if [ -n "$replaced" ] && [ "$(cat "$maiad_pid_file" 2>/dev/null)" = "$replaced" ]; then
+            :
+        elif [ -s "$run_dir/failures" ]; then
+            replaced=""
+            read -r failures <"$run_dir/failures"
+        fi
+        if [ "${failures:-0}" -ge 3 ]; then
+            restart_for log "maiad failed on its last $failures messages; the last error: $(sed -n 2p "$run_dir/failures")"
+            continue
+        fi
+
+        # The probe, at every second look once the filter is up.
+        if [ "$seen_ok" = 1 ] && [ $((tick % 2)) = 1 ]; then
+            continue
+        fi
+        if problem=$(maia-scan-probe 2>&1); then
+            seen_ok=1
+            probe_bad=0
+            probe_ok_since=1
+            write_health ok
+        elif [ "$now" -lt "$grace_until" ]; then
+            :
+        else
+            problem=${problem#maia-scan-probe: }
+            probe_bad=$((probe_bad + 1))
+            write_health bad "$problem"
+            if [ "$probe_bad" -ge 3 ]; then
+                probe_bad=0
+                case "$problem" in
+                    # Starting maiad again does nothing for clamd. If clamd
+                    # stops, the container ends; while it only fails to
+                    # answer, the health status says so.
+                    clamd*) log "clamd has not answered three checks in a row: $problem" ;;
+                    *) restart_for probe "maiad did not answer three checks in a row ($problem)" ;;
+                esac
+            fi
+        fi
+    done
+}
+monitor &
+pids+=($!)
+if [ "$restart_at" = off ]; then
+    log "no nightly restart of maiad (MAIA_SCAN_RESTART_AT=off)"
+else
+    log "nightly restart of maiad at $restart_at$restart_note"
+fi
 
 # --- watch -----------------------------------------------------------------------------
 status=0

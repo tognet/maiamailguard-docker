@@ -586,7 +586,7 @@ of domains of its own: it looks them up in Maia's database.
 | `MAIA_MX_RBLS` | | DNS blocklists, separated by spaces; each becomes a `reject_rbl_client` in `smtpd_client_restrictions` |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
 | `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
-| `MAIA_SCAN_PROCESSES` | `3` | The filter's process count; Postfix hands it one message fewer at a time |
+| `MAIA_SCAN_PROCESSES` | `8` | The filter's process count; Postfix hands it one message fewer at a time. The same number as on the filter's host |
 | `MAIA_MX_TRUSTED` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may use port 10025 |
 | `MAIA_POSTMASTER` | `postmaster@` your domain | Where mail for postmaster at this host goes |
 | `MAIA_MX_TLS_CERT`, `MAIA_MX_TLS_KEY` | `/etc/maia/tls/fullchain.pem`, `privkey.pem` | Certificate and key for STARTTLS; without them it is not offered |
@@ -700,13 +700,17 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_MAIL_DOMAIN` | | The domain part of your e-mail addresses |
 | `MAIA_HOSTNAME` | container name + domain | Full host name the filter gives in mail headers |
 | `MAIA_LOCAL_DOMAINS` | | Sets maiad's `@local_domains_acl`, e.g. `.example.com` |
-| `MAIA_SCAN_PROCESSES` | `3` | Messages filtered at the same time |
+| `MAIA_SCAN_PROCESSES` | `8` | Messages filtered at the same time (maiad's `$max_servers`) |
+| `MAIA_SCAN_MEMORY` | `4G` (in `compose.yaml`) | The most memory the container may use, swap included; `0` for no ceiling |
+| `MAIA_SCAN_TASK_MEMORY` | `1G` | The most memory one maiad process, with the unpackers it runs, may address; `0` for no limit, `512M` at least |
+| `MAIA_SCAN_RESTART_AT` | a random minute between 02:00 and 05:00 | When maiad is started again each night, as `HH:MM`; `off` for never |
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
 | `MAIA_BAYES_SQL`, `MAIA_BAYES_USER` | `1`, `maia` | As for maia-cron; both must agree |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests |
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
+| `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |
 
 Files and volumes:
 
@@ -725,10 +729,36 @@ What to know before the first start:
   interface.
 - **First start.** `freshclam` downloads a few hundred megabytes of
   signatures before `clamd` can start. The container reports healthy once
-  `clamd` and `maiad` both answer.
-- **Memory.** `clamd` keeps the signatures in memory: about 1 GB with today's
-  signatures, and up to twice that for a moment while it reloads after an
-  update.
+  `clamd` answers and `maiad` gets through the check described below.
+- **Memory.** The filter is the container that holds ClamAV's signatures
+  and unpacks whatever the Internet sends, so it is the one that is fenced
+  in, three ways:
+  - *The container has a ceiling*, `MAIA_SCAN_MEMORY`. At the ceiling the
+    kernel stops a process inside this container, a maiad process before
+    `clamd`, and the rest of the host is left alone.
+  - *Each maiad process has a limit*, `MAIA_SCAN_TASK_MEMORY`. A message that
+    blows up while being unpacked or scanned fails by itself; Postfix keeps it
+    and tries again.
+  - *`clamd` holds one copy of the signatures*, not two while it reloads after
+    an update. Scans wait the few seconds a reload takes.
+- **How many at once.** `maia-setup` proposes the ceiling as 70% of the host's
+  memory, and `MAIA_SCAN_PROCESSES` from the ceiling: 1500M set aside for
+  ClamAV and the filter at rest, then one process for every 300M, at least 2
+  and at most 15. 4G gives 8. Fewer processes delay mail when much arrives
+  together; they do not lose it.
+- **Watching maiad.** Besides the nightly restart, maiad is started again in
+  place, with `clamd` left running:
+  - when it fails three messages in a row. Its log is read as it passes: each
+    `TROUBLE` line about a message counts, each `Passed` or `Blocked` sets the
+    count back to zero. No time window is involved, so a quiet server is
+    judged like a busy one;
+  - when it does not answer three checks in a row. Once a minute a mail
+    dialogue is started on port 10024 and carried as far as it goes without a
+    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`.
+
+  If that restart does not help, it is not repeated for an hour, and the log
+  says so. `docker ps` shows the filter as unhealthy while either is the
+  case. Mail that was in flight is retried by Postfix.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),

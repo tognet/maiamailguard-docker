@@ -46,7 +46,7 @@ has_old() { eval "[ \"\${o_$1+x}\" = x ]"; }
 managed="COMPOSE_PROFILES COMPOSE_FILE MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_PORT
 MAIA_DB_NAME MAIA_DB_USER MAIA_DB_PASSWORD MAIA_MX_HOSTNAME MAIA_MAIL_DOMAIN
 MAIA_DELIVER_HOST MAIA_DELIVER_PORT MAIA_MESSAGE_SIZE_LIMIT MAIA_MX_RBLS
-MAIA_SCAN_HOST MAIA_BASE_URL MAIA_AUTH_METHOD MAIA_IMAP_HOST
+MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METHOD MAIA_IMAP_HOST
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
 MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST TZ MAIA_DIR"
@@ -217,6 +217,23 @@ ok_profiles() {
     done
 }
 ok_networks_or_empty() { [ -z "$1" ] || ok_networks "$1"; }
+# An amount of memory the way Docker reads it: 4G, 2800M, or 0 for no ceiling.
+ok_memory() {
+    case "${1%[Bb]}" in
+        "" | *[!0-9KkMmGg]* | [KkMmGg]* | *[KkMmGg]?*) ;;
+        *) return 0 ;;
+    esac
+    problem="'$1' is not an amount of memory such as 4G or 2800M (0 for no ceiling)."
+    return 1
+}
+ok_processes() {
+    case "$1" in
+        "" | *[!0-9]*) ;;
+        *) if [ "$1" -ge 1 ] && [ "$1" -le 99 ]; then return 0; fi ;;
+    esac
+    problem="'$1' is not a number of processes (1 to 99)."
+    return 1
+}
 ok_dir() {
     case "$1" in
         *[[:space:]]*) ;;
@@ -737,6 +754,85 @@ if here mx; then
     fi
 fi
 
+# The filter's memory, and how many messages it works on at once. The filter
+# is the container that holds ClamAV's signatures and unpacks whatever the
+# Internet sends, so it gets a ceiling, and the number of messages at a time
+# is worked out from that ceiling:
+#
+#   processes = (ceiling - reserve) / per process, at least 2 and at most 15
+#
+# reserve: ClamAV with its signatures loaded, and the filter at rest.
+reserve_mb=1500
+per_process_mb=300
+
+# This host's memory in megabytes. (MAIA_SETUP_HOST_MEMORY_MB stands in for
+# it in the tests.)
+host_memory_mb() {
+    if [ -n "${MAIA_SETUP_HOST_MEMORY_MB:-}" ]; then
+        printf '%s' "$MAIA_SETUP_HOST_MEMORY_MB"
+    elif [ -r /proc/meminfo ]; then
+        awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+    fi
+}
+# memory_mb VALUE: 4G, 2800M and the like, in megabytes.
+memory_mb() {
+    _value=${1%[Bb]}
+    _number=${_value%[KkMmGg]}
+    case "$_value" in
+        *[Kk]) echo $((_number / 1024)) ;;
+        *[Mm]) echo "$_number" ;;
+        *[Gg]) echo $((_number * 1024)) ;;
+        *) echo $((_number / 1048576)) ;;
+    esac
+}
+# as_gb MEGABYTES: "7.8 GB"
+as_gb() { awk -v mb="$1" 'BEGIN { printf "%.1f GB", mb / 1024 }'; }
+
+if here scan; then
+    host_mb=$(host_memory_mb)
+    case "$host_mb" in
+        "" | *[!0-9]* | 0) host_mb="" ;;
+    esac
+    if [ -n "$host_mb" ]; then
+        # 70% of the host, in round hundreds of megabytes.
+        share_mb=$((host_mb * 70 / 100 / 100 * 100))
+        _default=${share_mb}M
+        _about="This host has $(as_gb "$host_mb") of memory. Proposed is 70% of that: $_default."
+    else
+        share_mb=4096
+        _default=4G
+        _about="This host's memory could not be read, so 4G is proposed."
+    fi
+    ask MAIA_SCAN_MEMORY ok_memory "$_default" "Memory ceiling for the mail filter" "The most memory the mail filter's container may use. It holds ClamAV's signatures and unpacks whatever arrives from the Internet, so it is the one part that is given a ceiling: when it is reached, a process inside that container is stopped, and the rest of this host is left alone.
+
+$_about Written like 4G or 2800M; 0 for no ceiling."
+
+    # With no ceiling, the count still goes by the share proposed above.
+    ceiling_mb=$(memory_mb "$(get MAIA_SCAN_MEMORY)")
+    if [ "$ceiling_mb" -gt 0 ]; then
+        _for="a ceiling of $(get MAIA_SCAN_MEMORY)"
+    else
+        ceiling_mb=$share_mb
+        _for="70% of this host's memory"
+    fi
+    _default=$(((ceiling_mb - reserve_mb) / per_process_mb))
+    [ "$_default" -lt 2 ] && _default=2
+    [ "$_default" -gt 15 ] && _default=15
+    scan_tight=0
+    _tight=""
+    if [ "$ceiling_mb" -lt $((reserve_mb + 2 * per_process_mb)) ]; then
+        scan_tight=1
+        _tight="
+
+ClamAV alone needs about ${reserve_mb}M, so with this ceiling the filter may not fit. A host with more memory, or a filter on another host, would be safer."
+    fi
+    ask MAIA_SCAN_PROCESSES ok_processes "$_default" "Messages filtered at the same time" "How many messages the filter works on at once. The mail server hands it one fewer at a time, and waits with the rest. More gets mail through sooner when much arrives together; each one needs memory.
+
+Proposed for $_for: $_default. That counts ${reserve_mb}M for ClamAV and the filter at rest, and ${per_process_mb}M for each message being filtered; at least 2, at most 15.$_tight"
+elif here mx; then
+    ask MAIA_SCAN_PROCESSES ok_processes 8 "The filter's process count" "How many messages the filter on the other host works on at once: MAIA_SCAN_PROCESSES in that host's .env. This mail server hands it one fewer at a time."
+fi
+
 # --------------------------------------------------------------------------
 # 4. The web interface, logins and outgoing mail
 # --------------------------------------------------------------------------
@@ -1018,6 +1114,18 @@ write_env() {
             fi
         fi
     fi
+    if here mx || here scan; then
+        echo
+        echo "# --- Mail filter ---"
+        if here scan; then
+            echo "# The most memory the filter's container may use; 0 for no ceiling."
+            line MAIA_SCAN_MEMORY
+            echo "# Messages filtered at the same time. The mail server hands over one fewer."
+        else
+            echo "# The process count of the filter this mail server feeds; it hands over one fewer."
+        fi
+        line MAIA_SCAN_PROCESSES
+    fi
     if here web || here cron || here database; then
         echo
         echo "# --- Web interface ---"
@@ -1110,6 +1218,15 @@ summary() {
         echo "Database: $(get MAIA_DB_TYPE), $(get MAIA_DB_USER)@$(get MAIA_DB_HOST)/$(get MAIA_DB_NAME)"
     fi
     here mx && echo "Mail server: $(get MAIA_MX_HOSTNAME), delivering to $(get MAIA_DELIVER_HOST) port $(get MAIA_DELIVER_PORT)"
+    if here scan; then
+        if [ "$scan_tight" = 1 ]; then
+            echo "Mail filter: $(get MAIA_SCAN_PROCESSES) messages at a time, at most $(get MAIA_SCAN_MEMORY) of memory. That is tight: ClamAV alone needs about ${reserve_mb}M"
+        elif [ "$(memory_mb "$(get MAIA_SCAN_MEMORY)")" -gt 0 ]; then
+            echo "Mail filter: $(get MAIA_SCAN_PROCESSES) messages at a time, at most $(get MAIA_SCAN_MEMORY) of memory"
+        else
+            echo "Mail filter: $(get MAIA_SCAN_PROCESSES) messages at a time, no memory ceiling"
+        fi
+    fi
     if here web || here cron; then
         [ -n "$(get MAIA_BASE_URL)" ] && echo "Web interface: $(get MAIA_BASE_URL)"
         if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then

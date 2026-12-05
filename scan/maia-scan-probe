@@ -1,0 +1,65 @@
+#!/usr/bin/perl
+# maia-scan-probe [--quiet]
+#
+# Asks the filter's two daemons whether they work, without sending any mail:
+#
+#   clamd   PING on its socket
+#   maiad   a mail dialogue on port 10024 as far as it goes without a message:
+#           greeting, LHLO, MAIL FROM, RCPT TO, then RSET and QUIT. maiad looks
+#           nothing up and stores nothing before a message's data arrives, so
+#           this leaves no trace in the database.
+#
+# Exit status 0 when both answer as they should; otherwise 1, with the step
+# that failed on standard error (unless --quiet).
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+use IO::Socket::INET;
+
+my $quiet = grep { $_ eq '--quiet' } @ARGV;
+sub bad {
+    print STDERR "maia-scan-probe: $_[0]\n" unless $quiet;
+    exit 1;
+}
+
+$SIG{ALRM} = sub { bad("no answer within 20 seconds (at: $main::step)") };
+our $step = 'clamd';
+alarm(20);
+
+my $clamd = IO::Socket::UNIX->new(Peer => '/run/clamav/clamd.ctl')
+    or bad("clamd does not accept connections: $!");
+print $clamd "PING\n";
+my $pong = <$clamd>;
+bad('clamd did not answer PING') unless defined $pong && $pong =~ /PONG/;
+close($clamd);
+
+$step = 'connecting to maiad';
+my $maiad = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 10024, Timeout => 5)
+    or bad("maiad does not accept connections on port 10024: $!");
+$maiad->autoflush(1);
+
+# reply(): one whole reply, which may run over several lines ("250-...").
+sub reply {
+    my $text = '';
+    while (defined(my $line = <$maiad>)) {
+        $text .= $line;
+        last if $line =~ /^\d{3} /;
+    }
+    return $text;
+}
+sub expect {
+    my ($what, $code, $send) = @_;
+    $step = $what;
+    print $maiad "$send\r\n" if defined $send;
+    my $got = reply();
+    $got =~ s/\s+\z//;
+    bad("maiad, $what: expected $code, got " . ($got eq '' ? 'nothing' : "'$got'"))
+        unless $got =~ /^$code/m;
+}
+expect('greeting',  220);
+expect('LHLO',      250, 'LHLO maia-scan-probe');
+expect('MAIL FROM', 250, 'MAIL FROM:<>');
+expect('RCPT TO',   250, 'RCPT TO:<probe@maia-scan-probe.invalid>');
+expect('RSET',      250, 'RSET');
+print $maiad "QUIT\r\n";
+exit 0;

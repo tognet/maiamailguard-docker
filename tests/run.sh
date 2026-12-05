@@ -33,6 +33,7 @@ web=maia-test-$kind-web
 sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
 scan2=maia-test-$kind-scan2
+scan3=maia-test-$kind-scan3
 mx=maia-test-$kind-mx
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
@@ -55,7 +56,7 @@ signatures=""
 mx_local=""
 own=""
 cleanup() {
-    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -535,6 +536,8 @@ scan_env=(
     -e MAIA_BAYES_USER="$bayes_user" -e MAIA_MAIL_DOMAIN=example.com
     -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1
     -e MAIA_SCAN_LOG_LEVEL=2
+    # The watch on maiad looks every 2 seconds here, where a host has it at 30.
+    -e MAIA_SCAN_CHECK_SECONDS=2
     -v "$signatures:/var/lib/clamav"
 )
 # wait_for_scan NAME: until clamd and maiad both answer, or the container stops.
@@ -580,6 +583,16 @@ docker run -d --name "$scan" --network "$net" "${scan_env[@]}" \
     -e MAIA_DIR=/opt/maia \
     -v "$own/scan:/etc/maia/scan" -v "$own/spamassassin:/etc/maia/spamassassin" \
     "$SCAN_IMAGE" >/dev/null
+
+# One more filter, only to see the nightly restart happen: its time is set to
+# three minutes from now, and it is looked at again at the end of this section.
+# Once per run of the whole suite is enough, the database plays no part in it.
+nightly_at=""
+if [ "$kind" = maia-database ] && [ "$(date -u +%H%M)" -lt 2355 ]; then
+    nightly_at=$(date -u -d '+3 minutes' +%H:%M)
+    docker run -d --name "$scan3" --network "$net" "${scan_env[@]}" \
+        -e MAIA_SCAN_RESTART_AT="$nightly_at" "$SCAN_IMAGE" >/dev/null
+fi
 
 scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
@@ -664,22 +677,162 @@ SQL
     echo "quarantine now holds (subject, type):"
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
 
+    # --- limits on maiad -----------------------------------------------------------
+    # maiad_master: the process ID of maiad's master process, as the supervisor has it.
+    maiad_master() { docker exec "$scan" cat /run/maia/maiad.supervised.pid 2>/dev/null; }
+    # Each line: "maiad PID address-space-limit oom_score_adj" for every maiad
+    # process, and "clamd PID - oom_score_adj".
+    processes=$(docker exec "$scan" sh -c '
+        for p in /proc/[0-9]*; do
+            name=$(cat "$p/comm" 2>/dev/null) || continue
+            case "$name" in
+                maiad*) echo "maiad ${p#/proc/} $(awk "/Max address space/ {print \$4}" "$p/limits") $(cat "$p/oom_score_adj")" ;;
+                clamd) echo "clamd ${p#/proc/} - $(cat "$p/oom_score_adj")" ;;
+            esac
+        done')
+    children=$(grep -c '^maiad ' <<<"$processes" || true)
+    if [ "$children" = 9 ]; then
+        ok "maiad runs its master and 8 processes, the default"
+    else
+        fail "expected maiad's master and 8 processes, found $children maiad processes"
+    fi
+    if [ "$(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u)" = 1073741824 ]; then
+        ok "every maiad process is limited to 1G of memory (MAIA_SCAN_TASK_MEMORY)"
+    else
+        fail "address space limits of maiad's processes: $(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u | tr '\n' ' ')"
+    fi
+    if [ "$(grep '^maiad ' <<<"$processes" | awk '{print $4}' | sort -u)" = 700 ] \
+            && [ "$(grep '^clamd ' <<<"$processes" | awk '{print $4}')" = 0 ]; then
+        ok "at the container's memory ceiling the kernel would pick a maiad process before clamd"
+    else
+        fail "out-of-memory preferences: $(tr '\n' ';' <<<"$processes")"
+    fi
+    scan_log=$(docker logs "$scan" 2>&1)
+    if grep -q -E 'nightly restart of maiad at 0[234]:[0-5][0-9] \(a random time' <<<"$scan_log"; then
+        ok "a time between 02:00 and 05:00 is picked for the nightly restart: $(grep -o -E 'nightly restart of maiad at [0-9:]+' <<<"$scan_log")"
+    else
+        fail "no nightly restart time between 02:00 and 05:00 in the log"
+    fi
+
+    # --- the health check ------------------------------------------------------------
+    healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$scan" 2>/dev/null)" = healthy ]; }
+    if docker exec "$scan" maia-scan-probe && wait_until 45 healthy; then
+        ok "the probe gets through its dialogue with maiad, and Docker reports the filter healthy"
+    else
+        fail "health: $(docker inspect -f '{{.State.Health.Status}}' "$scan" 2>&1), $(docker exec "$scan" maia-scan-healthcheck 2>&1)"
+    fi
+    probe_users=$(echo "SELECT COUNT(*) FROM users WHERE email LIKE '%maia-scan-probe%';" | sql | tr -d '[:space:]')
+    if [ "$probe_users" = 0 ]; then ok "the probe leaves nothing in the database"; else fail "the probe's address is in the users table"; fi
+
+    # --- maiad started again in place ---------------------------------------------------
+    # wait_restart BEFORE: until maiad has a new master and answers the probe.
+    wait_restart() {
+        local before=$1 attempt now
+        for attempt in $(seq 1 45); do
+            sleep 2
+            now=$(maiad_master)
+            if [ -n "$now" ] && [ "$now" != "$before" ] && docker exec "$scan" maia-scan-probe --quiet; then return 0; fi
+        done
+        return 1
+    }
     # When new SpamAssassin rules arrive, maiad alone is started again. Ask for
     # that the way the updater does and see the filter answer again.
-    docker exec "$scan" sh -c 'touch /run/maia/reload-maiad && kill -TERM "$(cat /run/maia/maiad.supervised.pid)"'
-    restarted=0
-    for attempt in $(seq 1 30); do
-        sleep 2
-        if grep -q 'starting maiad again' <<<"$(docker logs "$scan" 2>&1)" \
-                && docker exec "$scan" maia-scan-healthcheck 2>/dev/null; then
-            restarted=1
-            break
-        fi
-    done
-    if [ "$restarted" = 1 ] && [ "$(docker inspect -f '{{.State.Running}}' "$scan")" = "true" ]; then
+    before=$(maiad_master)
+    docker exec "$scan" sh -c 'echo "new SpamAssassin rules have arrived" >/run/maia/restart-maiad && kill -TERM "$(cat /run/maia/maiad.supervised.pid)"'
+    if wait_restart "$before" && grep -q 'starting maiad again: new SpamAssassin rules' <<<"$(docker logs "$scan" 2>&1)" \
+            && [ "$(docker inspect -f '{{.State.Running}}' "$scan")" = "true" ]; then
         ok "maiad starts again in place for new rules; clamd keeps running"
     else
         fail "maiad did not come back after a rules reload"
+    fi
+
+    # --- maiad failing message after message ----------------------------------------------
+    # clamd's socket is closed to maiad, so every message fails where the virus
+    # scan should happen; clamd itself runs on, and the supervisor still
+    # reaches it as root.
+    failures_now() { docker exec "$scan" sh -c 'head -n 1 /run/maia/failures 2>/dev/null' | tr -d '[:space:]'; }
+    before=$(maiad_master)
+    docker exec "$scan" chmod 000 /run/clamav/clamd.ctl
+    answer=$(lmtp --kind clean --subject "Maia failing 1" 2>&1) || true
+    if grep -q '^answer: 45' <<<"$answer"; then
+        ok "a message maiad cannot scan is refused for now, for the mail server to try again: ${answer#answer: }"
+    else
+        fail "with clamd out of maiad's reach the message got: $answer"
+    fi
+    sleep 1
+    if [ "$(failures_now)" = 1 ]; then
+        ok "and it is counted from maiad's log"
+    else
+        fail "after one failed message the count is '$(failures_now)'"
+        docker logs "$scan" 2>&1 | grep -i -e trouble -e 'failing 1' | tail -n 5
+    fi
+    lmtp --kind clean --subject "Maia failing 2" >/dev/null 2>&1
+    lmtp --kind clean --subject "Maia failing 3" >/dev/null 2>&1
+    if wait_restart "$before" && grep -q 'maia-scan: maiad failed on its last 3 messages; the last error: .*TROUBLE' <<<"$(docker logs "$scan" 2>&1)"; then
+        ok "after three failed messages in a row maiad is started again, and the log says why"
+    else
+        fail "three failed messages in a row did not get maiad started again"
+        docker logs "$scan" 2>&1 | grep 'maia-scan:' | tail -n 8
+    fi
+    # Still broken: three more failures. This time maiad stays as it is.
+    before=$(maiad_master)
+    for n in 4 5 6; do lmtp --kind clean --subject "Maia failing $n" >/dev/null 2>&1; done
+    held() { grep -q 'did not help, so that is not repeated before' <<<"$(docker logs "$scan" 2>&1)"; }
+    if wait_until 30 held && [ "$(maiad_master)" = "$before" ]; then
+        ok "when that does not help, it is not repeated within the hour, and the log says so"
+    else
+        fail "three more failures: no back-off message, or maiad was started yet again"
+        docker logs "$scan" 2>&1 | grep 'maia-scan:' | tail -n 8
+    fi
+    if docker exec "$scan" maia-scan-healthcheck >/dev/null 2>&1; then
+        fail "the health check calls a filter healthy that fails every message"
+    else
+        ok "meanwhile the health check reports the filter unhealthy: $(docker exec "$scan" maia-scan-healthcheck 2>&1 | cut -c1-90)"
+    fi
+    # Repaired: the next message goes through and the count is back at zero.
+    docker exec "$scan" chmod 666 /run/clamav/clamd.ctl
+    health_ok() { docker exec "$scan" maia-scan-healthcheck >/dev/null 2>&1; }
+    if lmtp --kind clean --subject "Maia working again" && sleep 1 && [ "$(failures_now)" = 0 ] \
+            && wait_until 20 health_ok; then
+        ok "once a message goes through again, the count is back at zero and the filter healthy"
+    else
+        fail "after the repair: count '$(failures_now)', health: $(docker exec "$scan" maia-scan-healthcheck 2>&1)"
+    fi
+
+    # --- the nightly restart ------------------------------------------------------------
+    if [ -n "$nightly_at" ]; then
+        third() { docker exec "$scan3" "$@"; }
+        nightly_log() { docker logs "$scan3" 2>&1; }
+        if wait_for_scan "$scan3" && grep -q "nightly restart of maiad at $nightly_at\$" <<<"$(nightly_log)"; then
+            ok "a filter told MAIA_SCAN_RESTART_AT=$nightly_at says so at its start"
+        else
+            fail "the filter for the nightly restart did not come up, or does not name $nightly_at"
+        fi
+        if ! grep -q 'starting maiad again: the nightly restart' <<<"$(nightly_log)"; then
+            # Not there yet: something left in the work folder has to be gone afterwards.
+            third touch /var/lib/maia/tmp/left-from-yesterday 2>/dev/null || true
+        fi
+        nightly_done() { grep -q 'starting maiad again: the nightly restart' <<<"$(nightly_log)"; }
+        nightly_up() { third maia-scan-probe --quiet; }
+        if wait_until 240 nightly_done && wait_until 90 nightly_up; then
+            ok "at $nightly_at maiad is started again in place, and answers afterwards"
+        else
+            fail "no nightly restart at $nightly_at (now $(date -u +%H:%M:%S))"
+            nightly_log | grep 'maia-scan:' | tail -n 8
+        fi
+        if third test -e /var/lib/maia/tmp/left-from-yesterday; then
+            fail "the nightly restart left maiad's work folder as it was"
+        else
+            ok "maiad's work folder is cleared on the way"
+        fi
+        if [ "$(nightly_log | grep -c 'starting maiad again: the nightly restart')" = 1 ]; then
+            ok "once, not again and again"
+        else
+            fail "the nightly restart happened $(nightly_log | grep -c 'starting maiad again: the nightly restart') times"
+        fi
+        docker rm -f -v "$scan3" >/dev/null 2>&1 || true
+    else
+        echo "note - the nightly restart is tested with maia-database only (and not in the last minutes before midnight UTC)"
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates

@@ -42,6 +42,8 @@ exit 0
 STUB
 chmod +x "$stub/docker"
 export PATH="$stub:$PATH"
+# The memory of the "host" the tool proposes from, whatever machine this is.
+export MAIA_SETUP_HOST_MEMORY_MB=8192
 # new_host NAME: an empty folder with the Compose files, as a checkout has them.
 new_host() {
     local dir=$work/$1
@@ -202,6 +204,50 @@ run_suite() {
     setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 >/dev/null 2>&1
     expect "and stays as it is when the tool runs again" "$host/.env" MAIA_BASE_URL http://10.0.0.5:8080/maia
 
+    note "[${shell[*]}] the filter's memory and process count"
+    host=$(new_host memory)
+    # proposed MEGABYTES ANSWERS...: "ceiling processes" as written for a host with that much memory.
+    proposed() {
+        local mb=$1
+        shift
+        MAIA_SETUP_HOST_MEMORY_MB=$mb setup --yes --print --dir "$host" "${all[@]}" "$@" 2>&1 \
+            | sed -n -e 's/^MAIA_SCAN_MEMORY=//p' -e 's/^MAIA_SCAN_PROCESSES=//p' | tr '\n' ' ' | sed 's/ $//'
+    }
+    # check_proposal TEXT WANT MEGABYTES ANSWERS...
+    check_proposal() {
+        local text=$1 want=$2 got
+        shift 2
+        got=$(proposed "$@")
+        if [ "$got" = "$want" ]; then ok "$text: $got"; else fail "$text: got '$got', expected '$want'"; fi
+    }
+    check_proposal "a host with 2 GB gets 70% as the ceiling and the least number of processes" "1400M 2" 2048
+    check_proposal "a host with 4 GB" "2800M 4" 4096
+    check_proposal "a host with 8 GB" "5700M 14" 8192
+    check_proposal "a host with 64 GB gets no more than 15 processes" "45800M 15" 65536
+    check_proposal "a ceiling of 4G fits 8, as in .env.example" "4G 8" 8192 MAIA_SCAN_MEMORY=4G
+    check_proposal "with no ceiling the count goes by 70% of the host" "0 14" 8192 MAIA_SCAN_MEMORY=0
+    check_proposal "a count of your own is kept" "4G 12" 8192 MAIA_SCAN_MEMORY=4G MAIA_SCAN_PROCESSES=12
+    # The reasoning is part of what the questions say.
+    out=$(printf '%s\n' "" "mx.example.org" "" "" "" "" "" "n" | MAIA_SETUP_HOST_MEMORY_MB=2048 setup --plain --no-up --dir "$(new_host memory-tight)" 2>&1)
+    if grep -q 'This host has 2.0 GB of memory. Proposed is 70% of that: 1400M' <<<"$out" \
+            && grep -q 'ClamAV alone needs about 1500M' <<<"$out"; then
+        ok "the questions show the host's memory, the reasoning, and a warning when it is tight"
+    else
+        fail "the memory questions on a small host:"; tail -n 30 <<<"$out"
+    fi
+    refused "a ceiling that is no amount of memory" "MAIA_SCAN_MEMORY.*amount of memory" --yes --print --dir "$host" "${all[@]}" MAIA_SCAN_MEMORY=lots
+    refused "a process count of zero" "MAIA_SCAN_PROCESSES.*number of processes" --yes --print --dir "$host" "${all[@]}" MAIA_SCAN_PROCESSES=0
+    out=$(setup --yes --print --dir "$host" COMPOSE_PROFILES=mx MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
+        MAIA_MX_HOSTNAME=mx2.example.com MAIA_SCAN_HOST=10.0.0.2 MAIA_INTERNAL_ADDRESS=10.0.0.3 2>&1)
+    if grep -q '^MAIA_SCAN_PROCESSES=8$' <<<"$out" && ! grep -q '^MAIA_SCAN_MEMORY=' <<<"$out"; then
+        ok "a mail server without a filter is told the filter's count (8 unless given) and gets no ceiling"
+    else
+        fail "a mail server without a filter: $(grep MAIA_SCAN <<<"$out" | tr '\n' ' ')"
+    fi
+    out=$(setup --yes --print --dir "$host" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
+        MAIA_IMAP_HOST=ssl://mail.example.com MAIA_SMTP_HOST=mail.example.com 2>&1)
+    if grep -q 'MAIA_SCAN_' <<<"$out"; then fail "a web interface alone gets filter settings"; else ok "a web interface alone gets no filter settings"; fi
+
     note "[${shell[*]}] a database and a Postfix of your own"
     host=$(new_host own)
     refused "the layout names what it needs" "MAIA_DB_HOST" --yes --dir "$host" COMPOSE_PROFILES=scan,web,cron
@@ -292,13 +338,13 @@ run_suite() {
     fi
     # Asked as plain text: every answer kept with Enter, then the offer to build and start.
     : >"$host/docker.log"
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q 'Build the images and start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
         ok "the last question offers to start the containers, and \"no\" starts nothing"
     else
         fail "the offer to start: $(tail -n 5 "$host/out")"
     fi
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q -F "docker compose up -d --build (in $host)" "$host/docker.log"; then
         ok "Enter at that question starts them"
     else
@@ -309,9 +355,10 @@ run_suite() {
     host=$(new_host plain)
     # Enter takes what is offered. Answers, in order: layout; server name
     # (one that cannot be used, then a good one); domain; final server; its
-    # port; web address; logins; IMAP server; login name (by number); outgoing
-    # server; encryption; port; login; password; sender; time zone; write.
-    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "mailcp.example.org" "" "" "2" \
+    # port; the filter's memory ceiling; its process count; web address;
+    # logins; IMAP server; login name (by number); outgoing server;
+    # encryption; port; login; password; sender; time zone; write.
+    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "3G" "" "mailcp.example.org" "" "" "2" \
             "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         ok "the questions can be answered one after the other"
@@ -325,13 +372,15 @@ run_suite() {
     fi
     expect "the second answer is the one kept" "$host/.env" MAIA_MX_HOSTNAME mx.example.org
     expect "a typed answer" "$host/.env" MAIA_DELIVER_PORT 10025
+    expect "the ceiling as typed" "$host/.env" MAIA_SCAN_MEMORY 3G
+    expect "and the process count proposed for it" "$host/.env" MAIA_SCAN_PROCESSES 5
     expect "the web interface's host name, made into its address" "$host/.env" MAIA_BASE_URL https://mailcp.example.org/maia
     if grep -q 'timedatectl list-timezones' "$host/out"; then ok "the time zone question says where the names are listed"; else fail "no pointer to the time zone names"; fi
     expect "a choice by its number" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 0
     expect "Enter takes what is offered" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.org
     expect "a password with a space" "$host/.env" MAIA_SMTP_PASSWORD "pass word"
     # Again: everything stays except the login for outgoing mail, which "-" removes.
-    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
+    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
             | setup --no-up --dir "$host" >"$host/out" 2>&1; then
         ok "run again, the current answers are offered and Enter keeps them"
     else

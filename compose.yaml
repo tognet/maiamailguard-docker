@@ -135,6 +135,12 @@ services:
       MAIA_SCAN_ALLOW: ${MAIA_NETWORK_SUBNET:-10.25.25.0/24} ${MAIA_TRUSTED_HOSTS:-}
       # "*": filtered mail goes back to the mail server it came from.
       MAIA_REINJECT_HOST: "${MAIA_SCAN_REINJECT_HOST:-*}"
+    # The most memory the filter may use, swap included: ClamAV's signatures,
+    # SpamAssassin, and whatever arrives from the Internet to be unpacked. At
+    # this ceiling the kernel stops a process inside this container and the
+    # rest of the host is left alone. 0 means no ceiling.
+    mem_limit: ${MAIA_SCAN_MEMORY:-4g}
+    memswap_limit: ${MAIA_SCAN_MEMORY:-4g}
     volumes:
       - maia-clamav:/var/lib/clamav
       - maia-spamassassin:/var/lib/spamassassin
