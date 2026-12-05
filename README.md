@@ -1259,6 +1259,59 @@ docker compose up -d --build
 - **Scores:** the example `local.cf` in `/opt/maia/spamassassin` has the
   lines, commented.
 
+#### RAR archives
+
+ClamAV does not look inside RAR archives by itself: the part of it that does
+is built from RARLAB's UnRAR source, which is not free software, so Debian
+ships it as a separate package, `libclamunrar`, in its "non-free" section.
+The mail filter image includes that package, because a virus inside a RAR
+attachment would otherwise not be found by its contents.
+
+- **License.** UnRAR may be used and passed on, as long as its license text
+  and copyright notices stay with it, and it may not be used to build a RAR
+  compressor. The image carries the text; read it with:
+
+  ```sh
+  docker compose exec maia-scan sh -c 'cat /usr/share/doc/libclamunrar*/copyright'
+  ```
+
+  The build stops if that file is missing. If you pass the image on, pass it
+  on with that file in it.
+- **Only this image.** Debian's non-free section is switched on in
+  `maia-scan` and nowhere else.
+- **The unrar program too, when it can be used.** `unrar`, from the same
+  source and under the same license, takes the place of `unrar-free` so that
+  the filter itself can unpack RAR archives, but only in an image built from
+  a Maia source whose `maiad` reads what current unrar versions print. The
+  pinned upstream source does not yet: with it the image keeps `unrar-free`,
+  and RAR archives reach ClamAV packed. The build log says which it was
+  ("RAR archives are unpacked with unrar"), and so does:
+
+  ```sh
+  docker compose exec maia-scan sh -c 'ls -l /etc/alternatives/unrar'
+  ```
+
+  Its license text is at `/usr/share/doc/unrar/copyright`.
+- **Checked while building.** The build has ClamAV scan a small RAR archive
+  that holds one harmless text file, and stops if ClamAV does not find the
+  text. The same check on a running filter:
+
+  ```sh
+  docker compose exec maia-scan clamscan --no-summary \
+      -d /usr/share/maia/selftest/rar-member.hdb /usr/share/maia/selftest/rar-member.rar
+  ```
+
+  It answers `Maia-Selftest-Rar-Member.UNOFFICIAL FOUND` when RAR archives
+  are read, and `OK` when they are not.
+- **Leaving it out.** In `.env`:
+
+  ```sh
+  MAIA_CLAMAV_RAR=0
+  ```
+
+  then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
+  one opaque file.
+
 ### Settings by container
 
 Every setting is an environment variable. All images read the database
@@ -1508,4 +1561,6 @@ workflow").
 
 The files in this repository are under the GNU General Public License v3; see
 [LICENSE](LICENSE). Maia Mailguard itself is fetched from upstream at build
-time and carries its own license terms.
+time and carries its own license terms. The mail filter image also holds
+ClamAV's RAR support, which is under the UnRAR license and not free software;
+see [RAR archives](#rar-archives).
