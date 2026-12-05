@@ -32,6 +32,9 @@ fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 
 work=$(mktemp -d)
 hosts=()
+# Where maia-setup looks for and keeps .env when it is told no folder: never
+# this machine's real /opt/maia.
+export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
 # make_host NAME [SETTINGS]: a folder laid out like a checkout of this project
 # on one host, with SETTINGS as its .env, or with none yet. Each "host" gets a
 # folder of its own in place of /opt/maia. Prints the folder.
@@ -114,7 +117,7 @@ dir=$(make_host check-https-example "$root/.env.example")
 got=$(https_binding "$dir")
 if [ "$got" = "0.0.0.0:6141" ]; then ok ".env.example opens the web interface's HTTPS port 6141"; else fail ".env.example: HTTPS port is '$got'"; fi
 dir=$(make_host check-https-old "$root/.env.example")
-sed -i -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$dir/.env"
+sed -i --follow-symlinks -e '/^MAIA_WEB_HTTPS_LISTEN=/d' "$dir/.env"
 got=$(https_binding "$dir")
 if [ "$got" = "127.0.0.1:6141" ]; then
     ok "an .env without MAIA_WEB_HTTPS_LISTEN keeps that port to this host: an update opens nothing"
@@ -238,7 +241,7 @@ fi
 note "compose.yaml on one host"
 one=$(make_host one "$root/.env.example")
 hosts+=("$one")
-sed -i -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' "$one/.env"
+sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' "$one/.env"
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
@@ -367,7 +370,7 @@ fi
 
 # The rest of this test needs an administrator and has no IMAP server to ask,
 # so it continues with Maia's own passwords.
-sed -i -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' "$one/.env"
+sed -i --follow-symlinks -e 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=internal/' "$one/.env"
 if compose "$one" up --detach --no-build >/dev/null 2>&1 && wait_until 60 web_answers; then
     ok "a changed .env is taken up by docker compose up"
 else
@@ -581,6 +584,14 @@ else
     fail "the two projects did not start"
     compose "$a" logs --no-color | tail -n 30
     compose "$b" logs --no-color | tail -n 30
+fi
+# maia-setup wrote host a's .env into its folder for your own files; what
+# Docker Compose read, to start these containers, is the link in the checkout.
+if [ -L "$a/.env" ] && [ "$(readlink "$a/.env")" = "$a/opt-maia/.env" ] && [ "$(stat -c %a "$a/opt-maia/.env")" = 600 ] \
+        && [ -n "$(compose "$a" ps --quiet maia-database)" ]; then
+    ok "a new host's .env is in its folder for your own files, and Docker Compose reads it through the link"
+else
+    fail "host a's .env: $(ls -l "$a/.env" "$a/opt-maia/.env" 2>&1 | tr '\n' ' ')"
 fi
 echo "host a runs: $(compose "$a" ps --services | sort | tr '\n' ' ')"
 echo "host b runs: $(compose "$b" ps --services | sort | tr '\n' ' ')"

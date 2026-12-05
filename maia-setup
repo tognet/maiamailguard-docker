@@ -2,9 +2,14 @@
 # maia-setup
 #
 # Sets up Maia Mailguard on this host, and changes the setup later: asks what
-# runs here and the few things that follow from it, writes .env next to
-# compose.yaml, creates the folder for your own files, and offers to start the
-# containers.
+# runs here and the few things that follow from it, writes .env, creates the
+# folder for your own files, and offers to start the containers.
+#
+# .env is kept with your own files, in /opt/maia, and .env beside compose.yaml,
+# where Docker Compose looks for it, is a link to it. A new checkout on a host
+# that was set up before finds the file there and offers your answers again.
+# An .env that is a plain file beside compose.yaml stays one unless you say
+# otherwise.
 #
 #   ./maia-setup                       ask, with menus when whiptail is installed
 #   ./maia-setup --plain               ask as plain text
@@ -13,7 +18,9 @@
 # Every answer is a setting from .env.example and can be given as NAME=value;
 # a question whose answer is given is not asked. When .env exists already, it
 # supplies the defaults, settings you added to it yourself are kept, and the
-# old file stays beside the new one as a backup.
+# old file stays beside the new one as a backup. The file holds the database
+# password: it is written for its owner only, and one that other accounts on
+# this host could read is closed, with a line saying so.
 #
 # Options:
 #   --plain       plain text questions, no menus
@@ -21,7 +28,7 @@
 #   --up          build and start the containers afterwards without asking
 #   --no-up       do not offer to build and start them
 #   --print       show the .env that would be written, and write nothing
-#   --dir DIR     where compose.yaml is and .env goes (default: beside this script)
+#   --dir DIR     where compose.yaml is (default: beside this script)
 #
 # Nothing on this host is changed before the last question is answered.
 set -u
@@ -533,8 +540,71 @@ while [ "$#" -gt 0 ]; do
 done
 [ -d "$dir" ] || die "there is no folder $dir"
 dir=$(cd "$dir" && pwd)
-env_file=$dir/.env
 [ -f "$dir/compose.yaml" ] || die "there is no compose.yaml in $dir; run maia-setup from the folder that has it, or name the folder with --dir"
+
+# --------------------------------------------------------------------------
+# Where .env is
+# --------------------------------------------------------------------------
+# Docker Compose reads .env beside compose.yaml and nowhere else. The file
+# itself is kept with your other files, in MAIA_DIR, and .env beside
+# compose.yaml is a link to it.
+#   new     no .env anywhere: it is written to MAIA_DIR
+#   found   none in the checkout, one in MAIA_DIR: a new checkout on a host
+#           that was set up before
+#   linked  .env in the checkout is a link: the file stays where it leads
+#   here    a plain file in the checkout: it stays, unless you say otherwise
+#   both    a plain file in the checkout, and a different one in MAIA_DIR
+env_link=$dir/.env
+# The tests name another folder, to keep away from a real /opt/maia.
+default_dir=${MAIA_SETUP_DEFAULT_DIR:-/opt/maia}
+
+# peek FILE NAME: the value NAME has in FILE, read the way Docker Compose would.
+peek() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1 | tr -d '\r' \
+        | sed -e "s/^'\\(.*\\)'\$/\\1/" -e 's/^"\(.*\)"$/\1/' -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//'
+}
+# is_loose FILE: can anyone but its owner read or write it?
+is_loose() {
+    _perms=$(ls -ld "$1" 2>/dev/null) || return 1
+    case "$(printf '%s' "$_perms" | cut -c5-10)" in
+        ------) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+env_file=""        # the file the current answers are read from, if there is one
+home_file=""       # for "both": the one in MAIA_DIR
+if [ -L "$env_link" ]; then
+    state=linked
+    env_file=$(readlink -f "$env_link" 2>/dev/null) || env_file=""
+    if [ -z "$env_file" ]; then
+        env_file=$(readlink "$env_link")
+        case "$env_file" in
+            /*) ;;
+            *) env_file=$dir/$env_file ;;
+        esac
+    fi
+    [ -d "$env_file" ] && die "$env_link is a link to a folder, $env_file"
+elif [ -e "$env_link" ]; then
+    [ -f "$env_link" ] || die "$env_link is not a file"
+    state=here
+    env_file=$env_link
+    if has_cli MAIA_DIR; then _d=$(cli MAIA_DIR); else _d=$(peek "$env_link" MAIA_DIR); fi
+    home_file=${_d:-$default_dir}/.env
+    if [ -f "$home_file" ] && ! cmp -s "$env_link" "$home_file"; then
+        state=both
+    fi
+else
+    if has_cli MAIA_DIR; then _d=$(cli MAIA_DIR); else _d=$default_dir; fi
+    if [ -f "$_d/.env" ]; then
+        state=found
+        env_file=$_d/.env
+    else
+        state=new
+    fi
+fi
+had_env=0
+[ -n "$env_file" ] && [ -f "$env_file" ] && had_env=1
 
 # --------------------------------------------------------------------------
 # The current .env: defaults for the questions, and the lines to carry over.
@@ -543,7 +613,8 @@ other_lines=""     # your own settings, with the comment lines right above them
 keep_note="# Yours: maia-setup keeps these lines as they are."
 nl='
 '
-if [ -f "$env_file" ]; then
+# read_env FILE: its settings as o_NAME, and the lines that are yours.
+read_env() {
     _comment=""
     while IFS= read -r _line || [ -n "$_line" ]; do
         _line=$(printf '%s' "$_line" | tr -d '\r')
@@ -574,16 +645,8 @@ if [ -f "$env_file" ]; then
             other_lines="$other_lines$_comment$_line$nl"
         fi
         _comment=""
-    done <"$env_file"
-fi
-# Settings named on the command line that this tool does not ask about are
-# written as they are.
-for _name in $cli_names; do
-    is_managed "$_name" && continue
-    _value=$(cli "$_name")
-    ok_secret "$_value" || die "$_name: $problem"
-    other_lines="$other_lines$_name=$_value$nl"
-done
+    done <"$1"
+}
 
 # --------------------------------------------------------------------------
 # How to ask
@@ -614,17 +677,72 @@ else
 fi
 
 if [ "$mode" != none ]; then
-    if [ -f "$env_file" ]; then
+    if [ "$state" = found ]; then
+        ui_note "Maia Mailguard setup" "This checkout has no .env yet, but this host was set up before. Your answers are in
+  $env_file
+and are offered again; change the ones you want.
+
+Nothing is written before the last question. .env in this checkout then becomes a link to that file, and settings you added to it yourself stay."
+    elif [ "$had_env" = 1 ]; then
         ui_note "Maia Mailguard setup" "This changes the setup of Maia Mailguard on this host. Your current answers are offered again; change the ones you want.
 
 Nothing is written before the last question. The current .env is then kept beside the new one as a backup, and settings you added to it yourself stay."
     else
+        if has_cli MAIA_DIR; then _d=$(cli MAIA_DIR); else _d=$default_dir; fi
         ui_note "Maia Mailguard setup" "This sets up Maia Mailguard on this host. It asks what should run here and a few things about your mail, and writes the answers to
-  $env_file
+  $_d/.env
+with a link to that file in this checkout, where Docker Compose looks for it.
 
 Nothing is written before the last question."
     fi
+elif [ "$state" = found ]; then
+    say "maia-setup: this checkout has no .env; using your earlier answers in $env_file"
 fi
+
+# Two files that differ: one of them has to go. Which one is yours to say;
+# without questions, the one Docker Compose has been reading stays in use and
+# nothing is moved.
+other_file=""      # the .env that was not chosen; kept as a backup
+if [ "$state" = both ]; then
+    if [ "$mode" = none ]; then
+        say "maia-setup: there are two different .env files:"
+        say "              $env_link    (Docker Compose reads this one)"
+        say "              $home_file"
+        say "            The first is used and the second is left alone. Run maia-setup"
+        say "            without --yes to choose one."
+        state=here
+    else
+        _pick=$(ui_menu "Two .env files" "This host has two .env files, and they differ:
+
+  $env_link
+  $home_file
+
+Docker Compose has been reading the first. Setup goes on with the one you choose and keeps it as the second, with a link to it in this checkout. The other one is kept beside it as a backup." \
+            here \
+            here "The one in this checkout" \
+            home "The one in $(dirname "$home_file")") || leave
+        if [ "$_pick" = home ]; then
+            other_file=$env_link
+            env_file=$home_file
+        else
+            other_file=$home_file
+        fi
+    fi
+fi
+
+was_loose=0
+if [ "$had_env" = 1 ]; then
+    is_loose "$env_file" && was_loose=1
+    read_env "$env_file"
+fi
+# Settings named on the command line that this tool does not ask about are
+# written as they are.
+for _name in $cli_names; do
+    is_managed "$_name" && continue
+    _value=$(cli "$_name")
+    ok_secret "$_value" || die "$_name: $problem"
+    other_lines="$other_lines$_name=$_value$nl"
+done
 
 # --------------------------------------------------------------------------
 # 1. What runs on this host
@@ -880,7 +998,7 @@ fi
 https_port=6141
 https_open=0
 if here web; then
-    if [ -f "$env_file" ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
+    if [ "$had_env" = 1 ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
     choose MAIA_WEB_HTTPS_LISTEN "$_default" "The web interface on port 6141" "Maia's web interface can answer on port 6141 of this host by itself, over HTTPS, with a certificate it signs itself. Browsers warn about such a certificate; the connection is encrypted all the same.
 
 Open, it is the quick way in for a first look, with no reverse proxy to set up first. For daily use, put a reverse proxy with a real certificate in front and close this port again; the README shows how." \
@@ -1040,7 +1158,7 @@ else
         esac
     done
 fi
-settle MAIA_DIR ok_dir /opt/maia
+settle MAIA_DIR ok_dir "$default_dir"
 
 # COMPOSE_FILE: compose.multihost.yaml publishes the ports named above. Any
 # other file that is in use (a compose.override.yaml, files of your own) stays.
@@ -1221,6 +1339,10 @@ new_env=$(write_env)
 
 if [ "$want_print" = 1 ]; then
     printf '%s\n' "$new_env"
+    if [ "$was_loose" = 1 ]; then
+        say "maia-setup: $env_file can be read by other accounts on this host."
+        say "            Run maia-setup without --print to close it, or: chmod 600 $env_file"
+    fi
     exit 0
 fi
 
@@ -1283,14 +1405,53 @@ summary() {
     echo "Your own files: $(get MAIA_DIR)"
 }
 
+# Where the file goes. One that is in your folder already, or that a link
+# leads to, stays where it is. A new one goes to your folder. A plain file in
+# the checkout stays there unless you say it may move.
+home_now=$(get MAIA_DIR)/.env
+case "$state" in
+    linked | found) target=$env_file ;;
+    both) target=$home_file ;;
+    new) target=$home_now ;;
+    here)
+        target=$env_link
+        if [ "$mode" != none ] && [ "$home_now" != "$env_link" ]; then
+            if ui_yesno "Where .env is kept" ".env, with your answers and the database password, is a file in this checkout:
+  $env_link
+
+It can be kept with your other files instead:
+  $home_now
+A link to it stays in this checkout, so every docker compose command works as before. One folder then holds everything that is yours, for backups and for a move to another host.
+
+Move it there?" no; then
+                target=$home_now
+            fi
+        fi
+        ;;
+esac
+# linked_already: is .env in the checkout a link that leads to the target?
+linked_already() {
+    [ -L "$env_link" ] || return 1
+    _to=$(readlink -f "$env_link" 2>/dev/null) || return 1
+    [ "$_to" = "$target" ] || [ "$_to" = "$(readlink -f "$target" 2>/dev/null)" ]
+}
+same_answers=0
+[ "$had_env" = 1 ] && [ "$new_env" = "$(cat "$env_file")" ] && same_answers=1
 changed=1
-if [ -f "$env_file" ] && [ "$new_env" = "$(cat "$env_file")" ]; then
-    changed=0
+if [ "$same_answers" = 1 ] && [ "$target" = "$env_file" ] && [ -z "$other_file" ]; then
+    if [ "$target" = "$env_link" ] || linked_already; then
+        changed=0
+    fi
 fi
 if [ "$changed" = 1 ] && [ "$mode" != none ]; then
+    _where="They go to $target"
+    if [ "$target" != "$env_link" ]; then
+        _where="$_where
+($env_link is a link to it)"
+    fi
     ui_yesno "Write these answers?" "$(summary)
 
-They go to $env_file" yes || leave
+$_where" yes || leave
 fi
 
 # Whether to start the containers afterwards: asked now, so that every
@@ -1325,23 +1486,76 @@ fi
 # --------------------------------------------------------------------------
 # The writing
 # --------------------------------------------------------------------------
+# keep_backup FILE WHAT: a copy of FILE beside the new .env, for its owner only.
+keep_backup() {
+    _stem=$target.bak-$(date +%Y%m%d-%H%M%S)
+    backup=$_stem
+    _i=1
+    while [ -e "$backup" ]; do
+        _i=$((_i + 1))
+        backup=$_stem.$_i
+    done
+    ( umask 077; cp "$1" "$backup" ) || die "could not keep a backup of $1; nothing was changed"
+    chmod 600 "$backup" 2>/dev/null || true
+    say "$2 is kept as $backup"
+}
 if [ "$changed" = 1 ]; then
-    if [ -f "$env_file" ]; then
-        backup=$env_file.bak-$(date +%Y%m%d-%H%M%S)
-        _i=1
-        while [ -e "$backup" ]; do
-            _i=$((_i + 1))
-            backup=${backup%.[0-9]*}.$_i
-        done
-        cp -p "$env_file" "$backup" || die "could not keep a backup of $env_file; nothing was changed"
-        say "The previous .env is kept as $backup"
+    if [ "$target" != "$env_link" ]; then
+        _folder=$(dirname "$target")
+        if ! { mkdir -p "$_folder" 2>/dev/null && [ -w "$_folder" ]; }; then
+            say "Could not write to $_folder, so .env is kept in this checkout."
+            target=$env_link
+            # A file of the checkout that is about to be replaced still gets
+            # its backup; the one in your folder is not touched.
+            [ "$other_file" = "$env_link" ] || other_file=""
+        fi
+    fi
+    if [ "$had_env" = 1 ] && [ "$same_answers" = 0 ]; then
+        keep_backup "$env_file" "The previous .env"
+    fi
+    if [ -n "$other_file" ]; then
+        keep_backup "$other_file" "The other .env, $other_file,"
     fi
     # The file holds passwords: for its owner only.
-    ( umask 077; printf '%s\n' "$new_env" >"$env_file.new" ) || die "could not write $env_file.new"
-    mv "$env_file.new" "$env_file" || die "could not write $env_file"
-    say "Wrote $env_file"
+    ( umask 077; printf '%s\n' "$new_env" >"$target.new" ) || die "could not write $target.new"
+    mv -f "$target.new" "$target" || die "could not write $target"
+    if [ "$had_env" = 1 ] && [ "$env_file" != "$target" ]; then
+        say "Moved .env to $target"
+    else
+        say "Wrote $target"
+    fi
+    if [ "$target" != "$env_link" ] && ! linked_already; then
+        # The link takes the place of whatever .env was in the checkout; that
+        # file's content is in the target or in a backup by now.
+        rm -f "$env_link.new"
+        if ln -s "$target" "$env_link.new" && mv -f "$env_link.new" "$env_link"; then
+            say "$env_link is now a link to it, for Docker Compose."
+        else
+            rm -f "$env_link.new"
+            die "$target is written, but the link to it could not be made. Make it yourself:
+  ln -s $target $env_link"
+        fi
+    fi
 else
-    say "$env_file already says all of this; it was left as it is."
+    say "$target already says all of this; it was left as it is."
+fi
+
+# The file holds the database password. One that other accounts on this host
+# could read is closed, and so are earlier backups of it.
+if [ "$was_loose" = 1 ]; then
+    if [ -f "$env_file" ] && is_loose "$env_file" && ! chmod 600 "$env_file" 2>/dev/null; then
+        say "$env_file can be read by other accounts on this host, and that could not be changed. Do it yourself: chmod 600 $env_file"
+    else
+        say "$env_file could be read by other accounts on this host. It is now for its owner only; the database password in it may have been seen."
+    fi
+fi
+_closed=0
+for _f in "$target".bak-* "$env_link".bak-*; do
+    [ -f "$_f" ] && [ ! -L "$_f" ] && is_loose "$_f" || continue
+    chmod 600 "$_f" 2>/dev/null && _closed=$((_closed + 1))
+done
+if [ "$_closed" -gt 0 ]; then
+    say "$_closed earlier backup(s) of .env could be read by other accounts too; they are now for their owner only."
 fi
 
 # The folder for your own files. Docker would create it too; made now, it is
@@ -1459,7 +1673,7 @@ fi
     fi
     if [ "$publish" = 1 ] && here database; then
         echo "  $_n. On the other Maia hosts, give this host's address as the database"
-        echo "     server and the MAIA_DB_PASSWORD from $env_file."
+        echo "     server and the MAIA_DB_PASSWORD from $target."
         _n=$((_n + 1))
     fi
     if here web && [ "$https_open" = 1 ]; then
