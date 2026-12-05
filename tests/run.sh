@@ -575,20 +575,20 @@ own=$(mktemp -d)
 mkdir "$own/sa-files"
 printf '%s\n' 'score BAYES_99 4.5' >"$own/sa-files/local.cf"
 printf '%s\n' 'header MAIA_TEST_EXTRA Subject =~ /never/' 'score MAIA_TEST_EXTRA 0.1' >"$own/sa-files/70_extra.cf"
-printf '%s\n' '# mine, with nothing switched on' >"$own/sa-files/sa-compile.pre"
+printf '%s\n' '# mine, with nothing switched on' >"$own/sa-files/v343.pre"
 printf '%s\n' 'use_bayes 0' >"$own/sa-files/10_maia_bayes.cf"
 printf '%s\n' 'score BAYES_00 -1' >"$own/sa-files/my rules.cf"
 printf '%s\n' 'this is not something SpamAssassin knows' >"$own/sa-files/99_broken.cf"
 chmod 0755 "$own" "$own/sa-files"
 chmod 0644 "$own/sa-files"/*
 cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
-files_log=$(cron sh -c 'echo "--- installed:"; ls /etc/spamassassin; echo "--- sa-compile.pre:"; cat /etc/spamassassin/sa-compile.pre; echo "--- bayes:"; grep -c use_bayes /etc/spamassassin/10_maia_bayes.cf' </dev/null 2>&1)
+files_log=$(cron sh -c 'echo "--- installed:"; ls /etc/spamassassin; echo "--- v343.pre:"; cat /etc/spamassassin/v343.pre; echo "--- bayes:"; grep -c use_bayes /etc/spamassassin/10_maia_bayes.cf' </dev/null 2>&1)
 cron_extra=()
 check_files() { # TEXT PATTERN
     if grep -q -e "$2" <<<"$files_log"; then ok "$1"; else fail "$1"; fi
 }
 check_files "a rule file of your own is used, and named by its path on the host" 'using your SpamAssassin file /opt/maia/spamassassin/70_extra.cf'
-check_files "a .pre of yours takes the place of the image's, and the log says so" "using your /opt/maia/spamassassin/sa-compile.pre in place of the image's sa-compile.pre"
+check_files "a .pre of yours takes the place of the image's, and the log says so" "using your /opt/maia/spamassassin/v343.pre in place of the image's v343.pre"
 check_files "and it is your text that is installed" '^# mine, with nothing switched on$'
 check_files "a file under a name the image writes itself is refused" '10_maia_bayes.cf is not used: this image writes a file of that name itself'
 check_files "a file name with a space is refused" 'my rules.cf is not used'
@@ -603,15 +603,16 @@ fi
 # own comes back at the next start.
 cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
 restored=$(cron sh -c '. /usr/local/lib/maia/common.sh
-    rm /etc/maia/spamassassin/sa-compile.pre /etc/maia/spamassassin/70_extra.cf
+    rm /etc/maia/spamassassin/v343.pre /etc/maia/spamassassin/70_extra.cf
     MAIA_SA_LINT=0 maia_spamassassin_files >/dev/null 2>&1
-    cmp -s /etc/spamassassin/sa-compile.pre /usr/share/maia/spamassassin-dist/sa-compile.pre && echo pre-restored
+    cmp -s /etc/spamassassin/v343.pre /usr/share/maia/spamassassin-dist/v343.pre && echo pre-restored
     [ ! -e /etc/spamassassin/70_extra.cf ] && echo extra-removed' </dev/null 2>&1)
 cron_extra=()
 if grep -q pre-restored <<<"$restored" && grep -q extra-removed <<<"$restored"; then
     ok "a file taken out of the folder is taken out of SpamAssassin, and the image's own comes back"
 else
-    fail "after removing files from the folder: $restored"
+    fail "after removing files from the folder: $(tail -n 3 <<<"$restored")"
+    cron ls /usr/share/maia/spamassassin-dist </dev/null 2>&1 | tail -n 20
 fi
 docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
 rmdir "$own" 2>/dev/null || true
