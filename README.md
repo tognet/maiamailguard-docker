@@ -66,10 +66,15 @@ up, and the mail filter downloads ClamAV's signatures. Then:
    `http://localhost:8080/maia/login.php?super=register` and log in with the
    e-mail address and password of a mailbox on your mail server. The first
    account to log in at that address becomes Maia's administrator.
-2. **Add your domain, right away.** Until a domain is added in Maia, the mail
-   server refuses mail for it. See [Adding a domain](#adding-a-domain) below.
-3. **Set a protection level.** A new Maia installation lets everything
-   through until you do.
+2. **Check your domain.** The first start added the mail domain you named in
+   the setup, so the mail server accepts mail for it at once and delivers it
+   to `MAIA_DELIVER_HOST`. More domains: [Adding a domain](#adding-a-domain)
+   below.
+3. **Check the filtering.** Mail is filtered from the first message: spam and
+   viruses go to the quarantine, spam from a score of 5. Every domain and
+   account starts with these values; see
+   [Filtering from the first message](#filtering-from-the-first-message) to
+   change them.
 4. **Point the MX records** of those domains at this host.
 
 Good to know:
@@ -138,8 +143,8 @@ change an answer.
 
 ### Adding a domain
 
-`maia-mx` accepts mail only for domains that exist in Maia, so this is the
-first thing to do after logging in as the administrator.
+`maia-mx` accepts mail only for domains that exist in Maia. The first start
+added your mail domain (`MAIA_MAIL_DOMAIN`); every further one is added here.
 
 1. Open **Admin**, then **Domains**.
 2. Under **Add Domain**, enter the domain (`example.com`) and press
@@ -159,6 +164,39 @@ first thing to do after logging in as the administrator.
 Steps 3 to 5 can be skipped for domains that all go to one server: a domain
 without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
 from `.env`.
+
+### Filtering from the first message
+
+Upstream's Maia starts with a default policy that lets everything through,
+and with no domain. A database set up by these images starts differently, so
+that a new installation filters without a visit to the settings:
+
+| | Starting value |
+|---|---|
+| Virus scanning | on; viruses go to the quarantine |
+| Spam filtering | on; spam goes to the quarantine |
+| X-Spam headers added | from a score of 1 |
+| Mail counts as spam, and is quarantined | from a score of 5 |
+| Attachment type filtering | off |
+| Bad header filtering | off |
+
+- **Who gets them.** They are written to Maia's default policy. A domain
+  starts as a copy of the default policy, and an account as a copy of its
+  domain's policy; that is upstream's own rule. So your first domain, every
+  domain you add, and everyone in them start with these values.
+- **To change them** for one domain: **Admin**, **Domains**, click the domain,
+  then **Settings** and its **Thresholds** tab. For every domain added from
+  now on: the same for **System Default** in that list. For one account: its
+  own **Settings**. A change to a domain or to the system default does not
+  reach the domains and accounts that exist already.
+- **Only once.** All this happens when the schema is loaded into an empty
+  database. A database that exists already is not touched, by this or by any
+  later update.
+- **To start as upstream does,** with no domain and nothing filtered until you
+  say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
+  Worth a thought with a Postfix of your own that hands the filter mail for
+  domains Maia does not know: such mail falls under the system default, which
+  filters too once it holds these values.
 
 **Which port on the final mail server?** Mail that leaves `maia-mx` has
 already been filtered, so the final mail server should take it on a port that
@@ -494,6 +532,8 @@ the container says which are missing and stops.
 | `MAIA_DB_NAME`, `MAIA_DB_USER` | `maia`, `maia` | |
 | `MAIA_DB_MAX_PACKET` | `64M` | MariaDB's `max_allowed_packet`: the largest message Maia can keep in quarantine |
 | `MAIA_ADMIN_EMAIL`, `MAIA_BASE_URL`, `MAIA_REINJECT_HOST`, `MAIA_REINJECT_PORT` | | Starting values, see below |
+| `MAIA_MAIL_DOMAIN` | | Added as the first domain when the database is set up |
+| `MAIA_START_FILTERING` | `1` | `0`: a new database starts as upstream's does, with no domain and nothing filtered; see [Filtering from the first message](#filtering-from-the-first-message) |
 
 - **Data** lives in the volume at `/var/lib/mysql`.
 - **Administration.** There is no root password: MariaDB's root account works
@@ -517,7 +557,9 @@ docker compose run --rm maia-cron maia-db-init
 
 - It waits for the database server, up to `MAIA_DB_WAIT` seconds (default 120).
 - **Empty database:** it loads upstream's schema, writes the starting values
-  below, and loads SpamAssassin's rule names.
+  below, sets the default policy and adds your domain
+  ([Filtering from the first message](#filtering-from-the-first-message)),
+  and loads SpamAssassin's rule names.
 - **Maia's tables are already there:** it changes nothing.
 - **Only some of them are there:** it stops, says which are missing, and
   changes nothing.
@@ -530,6 +572,8 @@ changed later under System Configuration in the web interface.
 | `MAIA_ADMIN_EMAIL` | Address Maia sends its own mail from |
 | `MAIA_BASE_URL` | The login page under it becomes the link in reminder and new-account mail |
 | `MAIA_REINJECT_HOST`, `MAIA_REINJECT_PORT` | Your mail server's listener that accepts mail without filtering it again (port 10025 in upstream's Postfix setup; `maia-mx` in `compose.yaml`). Mail released from the quarantine is handed back through it |
+| `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
+| `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
 ### The first administrator
 
@@ -599,9 +643,10 @@ docker compose exec maia-web  maia-mail-check --send-rescue you@example.com
 Postfix, configured at every start from the settings below. It keeps no list
 of domains of its own: it looks them up in Maia's database.
 
-- **Which domains.** A domain added on Maia's Domains page (or with
-  `maia-cron-run maiadbtool.pl --add-domain example.com` in `maia-cron`) is
-  accepted from that moment. Only the exact name counts, not its subdomains.
+- **Which domains.** The one the first setup added (`MAIA_MAIL_DOMAIN`), and
+  every domain added on Maia's Domains page (or with
+  `maia-cron-run maiadbtool.pl --add-domain example.com` in `maia-cron`), from
+  the moment it is added. Only the exact name counts, not its subdomains.
 - **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
   of its own, such as `smtp:[mail.example.com]:10025`.
   [Adding a domain](#adding-a-domain) has the steps.
@@ -786,9 +831,10 @@ Files and volumes:
 
 What to know before the first start:
 
-- **A new Maia account lets everything through.** Filtering starts when you
-  set a protection level for the system, a domain or a user in the web
-  interface.
+- **What is filtered** is decided in Maia's database, per address. A database
+  set up by these images starts with spam and viruses quarantined; see
+  [Filtering from the first message](#filtering-from-the-first-message). A
+  database from an earlier installation keeps the policies it has.
 - **First start.** `freshclam` downloads a few hundred megabytes of
   signatures before `clamd` can start. The container reports healthy once
   `clamd` answers and `maiad` gets through the check described below.

@@ -426,11 +426,21 @@ fi
 
 # A domain added in Maia is a domain the mail server accepts mail for.
 relay_lookup() { compose "$1" exec -T maia-mx postmap -q "$2" mysql:/etc/postfix/maia-relay-domains.cf 2>&1; }
-before=$(relay_lookup "$one" example.com || true)
-compose "$one" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com || fail "maiadbtool.pl --add-domain"
-after=$(relay_lookup "$one" example.com || true)
+# The mail domain from the setup is there from the first start; any other
+# from the moment it is added.
+first=$(relay_lookup "$one" example.com || true)
+if [ "$first" = 1 ]; then
+    ok "the mail server accepts the mail domain from the setup, which the first start added"
+else
+    fail "the mail domain from the setup is not in Maia after the first start: '$first'"
+    compose "$one" logs maia-database 2>&1 | grep 'maia-db-init' | tail -n 8
+fi
+before=$(relay_lookup "$one" second.example || true)
+compose "$one" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com,second.example \
+    || fail "maiadbtool.pl --add-domain"
+after=$(relay_lookup "$one" second.example || true)
 if [ -z "$before" ] && [ "$after" = 1 ]; then
-    ok "the mail server accepts a domain once it is added in Maia"
+    ok "and another domain once it is added in Maia"
 else
     fail "domain lookup: before adding '$before', after adding '$after'"
 fi

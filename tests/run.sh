@@ -31,6 +31,7 @@ PYTHON_IMAGE=${PYTHON_IMAGE:-python:3-alpine}
 
 net=maia-test-$kind
 db=maia-test-$kind-db
+db2=maia-test-$kind-db2
 web=maia-test-$kind-web
 sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
@@ -59,7 +60,7 @@ signatures=""
 mx_local=""
 own=""
 cleanup() {
-    docker rm -f -v "$web" "$db" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -121,10 +122,11 @@ case "$kind" in
         db_type=mysql
         table_count="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'maia';"
         # A new container on the named volume, with the given password. The
-        # starting values go to the database container itself.
+        # starting values and the first domain go to the database container
+        # itself.
         start_database() {
             docker run -d --name "$db" --network "$net" -v "$db_volume:/var/lib/mysql" \
-                -e MAIA_DB_PASSWORD="$1" \
+                -e MAIA_DB_PASSWORD="$1" -e MAIA_MAIL_DOMAIN=First.Example \
                 -e MAIA_ADMIN_EMAIL="maia@example.com" -e MAIA_BASE_URL="https://mail.example.com/mail/" \
                 -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
                 "$DATABASE_IMAGE" >/dev/null
@@ -198,7 +200,9 @@ if [ "$kind" = maia-database ]; then
 else
     # The database server was started a moment ago: maia-db-init has to wait for it.
     note "first-time setup (maia-db-init) on an empty $kind database"
+    cron_extra=(-e MAIA_MAIL_DOMAIN=First.Example)
     if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
+    cron_extra=()
 fi
 
 tables=$(echo "$table_count" | sql | tr -d '[:space:]')
@@ -208,6 +212,73 @@ row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM 
     | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
 want="maia@example.com https://mail.example.com/mail/login.php smtp.test 2525"
 if [ "$row" = "$want" ]; then ok "starting values were written"; else fail "starting values: got '$row'"; fi
+
+# --- filtering from the first message -------------------------------------------
+policy_columns="virus_lover, spam_lover, banned_files_lover, bad_header_lover,
+    bypass_virus_checks, bypass_spam_checks, bypass_banned_checks, bypass_header_checks,
+    discard_viruses, discard_spam, discard_banned_files, discard_bad_headers,
+    spam_modifies_subj, spam_tag_level, spam_tag2_level, spam_kill_level"
+# One line, and whole numbers without the ".000" PostgreSQL prints for them.
+one_line() { tr -s '[:space:]' ' ' | sed -E -e 's/^ //' -e 's/ $//' -e 's/([0-9])\.0+( |$)/\1\2/g'; }
+row=$(echo "SELECT $policy_columns FROM policy WHERE policy_name = 'Default';" | sql | one_line)
+if [ "$row" = "N N Y Y N N Y Y N N N N N 1 5 5" ]; then
+    ok "the default policy filters: spam and viruses quarantined, headers from 1, spam from 5, the other two checks off"
+else
+    fail "the default policy after the first setup: '$row'"
+fi
+# domain_shape NAME: everything Maia keeps for a domain, with the name itself
+# left out, on one line.
+domain_shape() {
+    echo "SELECT d.enable_user_autocreation, d.transport, d.reminders, d.charts, d.language, d.charset,
+                 CASE WHEN d.routing_domain = '$1' THEN 'routing-ok' ELSE 'routing-wrong' END,
+                 u.priority,
+                 CASE WHEN p.policy_name = d.domain THEN 'policy-named' ELSE 'policy-not-named' END,
+                 $(echo "$policy_columns" | sed 's/\([a-z0-9_][a-z0-9_]*\)/p.\1/g'),
+                 mu.user_level, mu.reminders, mu.charts, mu.language, mu.charset, mu.auto_whitelist,
+                 mu.items_per_page, mu.theme_id, mu.quarantine_digest_interval,
+                 mu.truncate_subject, mu.truncate_email,
+                 CASE WHEN u.maia_user_id = mu.id AND mu.primary_email_id = u.id AND u.maia_domain_id = d.id
+                      THEN 'linked' ELSE 'not-linked' END
+            FROM maia_domains d
+            JOIN users u ON u.email = '@$1'
+            JOIN policy p ON p.id = u.policy_id
+            JOIN maia_users mu ON mu.user_name = d.domain
+           WHERE d.domain = '@$1';" | sql | one_line
+}
+first_shape=$(domain_shape first.example)
+case "$first_shape" in
+    *" : "*"routing-ok 2 policy-named N N Y Y N N Y Y N N N N N 1 5 5 "*" linked")
+        ok "MAIA_MAIL_DOMAIN was added as the first domain, in lower case, with a copy of that policy" ;;
+    *) fail "the first domain after the setup: '$first_shape'" ;;
+esac
+row=$(echo "SELECT (SELECT discard_ham FROM maia_users WHERE user_name = '@first.example'),
+                   (SELECT discard_ham FROM maia_users WHERE user_name = '@.');" | sql | one_line)
+case "$row" in
+    "Y Y" | "N N") ok "its default account keeps or discards clean mail as the system default does" ;;
+    *) fail "discard_ham of the first domain and of the system default: '$row'" ;;
+esac
+
+if [ "$kind" = maia-database ]; then
+    # MAIA_START_FILTERING=0: a second, throw-away database that must start
+    # as upstream's schema leaves it.
+    docker run -d --name "$db2" --network "$net" -e MAIA_DB_PASSWORD="$pass" \
+        -e MAIA_START_FILTERING=0 -e MAIA_MAIL_DOMAIN=first.example "$DATABASE_IMAGE" >/dev/null
+    db2_healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$db2" 2>/dev/null)" = "healthy" ]; }
+    for attempt in $(seq 1 90); do
+        if db2_healthy; then break; fi
+        sleep 2
+    done
+    row=$(echo "SELECT $policy_columns, (SELECT COUNT(*) FROM maia_domains), (SELECT COUNT(*) FROM policy)
+                  FROM policy WHERE policy_name = 'Default';" \
+          | docker exec -i "$db2" mariadb --batch --skip-column-names maia 2>&1 | one_line)
+    if [ "$row" = "Y Y Y Y Y Y Y Y N N N N N 999 999 999 1 1" ]; then
+        ok "with MAIA_START_FILTERING=0 a new database starts as upstream's: nothing filtered, no domain"
+    else
+        fail "MAIA_START_FILTERING=0: got '$row'"
+        docker logs "$db2" 2>&1 | tail -n 10
+    fi
+    docker rm -f -v "$db2" >/dev/null 2>&1 || true
+fi
 
 if [ "$kind" = maia-database ]; then
     # Rule names come from the mail filter here; that is checked further down.
@@ -1090,6 +1161,16 @@ if [ "$scan_up" = 1 ]; then
     else
         fail "maiadbtool.pl --add-domain"
     fi
+    # A domain added by Maia's own tool must look like the one the first
+    # setup added.
+    tool_shape=$(domain_shape example.com)
+    if [ -n "$tool_shape" ] && [ "$tool_shape" = "$(domain_shape first.example)" ]; then
+        ok "the domain from the first setup is what Maia's own tool makes of a domain"
+    else
+        fail "the first domain differs from one added by maiadbtool.pl:"
+        echo "     first setup: $(domain_shape first.example)"
+        echo "     maiadbtool:  $tool_shape"
+    fi
     echo "UPDATE maia_domains SET transport = 'smtp:[smtp.test]:2526' WHERE domain = '@routed.example';" | sql
 
     docker run -d --name "$scan2" --network "$net" --ip "$scan2_ip" "${scan_env[@]}" \
@@ -1167,6 +1248,33 @@ if [ "$scan_up" = 1 ]; then
             fail "the EICAR message is not in the virus quarantine"
         fi
         if sink_subject "Maia MX EICAR test"; then fail "the EICAR message was delivered"; else ok "and it was not delivered"; fi
+
+        # The domain of the first setup: nobody added it, nobody has an account
+        # in it, and nobody set a policy.
+        expect 250 "mail for the domain of the first setup is accepted, though nobody added it by hand" \
+            --to newcomer@first.example --subject "Maia first clean test" --retries 10
+        if wait_until 90 arrived "Maia first clean test" plain; then
+            ok "it went through the filter and to MAIA_DELIVER_HOST"
+        else
+            fail "the clean message for first.example did not reach the final mail server"
+        fi
+        expect 250 "spam for it is accepted for filtering" \
+            --to newcomer@first.example --subject "Maia first GTUBE test" --kind spam --retries 10
+        expect 250 "and so is a virus" \
+            --to newcomer@first.example --subject "Maia first EICAR test" --kind virus --retries 10
+        first_caught() {
+            [ "$(quarantined 'Maia first GTUBE test' "'S','P'")" = 1 ] && [ "$(quarantined 'Maia first EICAR test' "'V'")" = 1 ]
+        }
+        if wait_until 90 first_caught; then
+            ok "both are in the quarantine, with no policy set by anyone"
+        else
+            fail "first.example: spam quarantined $(quarantined 'Maia first GTUBE test' "'S','P'"), virus $(quarantined 'Maia first EICAR test' "'V'") (1 and 1 expected)"
+        fi
+        if sink_subject "Maia first GTUBE test" || sink_subject "Maia first EICAR test"; then
+            fail "spam or a virus for first.example was delivered"
+        else
+            ok "and neither was delivered"
+        fi
 
         # Port 10025 delivers anything, so it must be closed to everyone but the
         # filter; and the filter must be closed to everyone but the mail server.
