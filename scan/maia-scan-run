@@ -110,7 +110,7 @@ shutdown() {
     rm -f "$restart_flag"
     if [ -n "${dccifd_loop:-}" ]; then
         kill -TERM "$dccifd_loop" 2>/dev/null || true
-        kill -TERM "$(cat /run/dcc/dccifd.pid 2>/dev/null)" 2>/dev/null || true
+        kill -TERM "$(cat "$run_dir/dccifd.pid" 2>/dev/null)" 2>/dev/null || true
     fi
     stop_maiad
     # Give maiad a moment to finish the message it is working on.
@@ -240,9 +240,12 @@ if [ -x /var/dcc/libexec/dccifd ]; then
     (
         while :; do
             rm -f /var/dcc/dccifd
-            /var/dcc/libexec/dccifd -b -h /var/dcc -I maia -R /run/dcc
-            echo "maia-scan: dccifd stopped (status $?); until it is back, SpamAssassin runs dccproc for each message" >&2
-            rm -f /var/dcc/dccifd
+            /var/dcc/libexec/dccifd -b -h /var/dcc -I maia -R /run/dcc &
+            echo "$!" >"$run_dir/dccifd.pid"
+            status=0
+            wait "$!" || status=$?
+            echo "maia-scan: dccifd stopped (status $status); until it is back, SpamAssassin runs dccproc for each message" >&2
+            rm -f /var/dcc/dccifd "$run_dir/dccifd.pid"
             sleep 10
         done
     ) &

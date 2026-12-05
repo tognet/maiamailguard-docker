@@ -1020,7 +1020,7 @@ SQL
             docker logs "$scan_dcc" 2>&1 | grep -i -e dcc -e 'maia-scan:' | tail -n 10
         fi
         answer=$(asked)
-        if grep -q 'dcc: dccifd is available' <<<"$answer"; then
+        if grep -q 'dcc: dccifd ' <<<"$answer" && ! grep -q 'dcc: dccifd is not available' <<<"$answer"; then
             ok "SpamAssassin there asks DCC through dccifd"
         else
             fail "SpamAssassin does not find dccifd:"; echo "$answer" | tail -n 8
@@ -1028,10 +1028,10 @@ SQL
         echo "note - what DCC answered (it needs UDP port 6277 out to the Internet): $(grep -E 'dcc: (dccifd parsed|dccifd got|check|failed|.*X-DCC)' <<<"$answer" | sed 's/^.*dbg: dcc: //' | tail -n 2 | tr '\n' ';')"
         # dccifd is stopped: until the supervisor has it back, SpamAssassin
         # falls back to running dccproc for the message.
-        with_dcc sh -c 'kill "$(cat /run/dcc/dccifd.pid)"' 2>/dev/null || true
+        with_dcc sh -c 'kill "$(cat /run/maia/dccifd.pid)"' || fail "dccifd could not be stopped for the test"
         sleep 1
         answer=$(asked)
-        if grep -q 'dcc: dccifd is not available' <<<"$answer" && grep -q 'dcc: dccproc is available' <<<"$answer"; then
+        if grep -q 'dcc: dccifd is not available' <<<"$answer" && grep -q 'dcc: dccproc ' <<<"$answer"; then
             ok "with dccifd gone, SpamAssassin runs dccproc for the message"
         else
             fail "without dccifd SpamAssassin did not turn to dccproc:"; echo "$answer" | tail -n 8
