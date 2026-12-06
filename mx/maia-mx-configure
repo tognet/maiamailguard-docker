@@ -200,7 +200,7 @@ for rbl in $(printf '%s' "${MAIA_MX_RBLS:-}" | tr ',' ' '); do
             rbl_test=$(timeout 5 getent hosts "2.0.0.127.$rbl_name" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ') || rbl_test=""
             case " $rbl_test" in
                 *" 127.255.255."*)
-                    warn "MAIA_MX_RBLS: $rbl_name answers ${rbl_test% }to this container, which is an error and not a listing."
+                    warn "MAIA_MX_RBLS: $rbl_name answers ${rbl_test% } to this container, which is an error and not a listing."
                     warn "      It refuses the DNS resolver in use, most likely a public one, and blocks nothing until"
                     warn "      this container is given a resolver of your own (examples/compose.override.yaml)."
                     ;;
