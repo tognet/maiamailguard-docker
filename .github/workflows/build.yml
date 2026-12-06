@@ -72,12 +72,26 @@ jobs:
         run: |
           docker build --target maia-scan \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=b18d4dba0eacba70edbadf1406b4c0c6354ace6e \
+            --build-arg MAIA_REF=355b0e5e3603a8db8033be3237aa5bdd9e2c8a5c \
             -t maia-scan-7zip:ci . 2>&1 | tee /tmp/build-fork.log
           grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-fork.log
           grep -q 'maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip' /tmp/build-fork.log
           docker run --rm --entrypoint sh maia-scan-7zip:ci -c \
             'unrar | sed -n 2p; ls -l /etc/alternatives/unrar; grep -c -i unrar /usr/share/doc/unrar/copyright; ls -l /usr/bin/7z*; grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl; file --version | head -n 1; perl -T -c /var/lib/maia/maiad'
+
+      # The web interface from a Maia source that reads PostgreSQL's bytea
+      # columns, which the pinned upstream source does not do yet. The
+      # PostgreSQL test stores a message with backslashes and 8-bit text and
+      # reads it back through this image. If the source cannot be fetched,
+      # this is skipped.
+      - name: Build maia-web that reads bytea
+        continue-on-error: true
+        run: |
+          docker build --target maia-web \
+            --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
+            --build-arg MAIA_REF=2e65d22b52d5889476ceab04e37221eacdc2d012 \
+            -t maia-web-fork:ci .
+          docker run --rm --entrypoint sh maia-web-fork:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php'
 
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
@@ -95,7 +109,7 @@ jobs:
 
       - name: Test with a separate PostgreSQL server
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
-        run: tests/run.sh postgres
+        run: SCAN_7ZIP_IMAGE=maia-scan-7zip:ci WEB_FORK_IMAGE=maia-web-fork:ci tests/run.sh postgres
 
       # The Compose files: everything on one host, then spread over two.
       - name: Test the Compose files

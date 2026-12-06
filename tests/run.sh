@@ -24,6 +24,9 @@ SCAN_DCC_IMAGE=${SCAN_DCC_IMAGE:-}
 # A maia-scan image built from a Maia source whose maiad has the 7-Zip decoder,
 # if there is one to test.
 SCAN_7ZIP_IMAGE=${SCAN_7ZIP_IMAGE:-}
+# A maia-web image built from a Maia source whose web interface reads
+# PostgreSQL's bytea columns, if there is one to test (PostgreSQL only).
+WEB_FORK_IMAGE=${WEB_FORK_IMAGE:-}
 MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
@@ -43,6 +46,7 @@ scan2=maia-test-$kind-scan2
 scan3=maia-test-$kind-scan3
 scan_dcc=maia-test-$kind-scan-dcc
 scan_7zip=maia-test-$kind-scan-7zip
+web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
@@ -66,7 +70,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$web_fork" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -967,7 +971,7 @@ fi
 # And, where an image was made from a Maia source with the 7-Zip decoder, a
 # filter from that image.
 sevenzip_tested=0
-if [ "$kind" = maia-database ] && [ -n "$SCAN_7ZIP_IMAGE" ]; then
+if { [ "$kind" = maia-database ] || [ "$kind" = postgres ]; } && [ -n "$SCAN_7ZIP_IMAGE" ]; then
     if docker image inspect "$SCAN_7ZIP_IMAGE" >/dev/null 2>&1; then
         sevenzip_tested=1
         docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
@@ -1355,6 +1359,105 @@ SQL
                 docker logs "$scan_7zip" 2>&1 | tail -n 15
             fi
             if sink_subject "Maia LZMA EICAR test"; then fail "the message with the .lzma attachment was delivered"; else ok "that message was not delivered"; fi
+
+            # --- PostgreSQL: mail is stored and read back byte for byte ------------
+            # The schema keeps the mail itself in bytea columns. A message with
+            # backslashes and raw 8-bit text goes through the filter from the
+            # newer Maia source, which binds such values as binary: an older
+            # maiad is refused by the database over the backslashes and
+            # answers 451. Then the web interface has to show and release
+            # exactly what was sent.
+            if [ "$kind" = postgres ]; then
+                bytes_line='MAIA-BYTES C:\Users\tog let’s café'
+                bytes_json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$bytes_line")
+                if docker exec "$sink" python /send-mail.py --host "$scan_7zip" --to "$admin" \
+                        --kind 8bit-virus --subject "Maia stored bytes test"; then
+                    ok "a message with backslashes and 8-bit text is accepted on PostgreSQL"
+                else
+                    fail "the message with backslashes and 8-bit text was not accepted"
+                    docker logs "$scan_7zip" 2>&1 | grep -i -e bytea -e TROUBLE | tail -n 5
+                fi
+                bytes_stored() { [ "$(quarantined 'Maia stored bytes test' "'V'")" = 1 ]; }
+                wait_until 60 bytes_stored || true
+                # "let’s" as UTF-8, and "C:\Users\tog", each as the bytes sent
+                exact=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject = 'Maia stored bytes test'
+                               AND position('\\x6c6574e2809973'::bytea in contents) > 0
+                               AND position('\\x433a5c55736572735c746f67'::bytea in contents) > 0;" | sql | tr -d '[:space:]')
+                if [ "$exact" = 1 ]; then
+                    ok "it is in the quarantine with its bytes as they were sent"
+                else
+                    fail "the message is not stored byte for byte (matching rows: $exact)"
+                fi
+                bytes_id=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia stored bytes test';" | sql | tr -d '[:space:]')
+                admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+                bytes_token=$(echo "SELECT token FROM maia_mail_recipients WHERE mail_id = ${bytes_id:-0};" | sql | tr -d '[:space:]')
+
+                # pg_pages BASE: log in, then fetch the virus quarantine and the
+                # message. Sets list_ok and view_ok to 1 where the page shows
+                # what it should; leaves the session in $pg_jar.
+                pg_jar=$(mktemp)
+                pg_pages() {
+                    local page
+                    list_ok=0; view_ok=0
+                    : >"$pg_jar"
+                    curl -s -o /dev/null -c "$pg_jar" -b "$pg_jar" \
+                        -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                        -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$1/hosted-mail/xlogin.php" || true
+                    page=$(curl -s -b "$pg_jar" "$1/hosted-mail/list-cache.php?cache_type=virus" || true)
+                    if grep -q -F 'Maia stored bytes' <<<"$page" && grep -q -F 'sender@example.net' <<<"$page"; then list_ok=1; fi
+                    page=$(curl -s -b "$pg_jar" "$1/hosted-mail/view.php?id=$bytes_id&cache_type=virus" || true)
+                    if grep -q -F "$bytes_line" <<<"$page"; then view_ok=1; fi
+                }
+
+                # For information: the web interface of the image under test.
+                pg_pages "$base"
+                echo "note - $WEB_IMAGE on PostgreSQL: quarantine list $([ "$list_ok" = 1 ] && echo shown || echo 'NOT shown'), message text $([ "$view_ok" = 1 ] && echo 'shown as sent' || echo 'NOT shown as sent')"
+
+                if [ -n "$WEB_FORK_IMAGE" ] && docker image inspect "$WEB_FORK_IMAGE" >/dev/null 2>&1; then
+                    docker rm -f -v "$web_fork" >/dev/null 2>&1 || true
+                    docker run -d --name "$web_fork" --network "$net" -p 127.0.0.1::80 \
+                        -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+                        -e MAIA_URL_PATH=/mail -e MAIA_EXTRA_PATHS=/hosted-mail \
+                        -e MAIA_DEFAULT_LANGUAGE=en \
+                        "${mail_env[@]}" \
+                        "$WEB_FORK_IMAGE" >/dev/null
+                    fork_up() { docker exec "$web_fork" maia-web-healthcheck 2>/dev/null; }
+                    if wait_until 120 fork_up; then
+                        fork_base="http://127.0.0.1:$(docker port "$web_fork" 80/tcp | head -n 1 | sed 's/.*://')"
+                        pg_pages "$fork_base"
+                        if [ "$list_ok" = 1 ]; then
+                            ok "the quarantine list shows the message and its sender (web interface that reads bytea)"
+                        else
+                            fail "the quarantine list does not show the message and its sender"
+                            curl -s -b "$pg_jar" "$fork_base/hosted-mail/list-cache.php?cache_type=virus" | grep -i -e error -e warning -e resource | head -n 5
+                        fi
+                        if [ "$view_ok" = 1 ]; then
+                            ok "the message viewer shows the 8-bit text and the backslashes as they were sent"
+                        else
+                            fail "the message viewer does not show the text as it was sent"
+                            curl -s -b "$pg_jar" "$fork_base/hosted-mail/view.php?id=$bytes_id&cache_type=virus" | grep -i -e MAIA-BYTES -e error -e warning | head -n 5
+                        fi
+                        # Release it, the way the link in a digest does.
+                        curl -s -o /dev/null -b "$pg_jar" \
+                            "$fork_base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=$bytes_token&type=virus" || true
+                        released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia stored bytes test"' | grep -q -F "\"marked\": [$bytes_json]"; }
+                        if wait_until 30 released; then
+                            ok "released from the quarantine, the message arrives with the same bytes"
+                        else
+                            fail "the released message did not arrive with its bytes intact"
+                            docker logs "$sink" 2>/dev/null | grep -F 'Maia stored bytes test' | tail -n 2
+                            docker logs "$web_fork" 2>&1 | tail -n 8
+                        fi
+                    else
+                        fail "the web interface from $WEB_FORK_IMAGE did not start"
+                        docker logs "$web_fork" 2>&1 | tail -n 12
+                    fi
+                    docker rm -f -v "$web_fork" >/dev/null 2>&1 || true
+                else
+                    echo "note - there is no image for WEB_FORK_IMAGE, so reading stored mail back through the web interface is not tested"
+                fi
+                rm -f "$pg_jar"
+            fi
         else
             fail "the filter from $SCAN_7ZIP_IMAGE did not start, or its maiad has no 7-Zip decoder"
             docker logs "$scan_7zip" 2>&1 | tail -n 12

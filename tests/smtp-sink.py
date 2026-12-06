@@ -165,6 +165,8 @@ class Handler(socketserver.StreamRequestHandler):
                     "to": recipients,
                     "subject": subject,
                     "lines": len(lines),
+                    # lines of a test message whose bytes must arrive unchanged
+                    "marked": [line for line in lines if line.startswith("MAIA-BYTES")],
                 }
                 with PRINT_LOCK:
                     print(json.dumps(record), flush=True)
