@@ -9,6 +9,25 @@ The source is the actively maintained einheit fork.
 pass its tests; nothing is published to a registry yet, and the mail server
 and filter have not yet carried real mail.
 
+```
+                 port 25              LMTP, port 10024
+  the Internet ──────────▶ maia-mx ───────────────────▶ maia-scan
+                            │  ▲                            │
+       your mail server ◀───┘  └────────────────────────────┘
+       (the mailboxes)           filtered mail, port 10025
+
+  maia-web ─────────────▶ maia-mx, port 10025    (mail released from quarantine)
+  maia-web, maia-cron ──▶ your outgoing server   (digests, reminders, new accounts)
+  all of them ──────────▶ maia-database
+```
+
+Five containers. `maia-mx` takes mail from the Internet and hands it to the
+filter, `maia-scan`; what passes goes on to your mail server, and the rest
+waits in the quarantine. `maia-web` is where people look after their own mail,
+`maia-cron` runs the chores, and `maia-database` holds it all.
+[ARCHITECTURE.md](ARCHITECTURE.md) describes each of them, and what they take
+care of by themselves.
+
 ## Why Maia
 
 **For the people receiving mail**
@@ -44,14 +63,11 @@ This README has four parts:
 1. **[Quickest working example](#1-quickest-working-example).** From a fresh
    server to filtered mail, everything on one host, in a few minutes of your
    time.
-2. **[How it is built, and what looks after itself](#2-how-it-is-built-and-what-looks-after-itself).**
-   The five containers, and the safeguards and chores they take care of by
-   themselves. Worth reading even after years with amavisd or Maia: much of
-   it is not what a classic installation does.
-3. **[Making it production-ready](#3-making-it-production-ready).** What to do
-   before real mail depends on it.
-4. **[Customizing](#4-customizing).** Every part can be changed, replaced or
-   left out, and every setting is listed.
+2. **[Making it production-ready](#2-making-it-production-ready).** What to do
+   before real mail depends on it, in order.
+3. **[Customizing](#3-customizing).** How to change what it does: setup, mail,
+   the web interface, the layout over several hosts, building.
+4. **[Reference](#4-reference).** Every setting, container by container.
 
 ## 1. Quickest working example
 
@@ -106,260 +122,45 @@ signatures. `docker compose ps` shows when all five containers are healthy.
    the values and where to change them.
 3. **Point your domain's MX record** at this server. Mail now comes in here,
    and what passes the filter is delivered to your mail server.
-4. **Tell your people.** Everyone logs in at the same address, without the
-   `?super=register`, with their own e-mail address and mailbox password.
-   Maia makes their account at that first login, and from then on their
-   quarantine is their own. What was quarantined for them before that is kept
-   under the domain: **Admin**, **Domains**, click the domain.
 
 To watch mail arrive: `docker compose logs -f maia-mx maia-scan`.
 
-### Before production
+The example works. It is not yet ready for real mail: the next part makes it
+so.
 
-The example works. What is left before real mail depends on it, each with its
-section further down:
+## 2. Making it production-ready
 
-- **A reverse proxy** with a real certificate in front of the web interface,
-  and port 6141 closed again.
-  [A reverse proxy, and closing port 6141](#a-reverse-proxy-and-closing-port-6141)
-- **A port on your mail server that takes Maia's mail without filtering it
-  again.**
-  [The unfiltered port 10025 on your mail server](#the-unfiltered-port-10025-on-your-mail-server)
-- **SpamAssassin as you like it.** Rule sets of your own are copied into one
-  folder; Bayes and the sender reputation are kept in the database already.
-  [SpamAssassin: your own rules](#spamassassin-your-own-rules)
-- **Updates,** of this repository and of what the images are built from.
-  [Updating](#updating)
-- **A look at the logs and the health checks** now and then.
-  [Logs and health](#logs-and-health)
-- **Ports.** Which are public, which stay internal, and which come into play
-  with several hosts. [Ports: public and internal](#ports-public-and-internal)
-- **Backups** of the database, `.env` and `/opt/maia`. [Backups](#backups)
-- **Optional: a certificate for the mail server,** so that sending servers can
-  use STARTTLS. Mail arrives without it too.
-  [Optional: a certificate for the mail server](#optional-a-certificate-for-the-mail-server)
+In this order:
 
-How the pieces work together, and what they take care of without you, is the
-next part.
+1. **[Get to know it](#get-to-know-it).** What the five containers do, and
+   what they look after by themselves.
+2. **[A reverse proxy, replacing temporary port 6141](#a-reverse-proxy-replacing-temporary-port-6141).**
+   A real certificate in front of the web interface.
+3. **[The unfiltered port 10025 on your mail server](#the-unfiltered-port-10025-on-your-mail-server).**
+   So that Maia's mail is not filtered a second time.
+4. **[SpamAssassin: your own rules](#spamassassin-your-own-rules).** Rule sets
+   of your own go into one folder; Bayes and the sender reputation are kept
+   in the database already.
+5. **[Updating](#updating).** This repository, and what the images are built
+   from.
+6. **[Logs and health](#logs-and-health).** What to look at now and then.
+7. **[Ports: public and internal](#ports-public-and-internal).** Which are
+   public, which stay internal, and which come into play with several hosts.
+8. **[Backups](#backups).** The database and `/opt/maia`.
+9. **[Optional: a certificate for the mail server](#optional-a-certificate-for-the-mail-server).**
+   So that sending servers can use STARTTLS. Mail arrives without it too.
+10. **[Opening it to your people](#opening-it-to-your-people).** When the rest
+    is done.
 
-## 2. How it is built, and what looks after itself
+### Get to know it
 
-Five containers, each with one job, and a number of safeguards and chores that
-a classic amavisd or Maia installation leaves to you. This part describes
-them. Nothing in it has to be set up.
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the five containers and what each
+looks after by itself: the limits that fence the filter in, the watching that
+restarts it, the database that sets itself up, the chores cron runs. Much of
+it is not what a classic amavisd or Maia installation does, so it is worth ten
+minutes even after years with either. Nothing in it has to be set up.
 
-### The five containers
-
-```
-                 port 25              LMTP, port 10024
-  the Internet ──────────▶ maia-mx ───────────────────▶ maia-scan
-                            │  ▲                            │
-       your mail server ◀───┘  └────────────────────────────┘
-       (the mailboxes)           filtered mail, port 10025
-
-  maia-web ─────────────▶ maia-mx, port 10025    (mail released from quarantine)
-  maia-web, maia-cron ──▶ your outgoing server   (digests, reminders, new accounts)
-  all of them ──────────▶ maia-database
-```
-
-| Container | What it runs |
-|---|---|
-| `maia-mx` | The mail server your MX records point to: Postfix, which accepts mail for the domains added in Maia |
-| `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin |
-| `maia-database` | MariaDB 11.8, which loads Maia's schema into an empty volume by itself |
-| `maia-web` | The web interface: Apache and PHP 8.6 |
-| `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail |
-
-All five images are stages of one `Dockerfile` and share a base layer, Debian
-13.
-
-- **What stays yours:** the mail server that holds the mailboxes, a mail
-  server Maia can send its own mail through (often the same one), and a DNS
-  resolver.
-- **Any of the five can be left out,** or put on a host of its own:
-  `maia-database` if you run MariaDB, MySQL or PostgreSQL already, `maia-mx`
-  if you have a Postfix of your own to put in front of the filter. See
-  [Running part of it, or on several hosts](#running-part-of-it-or-on-several-hosts).
-- **They talk to each other on a private network.** Only port 25 and the web
-  interface are published on the host; see
-  [Ports: public and internal](#ports-public-and-internal).
-- **What is yours is kept apart from the images,** in one folder,
-  `/opt/maia`: your answers (`.env`) and your files. Each container puts
-  starter files into its own subfolder at its first start, never overwrites
-  one that exists, and names in its log every file of yours it uses. An
-  update touches none of it. See [Your own files](#your-own-files).
-
-### The mail server at the front: maia-mx
-
-Postfix, configured at every start from your settings. It keeps no list of
-domains of its own: it looks them up in Maia's database.
-
-- **Which domains.** The one the first setup added (`MAIA_MAIL_DOMAIN`), and
-  every domain added on Maia's Domains page (or with
-  `maia-cron-run maiadbtool.pl --add-domain example.com` in `maia-cron`), from
-  the moment it is added. Only the exact name counts, not its subdomains.
-- **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
-  of its own, such as `smtp:[mail.example.com]:10025`.
-  [More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes)
-  has the steps.
-- **Which recipients.** Before accepting mail for an address, Postfix asks the
-  final mail server whether it exists and remembers the answer (7 days for
-  yes, 8 hours for no). Mail for an unknown address is refused during the
-  SMTP session, so no bounce is ever sent for it.
-- **Everything is filtered.** Mail from port 25 goes to `maia-scan` and comes
-  back on port 10025. While the filter is away, mail waits in the queue.
-- **Inbound only.** Port 25, for mail from the Internet to your domains: no
-  submission port, no relaying for your users, and Maia's own digests and
-  reminders do not go through it either (see [Outgoing mail](#outgoing-mail)).
-- **STARTTLS only with a certificate of yours.** With `fullchain.pem` and
-  `privkey.pem` in `/opt/maia/tls`, STARTTLS is offered to sending servers.
-  Without them it is not offered, and mail arrives all the same. The server
-  never makes up a certificate of its own for mail, because some senders
-  refuse those. Mail it sends on is encrypted whenever the receiving server
-  offers it. See
-  [Optional: a certificate for the mail server](#optional-a-certificate-for-the-mail-server).
-
-### The mail filter: maia-scan
-
-`maiad`, the filter itself, with `clamd`, `freshclam` and SpamAssassin, in one
-container.
-
-- **What is filtered** is decided in Maia's database, per address. A database
-  set up by these images starts with spam and viruses quarantined; see
-  [Filtering from the first message](#filtering-from-the-first-message). A
-  database from an earlier installation keeps the policies it has.
-- **First start.** `freshclam` downloads a few hundred megabytes of
-  signatures before `clamd` can start. The container reports healthy once
-  `clamd` answers and `maiad` gets through the check described below.
-- **Signatures and rules keep themselves current.** `freshclam` looks for new
-  virus signatures twelve times a day, and SpamAssassin's rule updates are
-  fetched at every start and every 24 hours.
-- **Memory.** The filter is the container that holds ClamAV's signatures
-  and unpacks whatever the Internet sends, so it is the one that is fenced
-  in, three ways:
-  - *The container has a ceiling*, `MAIA_SCAN_MEMORY`. At the ceiling the
-    kernel stops a process inside this container, a maiad process before
-    `clamd`, and the rest of the host is left alone.
-  - *Each maiad process has a limit*, `MAIA_SCAN_TASK_MEMORY`. A message that
-    blows up while being unpacked or scanned fails by itself; Postfix keeps it
-    and tries again.
-  - *`clamd` holds one copy of the signatures*, not two while it reloads after
-    an update. Scans wait the few seconds a reload takes.
-- **How many at once.** `maia-setup` proposes the ceiling as 70% of the host's
-  memory, and `MAIA_SCAN_PROCESSES` from the ceiling: 1500M set aside for
-  ClamAV and the filter at rest, then one process for every 300M, at least 2
-  and at most 15. 4G gives 8. Fewer processes delay mail when much arrives
-  together; they do not lose it.
-- **Watching maiad.** maiad is started again every night, at a minute between
-  02:00 and 05:00 that each container picks for itself, so that several
-  filters do not all restart together. Besides that it is started again in
-  place, with `clamd` left running:
-  - when it fails three messages in a row. Its log is read as it passes: each
-    `TROUBLE` line about a message counts, each `Passed` or `Blocked` sets the
-    count back to zero. No time window is involved, so a quiet server is
-    judged like a busy one;
-  - when it does not answer three checks in a row. Once a minute a mail
-    dialogue is started on port 10024 and carried as far as it goes without a
-    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`.
-
-  If that restart does not help, it is not repeated for an hour, and the log
-  says so. `docker ps` shows the filter as unhealthy while either is the
-  case. Mail that was in flight is retried by Postfix.
-- **When a part fails.** `clamd` is the only virus scanner; there is no slower
-  fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
-  Docker's restart policy starts it again. Meanwhile the mail server keeps
-  the mail in its queue.
-- **Two of maiad's features are off for good**: its BerkeleyDB statistics
-  database and the scan-result cache shared between its processes
-  (`$enable_db`, `$enable_global_cache`). With them on, maiad misbehaves.
-- **DNS.** SpamAssassin's blocklist tests are refused when asked through the
-  big public resolvers. Give the container a resolver of your own (`dns:` in
-  Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),
-  or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
-- **SpamAssassin:** your own rule files, Bayes, sender reputation, Razor,
-  Pyzor and DCC are described under
-  [SpamAssassin: your own rules](#spamassassin-your-own-rules).
-
-### The database: maia-database
-
-MariaDB 11.8 from Debian 13, on the same base as the other images. At every
-start, before it accepts connections from other containers, it:
-
-1. creates a MariaDB data directory if the volume is empty;
-2. makes sure the database and the account exist, with the password from
-   `MAIA_DB_PASSWORD`;
-3. runs `maia-db-init` on its own database, as described under
-   [A database server of your own](#a-database-server-of-your-own).
-
-It reports healthy once the schema is in place; in `compose.yaml` the other
-containers wait for that. If the database holds only part of Maia's tables,
-the container says which are missing and stops.
-
-- **A new database filters from the first message:** it starts with a policy
-  that quarantines spam and viruses, and with your mail domain. See
-  [Filtering from the first message](#filtering-from-the-first-message).
-- **A database that holds Maia's tables already is used as it is.** The one
-  thing added, if it is missing, is the table for SpamAssassin's sender
-  reputation.
-- **There is no root password.** MariaDB's root account works only from inside
-  the container.
-- **SpamAssassin's rule names** are not loaded by this container; the mail
-  filter puts them into the database each time it starts.
-
-### Chores on a schedule: maia-cron
-
-Maia's maintenance scripts, run by cron inside this container (times in the
-container's `TZ`):
-
-| When | Job | What it does |
-|---|---|---|
-| Every 10 minutes | `process-quarantine.pl --learn` | Teaches SpamAssassin from the mail people confirmed as spam or not spam |
-| Every 5 minutes | `send-quarantine-digests.pl` | Sends the quarantine digests that are due |
-| Every hour | `stats-snapshot.pl` | Records the statistics the web interface charts |
-| 05:10 every night | `expire-quarantine-cache.pl` | Removes old mail from the quarantine |
-| 05:22 every night | `maiadbtool.pl --expire-bayes` | Removes old Bayes data |
-| Tuesdays and Fridays, 08:30 | `send-quarantine-reminders.pl` | Reminds people of mail waiting in their quarantine |
-| Sundays, 04:37 | `maia-txrep-expire.pl` | Removes senders not seen for 120 days from SpamAssassin's reputation table |
-
-**Expiry is done here, on purpose, and not by the filter.** Left alone,
-SpamAssassin clears out old Bayes data whenever it decides the time has come,
-which is in the middle of scanning somebody's message, and that message waits.
-Its sender reputation (TxRep) it never clears out at all, so that table only
-grows. In these images the filter is told to leave Bayes expiry alone
-(`bayes_auto_expire 0`), and both clean-ups run from this schedule, at night.
-
-All jobs but the last are in the schedule you can edit
-(`/opt/maia/cron/crontab`). The reputation clean-up is installed beside it, so
-that it runs whatever that file holds; `MAIA_TXREP_EXPIRE_DAYS` changes or
-stops it.
-
-### The web interface: maia-web
-
-Apache and PHP, with two doors to the same site:
-
-- **Port 8080, plain HTTP, on `127.0.0.1` only:** for a reverse proxy that
-  holds a real certificate.
-  [A reverse proxy, and closing port 6141](#a-reverse-proxy-and-closing-port-6141)
-- **Port 6141, HTTPS, straight from the container:** with a certificate it
-  signs itself at its first start and keeps in `/opt/maia/web`, or with yours
-  if you put one there. Open on a new installation, for a first look; closed
-  on one that was running before the port existed.
-  [The web interface on port 6141](#the-web-interface-on-port-6141)
-
-Two more things that differ from what one might expect:
-
-- **Logins are checked with your mail server,** over IMAP, unless you chose
-  otherwise in the setup. Maia then keeps no passwords, and an account is
-  made at a person's first login.
-  [Logging in, and the first administrator](#logging-in-and-the-first-administrator)
-- **Mail that Maia writes itself** (digests, reminders) does not go through
-  `maia-mx`, which only receives. It goes through the outgoing mail server you
-  name. Mail released from the quarantine does go back through `maia-mx`.
-  [Outgoing mail](#outgoing-mail)
-
-## 3. Making it production-ready
-
-### A reverse proxy, and closing port 6141
+### A reverse proxy, replacing temporary port 6141
 
 For daily use the web interface belongs behind a reverse proxy that holds a
 real certificate and renews it by itself (Caddy, Traefik, Nginx Proxy Manager,
@@ -514,7 +315,7 @@ docker compose restart maia-scan maia-cron
   that learn from confirmed mail share them. Their database settings are
   written for you and are not in `local.cf`. Old entries are removed by
   `maia-cron`; see
-  [Chores on a schedule: maia-cron](#chores-on-a-schedule-maia-cron).
+  [Chores on a schedule: maia-cron](ARCHITECTURE.md#chores-on-a-schedule-maia-cron).
 - **Razor and Pyzor** are in the image and asked about every message. The
   example `local.cf` shows how to score them or leave one out. A third
   network of that kind, [DCC](#dcc), can be built in on your own host.
@@ -552,7 +353,7 @@ fetches both by itself, every day.
 `docker compose ps` shows each container's state. All five should say
 "healthy". The filter says "unhealthy" while its mail filter fails or does not
 answer, and restarts that part by itself; see "Watching maiad" under
-[The mail filter: maia-scan](#the-mail-filter-maia-scan).
+[The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
 
 Each container writes its log to Docker, and `docker compose logs` shows it:
 
@@ -709,19 +510,50 @@ fi
 the source. The web interface needs no certificate from you: your reverse
 proxy holds that one.
 
-## 4. Customizing
+### Opening it to your people
+
+Once the web interface answers at its public address with a real certificate,
+it is ready for the people whose mail it filters.
+
+Everyone logs in at that address with their own e-mail address and mailbox
+password. Maia makes their account at that first login, and from then on
+their quarantine is their own. What was quarantined for them before that is
+kept under the domain: **Admin**, **Domains**, click the domain.
+
+Links in the mail Maia sends them, digests and reminders, lead to the public
+address as well.
+
+## 3. Customizing
 
 Settings go into `.env`: every line of it is also handed to the containers.
 Files of your own go into `/opt/maia`. Neither is touched by an update.
+
+- **Setup:** [The setup tool](#the-setup-tool) ·
+  [Your own files](#your-own-files)
+- **Mail:**
+  [More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes) ·
+  [Filtering from the first message](#filtering-from-the-first-message) ·
+  [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) ·
+  [Outgoing mail](#outgoing-mail)
+- **Web interface:**
+  [The web interface on port 6141](#the-web-interface-on-port-6141) ·
+  [Logging in, and the first administrator](#logging-in-and-the-first-administrator)
+- **Layout:**
+  [Running part of it, or on several hosts](#running-part-of-it-or-on-several-hosts) ·
+  [A database server of your own](#a-database-server-of-your-own)
+- **Building:** [Building](#building) · [DCC](#dcc) ·
+  [Building from a fork or another commit](#building-from-a-fork-or-another-commit)
+
+**Setup**
 
 ### The setup tool
 
 [`maia-setup`](maia-setup) is a shell script that runs on the host itself,
 with nothing but the standard tools every Linux has.
 
-- **What it asks.** First what runs on this host: everything, or the filter
-  and web interface beside a database and a Postfix you already have, or a
-  choice of parts for one host of several. Then only what that layout needs.
+- **What it asks.** First what runs on this host: everything, or everything
+  but the database beside a database server you already have, or a choice of
+  parts for one host of several. Then only what that layout needs.
   It makes up the database password itself.
 - **Menus or plain text.** With `whiptail` installed (it is on Debian and
   Ubuntu) the questions come as menus; otherwise, or with `--plain`, as plain
@@ -851,6 +683,144 @@ additions to `compose.yaml` itself; for those, copy
 [`examples/compose.override.yaml`](examples/compose.override.yaml) next to it
 and keep what you need.
 
+**Mail**
+
+### More domains, and where a domain's mail goes
+
+`maia-mx` accepts mail only for domains that exist in Maia. The first start
+added your mail domain (`MAIA_MAIL_DOMAIN`); every further one is added here.
+
+1. Open **Admin**, then **Domains**.
+2. Under **Add Domain**, enter the domain (`example.com`) and press
+   **Add Domain**. From this moment the mail server accepts mail for it.
+3. Click the new domain in the list. You are now acting as that domain.
+4. Open **Settings** and go to the **Domain Transport** tab.
+5. Enter where this domain's mail is to be delivered and press **Set SMTP
+   Transport**. A working entry looks like this:
+
+   ```
+   smtp:[mail.example.com]:10025
+   ```
+
+   The square brackets mean "this host itself", without looking up its MX
+   record. Without a port, 25 is used.
+
+Steps 3 to 5 can be skipped for domains that all go to one server: a domain
+without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
+from `.env`.
+
+From the command line, `maiadbtool.pl` adds domains as the Domains page does:
+
+```sh
+docker compose exec maia-cron maia-cron-run maiadbtool.pl --add-domain example.org
+```
+
+A new domain starts with the default policy; see
+[Filtering from the first message](#filtering-from-the-first-message).
+
+### Filtering from the first message
+
+Upstream's Maia starts with a default policy that lets everything through,
+and with no domain. A database set up by these images starts differently, so
+that a new installation filters without a visit to the settings:
+
+| | Starting value |
+|---|---|
+| Virus scanning | on; viruses go to the quarantine |
+| Spam filtering | on; spam goes to the quarantine |
+| X-Spam headers added | from a score of 1 |
+| Mail counts as spam, and is quarantined | from a score of 5 |
+| Attachment type filtering | off |
+| Bad header filtering | off |
+
+- **Who gets them.** They are written to Maia's default policy. A domain
+  starts as a copy of the default policy, and an account as a copy of its
+  domain's policy; that is upstream's own rule. So your first domain, every
+  domain you add, and everyone in them start with these values.
+- **To change them** for one domain: **Admin**, **Domains**, click the domain,
+  then **Settings** and its **Thresholds** tab. For every domain added from
+  now on: the same for **System Default** in that list. For one account: its
+  own **Settings**. A change to a domain or to the system default does not
+  reach the domains and accounts that exist already.
+- **Only once.** All this happens when the schema is loaded into an empty
+  database. A database that exists already is not touched, by this or by any
+  later update.
+- **To start as upstream does,** with no domain and nothing filtered until you
+  say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
+
+### Blocklists at the SMTP door
+
+`MAIA_MX_RBLS` names DNS blocklists for Postfix to ask about every server that
+connects to port 25:
+
+```
+MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net
+```
+
+- **This is the front door, not the filter.** A server that is listed is
+  refused before it can hand over a message. Nothing reaches the filter,
+  nothing is scored, and nothing goes to the quarantine, so nobody can rescue
+  such a message either: the sender gets it back from their own server.
+  SpamAssassin, inside the filter, asks blocklists of its own and only adds
+  to a message's score; that is separate and needs no setting here.
+- **It saves the filter work,** which is the reason to use it on a busy
+  server. Each list becomes a `reject_rbl_client` in Postfix's
+  `smtpd_client_restrictions`, in the order given.
+- **It needs a DNS resolver of your own.** Most blocklists refuse questions
+  that come through the big public resolvers, and some answer them with a
+  code that Postfix takes for "listed": every server is then refused, and no
+  mail arrives. Name your resolver for `maia-mx` first, as
+  [`examples/compose.override.yaml`](examples/compose.override.yaml) shows.
+- **Read each list's terms.** Some are free only below a certain volume of
+  mail.
+
+Unset, as it is after `maia-setup`, no blocklist is asked at the door.
+
+### Outgoing mail
+
+Maia sends two kinds of mail, by two different routes.
+
+- **Mail Maia writes itself:** digests, reminders and the password mail for a
+  new account. It goes through the mail server named by `MAIA_SMTP_HOST`,
+  which is **required**: neither container starts without it. `maia-mx` is
+  not used for this. It takes mail in from the Internet and sends nothing out
+  on anyone's behalf.
+- **Mail released from the quarantine.** When someone rescues a message, Maia
+  delivers it again with its original sender. That is inbound mail finishing
+  its journey, so it goes back to the inbound mail server, on the port that
+  does not filter it a second time (10025). That port is the "Downstream SMTP
+  server" in Maia's System Configuration; `MAIA_REINJECT_HOST` sets it when
+  the database is first set up.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_SMTP_HOST` | (required) | Server for the mail Maia writes itself |
+| `MAIA_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` (TLS from the first byte) or `none` |
+| `MAIA_SMTP_PORT` | `587`, `465` or `25` | Follows `MAIA_SMTP_SECURITY` |
+| `MAIA_SMTP_USER` | | Login name; no login when unset |
+| `MAIA_SMTP_PASSWORD` | | Or `MAIA_SMTP_PASSWORD_FILE` |
+| `MAIA_SMTP_TLS_VERIFY` | `1` | `0` accepts any certificate |
+| `MAIA_SMTP_CA_FILE` | | Certificate authority file, for a private one |
+| `MAIA_SMTP_TLS_PEER_NAME` | | Name expected in the certificate, if not the host name |
+| `MAIA_SMTP_HELO` | | Name Maia introduces itself with |
+| `MAIA_SMTP_TIMEOUT` | `30` | Seconds |
+
+With `starttls`, mail is never sent unencrypted: if the server does not offer
+STARTTLS, sending fails. The sender address is always the administrator's
+e-mail address in System Configuration.
+
+`maia-mail-check` exists in both containers. It shows where each kind of mail
+goes, checks the settings, and with `--send` delivers a test message the same
+way the real mail is sent:
+
+```sh
+docker compose exec maia-cron maia-mail-check --send you@example.com
+docker compose exec maia-web  maia-mail-check --send you@example.com
+docker compose exec maia-web  maia-mail-check --send-rescue you@example.com
+```
+
+**Web interface**
+
 ### The web interface on port 6141
 
 `maia-web` serves the web interface over HTTPS by itself, and Docker Compose
@@ -895,101 +865,7 @@ without a reverse proxy.
   "Maia login URL for e-mail reminders".
 - **Before real use,** put a reverse proxy with a real certificate in front
   and close this port; see
-  [A reverse proxy, and closing port 6141](#a-reverse-proxy-and-closing-port-6141).
-
-### Filtering from the first message
-
-Upstream's Maia starts with a default policy that lets everything through,
-and with no domain. A database set up by these images starts differently, so
-that a new installation filters without a visit to the settings:
-
-| | Starting value |
-|---|---|
-| Virus scanning | on; viruses go to the quarantine |
-| Spam filtering | on; spam goes to the quarantine |
-| X-Spam headers added | from a score of 1 |
-| Mail counts as spam, and is quarantined | from a score of 5 |
-| Attachment type filtering | off |
-| Bad header filtering | off |
-
-- **Who gets them.** They are written to Maia's default policy. A domain
-  starts as a copy of the default policy, and an account as a copy of its
-  domain's policy; that is upstream's own rule. So your first domain, every
-  domain you add, and everyone in them start with these values.
-- **To change them** for one domain: **Admin**, **Domains**, click the domain,
-  then **Settings** and its **Thresholds** tab. For every domain added from
-  now on: the same for **System Default** in that list. For one account: its
-  own **Settings**. A change to a domain or to the system default does not
-  reach the domains and accounts that exist already.
-- **Only once.** All this happens when the schema is loaded into an empty
-  database. A database that exists already is not touched, by this or by any
-  later update.
-- **To start as upstream does,** with no domain and nothing filtered until you
-  say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
-  Worth a thought with a Postfix of your own that hands the filter mail for
-  domains Maia does not know: such mail falls under the system default, which
-  filters too once it holds these values.
-
-### More domains, and where a domain's mail goes
-
-`maia-mx` accepts mail only for domains that exist in Maia. The first start
-added your mail domain (`MAIA_MAIL_DOMAIN`); every further one is added here.
-
-1. Open **Admin**, then **Domains**.
-2. Under **Add Domain**, enter the domain (`example.com`) and press
-   **Add Domain**. From this moment the mail server accepts mail for it.
-3. Click the new domain in the list. You are now acting as that domain.
-4. Open **Settings** and go to the **Domain Transport** tab.
-5. Enter where this domain's mail is to be delivered and press **Set SMTP
-   Transport**. A working entry looks like this:
-
-   ```
-   smtp:[mail.example.com]:10025
-   ```
-
-   The square brackets mean "this host itself", without looking up its MX
-   record. Without a port, 25 is used.
-
-Steps 3 to 5 can be skipped for domains that all go to one server: a domain
-without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
-from `.env`.
-
-From the command line, `maiadbtool.pl` adds domains as the Domains page does:
-
-```sh
-docker compose exec maia-cron maia-cron-run maiadbtool.pl --add-domain example.org
-```
-
-A new domain starts with the default policy; see
-[Filtering from the first message](#filtering-from-the-first-message).
-
-### Blocklists at the SMTP door
-
-`MAIA_MX_RBLS` names DNS blocklists for Postfix to ask about every server that
-connects to port 25:
-
-```
-MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net
-```
-
-- **This is the front door, not the filter.** A server that is listed is
-  refused before it can hand over a message. Nothing reaches the filter,
-  nothing is scored, and nothing goes to the quarantine, so nobody can rescue
-  such a message either: the sender gets it back from their own server.
-  SpamAssassin, inside the filter, asks blocklists of its own and only adds
-  to a message's score; that is separate and needs no setting here.
-- **It saves the filter work,** which is the reason to use it on a busy
-  server. Each list becomes a `reject_rbl_client` in Postfix's
-  `smtpd_client_restrictions`, in the order given.
-- **It needs a DNS resolver of your own.** Most blocklists refuse questions
-  that come through the big public resolvers, and some answer them with a
-  code that Postfix takes for "listed": every server is then refused, and no
-  mail arrives. Name your resolver for `maia-mx` first, as
-  [`examples/compose.override.yaml`](examples/compose.override.yaml) shows.
-- **Read each list's terms.** Some are free only below a certain volume of
-  mail.
-
-Unset, as it is after `maia-setup`, no blocklist is asked at the door.
+  [A reverse proxy, replacing temporary port 6141](#a-reverse-proxy-replacing-temporary-port-6141).
 
 ### Logging in, and the first administrator
 
@@ -1017,52 +893,7 @@ docker compose exec maia-web maia-create-admin you@example.com
 
 `--path /hostedmail` picks the instance when there are several.
 
-### Outgoing mail
-
-Maia sends two kinds of mail, by two different routes.
-
-- **Mail Maia writes itself:** digests, reminders and the password mail for a
-  new account. It goes through the mail server named by `MAIA_SMTP_HOST`,
-  which is **required**: neither container starts without it. `maia-mx` is
-  not used for this. It takes mail in from the Internet and sends nothing out
-  on anyone's behalf.
-- **Mail released from the quarantine.** When someone rescues a message, Maia
-  delivers it again with its original sender. That is inbound mail finishing
-  its journey, so it goes back to the inbound mail server, on the port that
-  does not filter it a second time (10025). That port is the "Downstream SMTP
-  server" in Maia's System Configuration; `MAIA_REINJECT_HOST` sets it when
-  the database is first set up.
-
-Upstream Maia sends both kinds through the second route, plain and without a
-login. To keep doing that with a Postfix of your own, point `MAIA_SMTP_HOST`
-at it with `MAIA_SMTP_SECURITY=none` and `MAIA_SMTP_PORT=10025`.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `MAIA_SMTP_HOST` | (required) | Server for the mail Maia writes itself |
-| `MAIA_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` (TLS from the first byte) or `none` |
-| `MAIA_SMTP_PORT` | `587`, `465` or `25` | Follows `MAIA_SMTP_SECURITY` |
-| `MAIA_SMTP_USER` | | Login name; no login when unset |
-| `MAIA_SMTP_PASSWORD` | | Or `MAIA_SMTP_PASSWORD_FILE` |
-| `MAIA_SMTP_TLS_VERIFY` | `1` | `0` accepts any certificate |
-| `MAIA_SMTP_CA_FILE` | | Certificate authority file, for a private one |
-| `MAIA_SMTP_TLS_PEER_NAME` | | Name expected in the certificate, if not the host name |
-| `MAIA_SMTP_HELO` | | Name Maia introduces itself with |
-| `MAIA_SMTP_TIMEOUT` | `30` | Seconds |
-
-With `starttls`, mail is never sent unencrypted: if the server does not offer
-STARTTLS, sending fails. The sender address is always the administrator's
-e-mail address in System Configuration.
-
-`maia-mail-check` exists in both containers. It shows where each kind of mail
-goes, checks the settings, and with `--send` delivers a test message the same
-way the real mail is sent:
-
-```sh
-docker compose exec maia-cron maia-mail-check --send you@example.com
-docker compose exec maia-web  maia-mail-check --send you@example.com
-docker compose exec maia-web  maia-mail-check --send-rescue you@example.com
-```
+**Layout**
 
 ### Running part of it, or on several hosts
 
@@ -1079,7 +910,7 @@ turn. Common layouts:
 
 | On the host | Layout |
 |---|---|
-| `scan,web,cron` | Filter, web interface and maintenance scripts, with a database server and a Postfix you already have |
+| `mx,scan,web,cron` | Everything but the database, with a database server you already have |
 | `database,web,cron` | One host of several: database, web interface, maintenance scripts |
 | `mx,scan` | One host of several: a mail server and a filter. Use it on as many hosts as you have MX records |
 
@@ -1147,62 +978,7 @@ changed later under System Configuration in the web interface.
 | `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
 | `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
-### A Postfix of your own in place of maia-mx
-
-Leave `mx` out of `COMPOSE_PROFILES` and publish the filter's port with
-`compose.multihost.yaml`; `maia-setup` does both when told that you have a
-Postfix already.
-Your Postfix then needs upstream's settings, with the addresses changed for a
-filter that is not on `127.0.0.1`. In `main.cf`, send mail to the filter:
-
-```
-content_filter = maia:[192.0.2.20]:10024
-always_add_missing_headers = yes
-```
-
-In `master.cf`, the transport that talks to the filter, and the listener that
-takes the filtered mail back. `192.0.2.20` stands for the address the filter
-is reached at, `192.0.2.10` for the address of this mail server that the
-filter (and `maia-web`, `maia-cron`) can reach, and `192.0.2.0/24` for where
-their connections come from:
-
-```
-maia    unix    -       -       n       -       2       lmtp
-    -o lmtp_data_done_timeout=1200
-    -o lmtp_send_xforward_command=yes
-
-192.0.2.10:10025 inet n -       n       -       -       smtpd
-    -o content_filter=
-    -o smtpd_delay_reject=no
-    -o smtpd_client_restrictions=permit_mynetworks,reject
-    -o smtpd_helo_restrictions=
-    -o smtpd_sender_restrictions=
-    -o smtpd_recipient_restrictions=permit_mynetworks,reject
-    -o smtpd_data_restrictions=reject_unauth_pipelining
-    -o smtpd_end_of_data_restrictions=
-    -o smtpd_restriction_classes=
-    -o mynetworks=127.0.0.0/8,192.0.2.0/24
-    -o smtpd_error_sleep_time=0
-    -o smtpd_soft_error_limit=1001
-    -o smtpd_hard_error_limit=1000
-    -o smtpd_client_connection_count_limit=0
-    -o smtpd_client_connection_rate_limit=0
-    -o receive_override_options=no_header_body_checks,no_unknown_recipient_checks,no_milters,no_address_mappings
-    -o local_header_rewrite_clients=
-    -o smtpd_milters=
-    -o local_recipient_maps=
-    -o relay_recipient_maps=
-```
-
-The `2` in the `maia` line is how many messages Postfix hands over at once;
-keep it at or below `MAIA_SCAN_PROCESSES`. The listener on port 10025 accepts
-anything from `mynetworks` and delivers it unfiltered, so keep that list to
-the Maia containers and keep the port away from everyone else. For the same
-reason `MAIA_SCAN_ALLOW` should name only your mail server.
-
-When Postfix runs on the Docker host itself and connects to `127.0.0.1:10024`,
-the filter sees it as the private network's first address (`10.25.25.1`), and
-sends filtered mail back there; Postfix has to listen on that address too.
+**Building**
 
 ### Building
 
@@ -1227,33 +1003,14 @@ Build arguments:
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
 
-#### Building from a fork or another commit
+What a build of your own can change:
 
-The images are built from upstream Maia Mailguard at one pinned commit. To
-build from a fork, or from another commit, name both in `.env`; `.env.example`
-has the two lines, commented out, with the values used otherwise:
-
-```sh
-MAIA_REPO=https://github.com/example/maia_mailguard_1.05
-MAIA_REF=0123456789abcdef0123456789abcdef01234567
-```
-
-then `docker compose up -d --build`. Docker Compose hands them to the build
-only when they are in `.env`; without them nothing changes.
-
-- Give `MAIA_REF` as a full commit ID. A branch name works once, but Docker's
-  build cache then keeps that download, and later commits on the branch are
-  not picked up.
-- The setting belongs to the host: each host builds what its own `.env` says,
-  so one host can run a filter built from a fork while the others stay as
-  they are.
-- Every image records what it was built from:
-
-  ```sh
-  docker compose exec maia-scan cat /usr/share/maia/upstream-source
-  ```
-
-- With plain `docker build`, pass the same two as `--build-arg`.
+- **[DCC](#dcc)** can be built in. Published images, once there are any, will
+  not have it.
+- **Another Maia source:**
+  [a fork or another commit](#building-from-a-fork-or-another-commit).
+- **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
+  [RAR archives](ARCHITECTURE.md#rar-archives).
 
 #### DCC
 
@@ -1289,89 +1046,35 @@ docker compose up -d --build
 - **Scores:** the example `local.cf` in `/opt/maia/spamassassin` has the
   lines, commented.
 
-#### RAR archives
+#### Building from a fork or another commit
 
-ClamAV does not look inside RAR archives by itself: the part of it that does
-is built from RARLAB's UnRAR source, which is not free software, so Debian
-ships it as a separate package, `libclamunrar`, in its "non-free" section.
-The mail filter image includes that package, because a virus inside a RAR
-attachment would otherwise not be found by its contents.
+The images are built from upstream Maia Mailguard at one pinned commit. To
+build from a fork, or from another commit, name both in `.env`; `.env.example`
+has the two lines, commented out, with the values used otherwise:
 
-- **License.** UnRAR may be used and passed on, as long as its license text
-  and copyright notices stay with it, and it may not be used to build a RAR
-  compressor. The image carries the text; read it with:
+```sh
+MAIA_REPO=https://github.com/example/maia_mailguard_1.05
+MAIA_REF=0123456789abcdef0123456789abcdef01234567
+```
 
-  ```sh
-  docker compose exec maia-scan sh -c 'cat /usr/share/doc/libclamunrar*/copyright'
-  ```
+then `docker compose up -d --build`. Docker Compose hands them to the build
+only when they are in `.env`; without them nothing changes.
 
-  The build stops if that file is missing. If you pass the image on, pass it
-  on with that file in it.
-- **Only this image.** Debian's non-free section is switched on in
-  `maia-scan` and nowhere else.
-- **The unrar program too, when it can be used.** `unrar`, from the same
-  source and under the same license, takes the place of `unrar-free` so that
-  the filter itself can unpack RAR archives, but only in an image built from
-  a Maia source whose `maiad` reads what current unrar versions print. The
-  pinned upstream source does not yet: with it the image keeps `unrar-free`,
-  and RAR archives reach ClamAV packed. The build log says which it was
-  ("RAR archives are unpacked with unrar"), and so does:
+- Give `MAIA_REF` as a full commit ID. A branch name works once, but Docker's
+  build cache then keeps that download, and later commits on the branch are
+  not picked up.
+- The setting belongs to the host: each host builds what its own `.env` says,
+  so one host can run a filter built from a fork while the others stay as
+  they are.
+- Every image records what it was built from:
 
   ```sh
-  docker compose exec maia-scan sh -c 'ls -l /etc/alternatives/unrar'
+  docker compose exec maia-scan cat /usr/share/maia/upstream-source
   ```
 
-  Its license text is at `/usr/share/doc/unrar/copyright`.
-- **Checked while building.** The build has ClamAV scan a small RAR archive
-  that holds one harmless text file, and stops if ClamAV does not find the
-  text. The same check on a running filter:
+- With plain `docker build`, pass the same two as `--build-arg`.
 
-  ```sh
-  docker compose exec maia-scan clamscan --no-summary \
-      -d /usr/share/maia/selftest/rar-member.hdb /usr/share/maia/selftest/rar-member.rar
-  ```
-
-  It answers `Maia-Selftest-Rar-Member.UNOFFICIAL FOUND` when RAR archives
-  are read, and `OK` when they are not.
-- **Leaving it out.** In `.env`:
-
-  ```sh
-  MAIA_CLAMAV_RAR=0
-  ```
-
-  then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
-  one opaque file.
-
-#### 7z, xz, lzma, zst and ISO files
-
-The mail filter image has 7-Zip in it. A `maiad` with the 7-Zip decoder uses
-it to unpack 7z, xz, lzma, zst and ISO attachments, which it otherwise hands
-to ClamAV unopened, so that banned file names and the limits on the number
-and size of files apply to what is inside them too. ClamAV opens 7z and xz
-files by itself, but not lzma or zst; a virus in one of those is only found
-when the filter unpacks it first. With the decoder, ZIP archives go to 7-Zip
-first as well.
-
-- **Only with a Maia source that has the decoder.** The pinned upstream
-  source does not yet: with it the program sits unused and nothing changes.
-  The build log says which it was ("... are unpacked with 7-Zip"), and this
-  prints 1 for a `maiad` with the decoder and 0 for one without:
-
-  ```sh
-  docker compose exec maia-scan grep -c '^sub do_7zip' /var/lib/maia/maiad
-  ```
-
-- **Turning it off.** In `maiad.local.conf` in `/opt/maia/scan`:
-
-  ```perl
-  $sevenzip = undef;
-  ```
-
-  Only where `maiad` has the decoder: one without it does not know this
-  setting and does not start with a configuration that mentions it.
-
-- **RAR is not its job here.** Debian's 7-Zip lists RAR archives but does not
-  decompress them; RAR is covered as described above.
+## 4. Reference
 
 ### Settings by container
 
@@ -1397,7 +1100,7 @@ is read from `.env` as it is.
 #### maia-database
 
 What it does at every start is described under
-[The database: maia-database](#the-database-maia-database).
+[The database: maia-database](ARCHITECTURE.md#the-database-maia-database).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1418,7 +1121,7 @@ What it does at every start is described under
 #### maia-mx
 
 Which mail it accepts, for whom, and where it sends it, is described under
-[The mail server at the front: maia-mx](#the-mail-server-at-the-front-maia-mx).
+[The mail server at the front: maia-mx](ARCHITECTURE.md#the-mail-server-at-the-front-maia-mx).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1452,6 +1155,10 @@ Also:
   Docker's own address, which spoils the filter's sender checks.
 - **Look inside:** `docker compose exec maia-mx postqueue -p` shows the queue,
   `docker compose exec maia-mx postconf -n` the configuration in use.
+- **Without `maia-mx`:** a Postfix of your own can take its place. That is
+  not something `maia-setup` offers;
+  [`examples/own-postfix.md`](examples/own-postfix.md) has what such a
+  Postfix needs.
 
 #### maia-web
 
@@ -1497,7 +1204,7 @@ Your own files (`/opt/maia/web` and `/opt/maia/templates` on the host):
 The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 443, HTTPS, which `compose.yaml` publishes as port 6141. See
 [The web interface on port 6141](#the-web-interface-on-port-6141) and
-[A reverse proxy, and closing port 6141](#a-reverse-proxy-and-closing-port-6141).
+[A reverse proxy, replacing temporary port 6141](#a-reverse-proxy-replacing-temporary-port-6141).
 
 #### maia-cron
 
@@ -1523,7 +1230,7 @@ Your own files (`/opt/maia/cron`, `/opt/maia/templates` and
 | `/etc/maia/templates/` | The mail templates |
 
 The schedule, and why expiry of Bayes and the sender reputation runs here, are
-under [Chores on a schedule: maia-cron](#chores-on-a-schedule-maia-cron).
+under [Chores on a schedule: maia-cron](ARCHITECTURE.md#chores-on-a-schedule-maia-cron).
 
 Run one script by hand:
 
@@ -1565,9 +1272,9 @@ Files and volumes:
 | `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
 
 How the filter is fenced in and watched is described under
-[The mail filter: maia-scan](#the-mail-filter-maia-scan).
+[The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
 
-## Tests
+### Tests
 
 `tests/run.sh` takes `maia-database`, `mariadb` or `postgres`: the project's own
 database container, or a stock server set up with `maia-db-init`. It starts a
@@ -1612,16 +1319,16 @@ signature download, and sends the EICAR test to port 25; it runs only when
 started by hand (Actions, "build", "Run
 workflow").
 
-## Planned
+### Planned
 
 - Published images. `maia-setup` and `compose.yaml` will then be delivered
   into `/opt/maia` by an image, so that no checkout of this repository is
   needed.
 
-## License
+### License
 
 The files in this repository are under the GNU General Public License v3; see
 [LICENSE](LICENSE). Maia Mailguard itself is fetched from upstream at build
 time and carries its own license terms. The mail filter image also holds
 ClamAV's RAR support, which is under the UnRAR license and not free software;
-see [RAR archives](#rar-archives).
+see [RAR archives](ARCHITECTURE.md#rar-archives).
