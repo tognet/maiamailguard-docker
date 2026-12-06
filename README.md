@@ -14,9 +14,9 @@ and filter have not yet carried real mail.
 **For the people receiving mail**
 
 - **Many signals, one score.** SpamAssassin, proven over decades, weighs
-  every message against its rules, Bayes, sender reputation, DNS and URI
-  blocklists, and the Razor and Pyzor networks, with DCC as an option. Your
-  own rules drop straight in.
+  every message against its rules, Bayes, each sender's track record at
+  your site, DNS and URI blocklists, and the Razor and Pyzor networks, with
+  DCC as an option. Your own rules drop straight in.
 - **Control at every level.** Each user sets their own spam thresholds and
   decides what happens to their mail: tag it, quarantine it or discard it.
   Allow/block lists work per user, per domain and site-wide.
