@@ -197,7 +197,7 @@ for rbl in $(printf '%s' "${MAIA_MX_RBLS:-}" | tr ',' ' '); do
             fi
             # 127.0.0.2 is listed for testing, always. An answer of 127.255.255.x
             # to that is Spamhaus refusing to serve this resolver.
-            rbl_test=$(timeout 5 getent ahostsv4 "2.0.0.127.$rbl_name" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ') || rbl_test=""
+            rbl_test=$(timeout 5 getent hosts "2.0.0.127.$rbl_name" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ') || rbl_test=""
             case " $rbl_test" in
                 *" 127.255.255."*)
                     warn "MAIA_MX_RBLS: $rbl_name answers ${rbl_test% }to this container, which is an error and not a listing."
