@@ -124,9 +124,12 @@ container.
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
   Docker's restart policy starts it again. Meanwhile the mail server keeps
   the mail in its queue.
-- **Two of maiad's features are off for good**: its BerkeleyDB statistics
-  database and the scan-result cache shared between its processes
-  (`$enable_db`, `$enable_global_cache`). With them on, maiad misbehaves.
+- **Two of maiad's settings are off for good**: its BerkeleyDB statistics
+  database, which nothing in the image reads, and the scan-result cache
+  shared between its processes (`$enable_db`, `$enable_global_cache`). With
+  the pinned upstream source the shared cache makes maiad misbehave. Newer
+  Maia sources have no result cache at all, as in amavis since 2.7.0, and
+  there `$enable_global_cache` does nothing.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),

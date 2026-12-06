@@ -72,7 +72,7 @@ jobs:
         run: |
           docker build --target maia-scan \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=355b0e5e3603a8db8033be3237aa5bdd9e2c8a5c \
+            --build-arg MAIA_REF=075895a8bb6b3934ef255e2cd73dcd44958c1661 \
             -t maia-scan-7zip:ci . 2>&1 | tee /tmp/build-fork.log
           grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-fork.log
           grep -q 'maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip' /tmp/build-fork.log
@@ -89,7 +89,7 @@ jobs:
         run: |
           docker build --target maia-web \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=b353460f6856b22e7ff4a1f22321bf8af1cbfb11 \
+            --build-arg MAIA_REF=075895a8bb6b3934ef255e2cd73dcd44958c1661 \
             -t maia-web-fork:ci .
           docker run --rm --entrypoint sh maia-web-fork:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php'
 
