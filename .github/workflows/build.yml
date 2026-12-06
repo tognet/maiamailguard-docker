@@ -72,7 +72,7 @@ jobs:
         run: |
           docker build --target maia-scan \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=c82d3b7e9b471f7173d16b31accc61cfb2bd5dec \
+            --build-arg MAIA_REF=b18d4dba0eacba70edbadf1406b4c0c6354ace6e \
             -t maia-scan-7zip:ci . 2>&1 | tee /tmp/build-fork.log
           grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-fork.log
           grep -q 'maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip' /tmp/build-fork.log
