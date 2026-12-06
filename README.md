@@ -767,10 +767,27 @@ MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net
   server. Each list becomes a `reject_rbl_client` in Postfix's
   `smtpd_client_restrictions`, in the order given.
 - **It needs a DNS resolver of your own.** Most blocklists refuse questions
-  that come through the big public resolvers, and some answer them with a
-  code that Postfix takes for "listed": every server is then refused, and no
-  mail arrives. Name your resolver for `maia-mx` first, as
+  that come through the big public resolvers. Name your resolver for
+  `maia-mx` first, as
   [`examples/compose.override.yaml`](examples/compose.override.yaml) shows.
+- **Which answers count.** A list answers with an address such as
+  `127.0.0.2`, and Postfix takes any answer for "listed" unless told which
+  ones count. Some lists also answer with error codes: Spamhaus says
+  `127.255.255.254` to a public resolver, and taken for a listing that would
+  refuse every server and all mail. To name the answers that count, in
+  Postfix's own notation:
+
+  ```
+  MAIA_MX_RBLS=zen.spamhaus.org=127.0.0.[2..11] dnsbl.example.org=127.0.0.2
+  ```
+
+  For Spamhaus's lists (`zen`, `sbl`, `xbl`, `pbl`, `sbl-xbl` under
+  `spamhaus.org`) that is done for you when you give the name alone: they
+  are asked with `=127.0.0.[2..11]`, so a wrong resolver means the list
+  blocks nothing, not everything. At its start `maia-mx` also asks such a
+  list about its test address, and says so in the log if the answer is an
+  error code. Other lists are asked exactly as you write them; their own
+  pages say which answers they give.
 - **Read each list's terms.** Some are free only below a certain volume of
   mail.
 
@@ -1129,7 +1146,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_MAIL_DOMAIN` | from the host name | The domain part of your e-mail addresses |
 | `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
 | `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
-| `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
+| `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
 | `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
 | `MAIA_SCAN_PROCESSES` | `8` | The filter's process count; Postfix hands it one message fewer at a time. The same number as on the filter's host |

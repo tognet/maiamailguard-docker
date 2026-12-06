@@ -162,12 +162,56 @@ case "$size_number" in
 esac
 
 # MAIA_MX_RBLS: DNS blocklists asked about every connecting client, in order.
+# Each is a name, or a name with the answers that count as "listed", in
+# Postfix's own notation: zen.spamhaus.org=127.0.0.[2..11]
+#
+# Without that second part Postfix takes every answer for a listing. Spamhaus
+# answers 127.255.255.x to say that it will not serve whoever is asking (a
+# public DNS resolver, too many queries); taken for a listing, that refuses
+# all mail. So its lists get the answers that are real listings unless you
+# name others.
 client_restrictions="permit_mynetworks"
 for rbl in $(printf '%s' "${MAIA_MX_RBLS:-}" | tr ',' ' '); do
+    rbl_name=${rbl%%=*}
+    rbl_codes=""
     case "$rbl" in
-        *[!A-Za-z0-9._=-]*) die "MAIA_MX_RBLS: '$rbl' is not a blocklist name such as zen.spamhaus.org" ;;
+        *=*) rbl_codes=${rbl#*=} ;;
     esac
-    client_restrictions="$client_restrictions, reject_rbl_client $rbl"
+    case "$rbl_name" in
+        "" | *[!A-Za-z0-9._-]* | .* | *. | -*)
+            die "MAIA_MX_RBLS: '$rbl' is not a blocklist name such as zen.spamhaus.org" ;;
+    esac
+    case "$rbl" in
+        *=*)
+            case "$rbl_codes" in
+                "" | *[!0-9.\;[\]]* | *=*)
+                    die "MAIA_MX_RBLS: in '$rbl', what follows the = is not an answer such as 127.0.0.2 or 127.0.0.[2..11]" ;;
+            esac
+            ;;
+    esac
+    case "$(printf '%s' "$rbl_name" | tr '[:upper:]' '[:lower:]')" in
+        zen.spamhaus.org | sbl.spamhaus.org | xbl.spamhaus.org | pbl.spamhaus.org | sbl-xbl.spamhaus.org)
+            if [ -z "$rbl_codes" ]; then
+                rbl_codes="127.0.0.[2..11]"
+                warn "MAIA_MX_RBLS: $rbl_name is asked as $rbl_name=$rbl_codes, so that its error answers refuse nobody"
+            fi
+            # 127.0.0.2 is listed for testing, always. An answer of 127.255.255.x
+            # to that is Spamhaus refusing to serve this resolver.
+            rbl_test=$(timeout 5 getent hosts "2.0.0.127.$rbl_name" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ') || rbl_test=""
+            case " $rbl_test" in
+                *" 127.255.255."*)
+                    warn "MAIA_MX_RBLS: $rbl_name answers ${rbl_test% } to this container, which is an error and not a listing."
+                    warn "      It refuses the DNS resolver in use, most likely a public one, and blocks nothing until"
+                    warn "      this container is given a resolver of your own (examples/compose.override.yaml)."
+                    ;;
+            esac
+            ;;
+    esac
+    if [ -n "$rbl_codes" ]; then
+        client_restrictions="$client_restrictions, reject_rbl_client $rbl_name=$rbl_codes"
+    else
+        client_restrictions="$client_restrictions, reject_rbl_client $rbl_name"
+    fi
 done
 
 # Ask the final mail server whether a recipient exists before accepting mail

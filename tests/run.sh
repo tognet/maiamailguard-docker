@@ -1414,6 +1414,54 @@ if [ "$scan_up" = 1 ]; then
     fi
     echo "UPDATE maia_domains SET transport = 'smtp:[smtp.test]:2526' WHERE domain = '@routed.example';" | sql
 
+    # --- blocklists at the SMTP door ----------------------------------------------
+    # mx_rbls LISTS [docker run options]: the client restrictions Postfix ends
+    # up with, then what the configuration step said.
+    mx_rbls() {
+        local lists=$1
+        shift
+        docker run --rm --network none "$@" --entrypoint sh \
+            -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+            -e MAIA_DELIVER_HOST=mail.example.com -e MAIA_MX_RBLS="$lists" "$MX_IMAGE" \
+            -c 'maia-mx-configure 2>/tmp/said; status=$?; postconf -h smtpd_client_restrictions; cat /tmp/said; exit $status' 2>&1
+    }
+    if [ "$kind" = maia-database ]; then
+        out=$(mx_rbls "zen.spamhaus.org bl.example.net") || true
+        if grep -q -x 'permit_mynetworks, reject_rbl_client zen.spamhaus.org=127.0.0.\[2..11\], reject_rbl_client bl.example.net' <<<"$out" \
+                && grep -q 'zen.spamhaus.org is asked as zen.spamhaus.org=127.0.0.\[2..11\]' <<<"$out"; then
+            ok "a Spamhaus list named by itself counts only real listings, and the log says so; another list is asked as written"
+        else
+            fail "MAIA_MX_RBLS with a bare Spamhaus list: $out"
+        fi
+        out=$(mx_rbls "zen.spamhaus.org=127.0.0.[4..7] bl.example.net=127.0.0.2,dnsbl.example.org=127.0.0.[2;9]") || true
+        if grep -q -x 'permit_mynetworks, reject_rbl_client zen.spamhaus.org=127.0.0.\[4..7\], reject_rbl_client bl.example.net=127.0.0.2, reject_rbl_client dnsbl.example.org=127.0.0.\[2;9\]' <<<"$out" \
+                && ! grep -q 'is asked as' <<<"$out"; then
+            ok "the answers that count can be named for any list, and yours for Spamhaus are kept"
+        else
+            fail "MAIA_MX_RBLS with answers named: $out"
+        fi
+        # Spamhaus refusing the resolver, played by an entry in /etc/hosts for
+        # its test address.
+        out=$(mx_rbls "zen.spamhaus.org" --add-host 2.0.0.127.zen.spamhaus.org:127.255.255.254) || true
+        if grep -q 'zen.spamhaus.org answers 127.255.255.254 to this container, which is an error' <<<"$out" \
+                && grep -q 'reject_rbl_client zen.spamhaus.org=127.0.0.\[2..11\]' <<<"$out"; then
+            ok "when Spamhaus refuses the resolver, the start says so, and the list refuses nobody"
+        else
+            fail "a Spamhaus error answer at start: $out"
+        fi
+        out=$(mx_rbls "zen.spamhaus.org" --add-host 2.0.0.127.zen.spamhaus.org:127.0.0.2) || true
+        if grep -q 'which is an error' <<<"$out"; then fail "a real listing of the test address is called an error"; else ok "a real answer for the test address draws no warning"; fi
+        for bad in "zen.spamhaus.org=" "zen.spamhaus.org=listed" "bl.example.net=127.0.0.2=3" "=127.0.0.2" "bad_name!"; do
+            if out=$(mx_rbls "$bad"); then
+                fail "MAIA_MX_RBLS='$bad' was accepted"
+            elif grep -q 'MAIA_MX_RBLS' <<<"$out"; then
+                ok "MAIA_MX_RBLS='$bad' is refused with a message that names the setting"
+            else
+                fail "MAIA_MX_RBLS='$bad' stopped the start without naming the setting: $out"
+            fi
+        done
+    fi
+
     docker run -d --name "$scan2" --network "$net" --ip "$scan2_ip" "${scan_env[@]}" \
         -e MAIA_SCAN_ALLOW="$mx_ip" \
         "$SCAN_IMAGE" >/dev/null
