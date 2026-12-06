@@ -1,10 +1,14 @@
 name: build
 
 # Builds the images and tests them end to end against MariaDB and PostgreSQL.
+# A change to nothing but Markdown or the license builds nothing; it can still
+# be started by hand.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
