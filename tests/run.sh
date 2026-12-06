@@ -1375,7 +1375,7 @@ SQL
                     ok "a message with backslashes and 8-bit text is accepted on PostgreSQL"
                 else
                     fail "the message with backslashes and 8-bit text was not accepted"
-                    docker logs "$scan_7zip" 2>&1 | grep -i -e bytea -e TROUBLE | tail -n 5
+                    { docker logs "$scan_7zip" 2>&1 | grep -i -e bytea -e TROUBLE | tail -n 5; } || true
                 fi
                 bytes_stored() { [ "$(quarantined 'Maia stored bytes test' "'V'")" = 1 ]; }
                 wait_until 60 bytes_stored || true
@@ -1429,24 +1429,26 @@ SQL
                             ok "the quarantine list shows the message and its sender (web interface that reads bytea)"
                         else
                             fail "the quarantine list does not show the message and its sender"
-                            curl -s -b "$pg_jar" "$fork_base/hosted-mail/list-cache.php?cache_type=virus" | grep -i -e error -e warning -e resource | head -n 5
+                            { curl -s -b "$pg_jar" "$fork_base/hosted-mail/list-cache.php?cache_type=virus" | grep -i -e error -e warning -e resource | head -n 5; } || true
                         fi
                         if [ "$view_ok" = 1 ]; then
                             ok "the message viewer shows the 8-bit text and the backslashes as they were sent"
                         else
                             fail "the message viewer does not show the text as it was sent"
-                            curl -s -b "$pg_jar" "$fork_base/hosted-mail/view.php?id=$bytes_id&cache_type=virus" | grep -i -e MAIA-BYTES -e error -e warning | head -n 5
+                            { curl -s -b "$pg_jar" "$fork_base/hosted-mail/view.php?id=$bytes_id&cache_type=virus" | grep -i -e MAIA-BYTES -e error -e warning | head -n 5; } || true
                         fi
                         # Release it, the way the link in a digest does.
-                        curl -s -o /dev/null -b "$pg_jar" \
-                            "$fork_base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=$bytes_token&type=virus" || true
+                        rescue_answer=$(curl -s -i -b "$pg_jar" \
+                            "$fork_base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=$bytes_token&type=virus" || true)
                         released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia stored bytes test"' | grep -q -F "\"marked\": [$bytes_json]"; }
                         if wait_until 30 released; then
                             ok "released from the quarantine, the message arrives with the same bytes"
                         else
                             fail "the released message did not arrive with its bytes intact"
-                            docker logs "$sink" 2>/dev/null | grep -F 'Maia stored bytes test' | tail -n 2
-                            docker logs "$web_fork" 2>&1 | tail -n 8
+                            echo "       ids: user '$admin_id', mail '$bytes_id', token of ${#bytes_token} characters"
+                            { head -c 1500 <<<"$rescue_answer" | tr -d '\r' | grep -v '^$' | head -n 25; } || true
+                            { docker logs "$sink" 2>/dev/null | grep -F 'Maia stored bytes test' | tail -n 2; } || true
+                            { docker logs "$web_fork" 2>&1 | tail -n 12; } || true
                         fi
                     else
                         fail "the web interface from $WEB_FORK_IMAGE did not start"
