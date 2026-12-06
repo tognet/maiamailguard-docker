@@ -192,7 +192,7 @@ RUN set -eux; \
     # mistake shows up now and not at run time.
     MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
         MAIA_DELIVER_HOST=mail.example.com MAIA_MX_TRUSTED=192.0.2.0/24 \
-        MAIA_MX_RBLS=rbl.example.com maia-mx-configure; \
+        MAIA_MX_RBLS="rbl.example.com zen.spamhaus.org other.example.com=127.0.0.[2;4]" maia-mx-configure; \
     postfix check; \
     postconf -n >/dev/null; \
     postconf -M >/dev/null; \
