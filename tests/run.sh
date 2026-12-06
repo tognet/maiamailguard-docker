@@ -971,7 +971,12 @@ if [ "$kind" = maia-database ] && [ -n "$SCAN_7ZIP_IMAGE" ]; then
     if docker image inspect "$SCAN_7ZIP_IMAGE" >/dev/null 2>&1; then
         sevenzip_tested=1
         docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
-        docker run -d --name "$scan_7zip" --network "$net" "${scan_env[@]}" "$SCAN_7ZIP_IMAGE" >/dev/null
+        # Like the first filter, it takes mail from the test network and hands
+        # it on to the test mail server.
+        docker run -d --name "$scan_7zip" --network "$net" "${scan_env[@]}" \
+            -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
+            -e MAIA_SCAN_ALLOW="$test_subnet" \
+            "$SCAN_7ZIP_IMAGE" >/dev/null
     else
         echo "note - there is no image $SCAN_7ZIP_IMAGE (its build failed or was left out), so the 7-Zip decoder is not tested"
     fi
@@ -1347,6 +1352,7 @@ SQL
             else
                 fail "the EICAR file inside an .lzma attachment was not found"
                 docker logs "$scan_7zip" 2>&1 | grep -i -e 7zip -e 7-zip -e sevenzip -e 'Decoding of' | tail -n 8
+                docker logs "$scan_7zip" 2>&1 | tail -n 15
             fi
             if sink_subject "Maia LZMA EICAR test"; then fail "the message with the .lzma attachment was delivered"; else ok "that message was not delivered"; fi
         else
