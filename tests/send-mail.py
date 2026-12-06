@@ -9,6 +9,10 @@
                  scores as spam
   --kind virus   the same with the EICAR test file attached, which every virus
                  scanner reports
+  --kind 8bit-virus  the EICAR test file, and a text part sent as raw 8-bit
+                 UTF-8 with a line of backslashes and accented characters
+                 (the line starts with MAIA-BYTES): a message whose bytes a
+                 database has to keep exactly
   --kind lzma-virus  the EICAR test file compressed into an .lzma file, which
                  ClamAV does not open by itself: it is only reported if the
                  filter unpacks the attachment first
@@ -34,13 +38,18 @@ GTUBE = "XJS*C4JDBQADN1.NSBN3*2IDNEN*" + "GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.3
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
+# Backslashes that start no valid escape in PostgreSQL's notation for bytea,
+# and characters beyond ASCII, which go out as raw UTF-8.
+BYTES_LINE = "MAIA-BYTES C:\\Users\\tog let\u2019s caf\u00e9"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--from", dest="sender", default="sender@example.net")
     parser.add_argument("--to", required=True)
-    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus"), default="clean")
+    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus"), default="clean")
     parser.add_argument("--subject", default="Maia filter test")
     parser.add_argument("--protocol", choices=("lmtp", "smtp"), default="lmtp")
     parser.add_argument("--starttls", action="store_true",
@@ -62,6 +71,11 @@ def main():
         body += "\n" + GTUBE + "\n"
     message.set_content(body)
     if args.kind == "virus":
+        message.add_attachment(EICAR.encode("ascii"), maintype="application",
+                               subtype="octet-stream", filename="test-file.bin")
+    if args.kind == "8bit-virus":
+        message.set_content("A test message whose bytes must be kept.\n"
+                            + BYTES_LINE + "\n", charset="utf-8", cte="8bit")
         message.add_attachment(EICAR.encode("ascii"), maintype="application",
                                subtype="octet-stream", filename="test-file.bin")
     if args.kind == "lzma-virus":
