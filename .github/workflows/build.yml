@@ -89,7 +89,7 @@ jobs:
         run: |
           docker build --target maia-web \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=2e65d22b52d5889476ceab04e37221eacdc2d012 \
+            --build-arg MAIA_REF=b353460f6856b22e7ff4a1f22321bf8af1cbfb11 \
             -t maia-web-fork:ci .
           docker run --rm --entrypoint sh maia-web-fork:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php'
 
