@@ -9,6 +9,32 @@ The source is the actively maintained einheit fork.
 pass its tests; nothing is published to a registry yet, and the mail server
 and filter have not yet carried real mail.
 
+## Why Maia
+
+**For the people receiving mail**
+
+- **Control at every level.** Each user sets their own spam thresholds and
+  decides what happens to their mail: tag it, quarantine it or discard it.
+  Allow/block lists work per user, per domain and site-wide.
+- **One login for all your addresses.** A mailbox and a dozen role aliases
+  (sales@, billing@, abuse@) share one quarantine and one allow/block list,
+  while each address keeps its own filtering settings.
+- **Users train the filter.** Confirming a message as spam or rescuing it as
+  legitimate trains the site-wide Bayes database, so everyone benefits.
+
+**For the person running it**
+
+- **Sits in front of the mail server you already have.** Point your MX records
+  at it; it filters mail and hands it on. Recipients are checked against your
+  mail server, so there is no address list to keep in sync.
+- **Accounts create themselves.** Users sign in with the mailbox password they
+  already have, over IMAP or POP3, and Maia sets up their account at first
+  login. LDAP and other sources work too, or create accounts by hand.
+- **Both kinds of login at once.** Run mailbox-authenticated users and
+  hand-made accounts side by side, each at its own URL.
+- **Grows by adding hosts.** Add more MX and filter hosts against the same
+  database for redundancy or capacity.
+
 This README has four parts:
 
 1. **[Quickest working example](#1-quickest-working-example).** From a fresh
