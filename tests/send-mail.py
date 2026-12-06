@@ -9,6 +9,9 @@
                  scores as spam
   --kind virus   the same with the EICAR test file attached, which every virus
                  scanner reports
+  --kind lzma-virus  the EICAR test file compressed into an .lzma file, which
+                 ClamAV does not open by itself: it is only reported if the
+                 filter unpacks the attachment first
 
 Prints the answer as "answer: CODE text", CODE being the server's reply code
 (250 when the message was accepted). Exits non-zero only if the server could
@@ -17,6 +20,7 @@ not be talked to at all; a refused message is an answer, not an error.
 Python standard library only.
 """
 import argparse
+import lzma
 import smtplib
 import ssl
 import sys
@@ -36,7 +40,7 @@ def main():
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--from", dest="sender", default="sender@example.net")
     parser.add_argument("--to", required=True)
-    parser.add_argument("--kind", choices=("clean", "spam", "virus"), default="clean")
+    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus"), default="clean")
     parser.add_argument("--subject", default="Maia filter test")
     parser.add_argument("--protocol", choices=("lmtp", "smtp"), default="lmtp")
     parser.add_argument("--starttls", action="store_true",
@@ -60,6 +64,10 @@ def main():
     if args.kind == "virus":
         message.add_attachment(EICAR.encode("ascii"), maintype="application",
                                subtype="octet-stream", filename="test-file.bin")
+    if args.kind == "lzma-virus":
+        packed = lzma.compress(EICAR.encode("ascii"), format=lzma.FORMAT_ALONE)
+        message.add_attachment(packed, maintype="application",
+                               subtype="octet-stream", filename="test-file.lzma")
 
     if args.pad_kb:
         message.add_attachment(b"x" * (args.pad_kb * 1024), maintype="application",

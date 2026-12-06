@@ -62,26 +62,29 @@ jobs:
         run: docker build --target maia-scan --build-arg MAIA_BUILD_DCC=1 -t maia-scan-dcc:ci .
 
       # The filter once more from a Maia source whose maiad reads unrar's
-      # listing, which is when the build puts unrar itself into the image. The
-      # pinned upstream source does not have that yet. If the source cannot be
+      # listing and has the 7-Zip decoder, neither of which the pinned upstream
+      # source has yet. With such a maiad the build puts unrar itself into the
+      # image and checks 7-Zip, and the tests send a virus through it that is
+      # only found when maiad unpacks with 7-Zip. If the source cannot be
       # fetched, this is skipped.
-      - name: Build maia-scan with unrar
+      - name: Build maia-scan with unrar and the 7-Zip decoder
         continue-on-error: true
         run: |
           docker build --target maia-scan \
             --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=34a0e17e26a76ea092b42cd307b048e6a6d5568a \
-            -t maia-scan-unrar:ci . 2>&1 | tee /tmp/build-unrar.log
-          grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-unrar.log
-          docker run --rm --entrypoint sh maia-scan-unrar:ci -c \
-            'unrar | sed -n 2p; ls -l /etc/alternatives/unrar; grep -c -i unrar /usr/share/doc/unrar/copyright; perl -T -c /var/lib/maia/maiad'
+            --build-arg MAIA_REF=b18d4dba0eacba70edbadf1406b4c0c6354ace6e \
+            -t maia-scan-7zip:ci . 2>&1 | tee /tmp/build-fork.log
+          grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-fork.log
+          grep -q 'maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip' /tmp/build-fork.log
+          docker run --rm --entrypoint sh maia-scan-7zip:ci -c \
+            'unrar | sed -n 2p; ls -l /etc/alternatives/unrar; grep -c -i unrar /usr/share/doc/unrar/copyright; ls -l /usr/bin/7z*; grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl; file --version | head -n 1; perl -T -c /var/lib/maia/maiad'
 
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
 
       # The project's own database container.
       - name: Test with maia-database
-        run: SCAN_DCC_IMAGE=maia-scan-dcc:ci tests/run.sh maia-database
+        run: SCAN_DCC_IMAGE=maia-scan-dcc:ci SCAN_7ZIP_IMAGE=maia-scan-7zip:ci tests/run.sh maia-database
 
       # A MariaDB server and a PostgreSQL server that Maia did not set up
       # itself, as when you bring your own. Each runs even if an earlier test
