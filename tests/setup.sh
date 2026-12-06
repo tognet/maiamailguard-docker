@@ -394,14 +394,14 @@ run_suite() {
         MAIA_IMAP_HOST=ssl://mail.example.com MAIA_SMTP_HOST=mail.example.com 2>&1)
     if grep -q 'MAIA_SCAN_' <<<"$out"; then fail "a web interface alone gets filter settings"; else ok "a web interface alone gets no filter settings"; fi
 
-    note "[${shell[*]}] a database and a Postfix of your own"
+    note "[${shell[*]}] a database server of your own, and no mail server on this host"
     host=$(new_host own)
     refused "the layout names what it needs" "MAIA_DB_HOST" --yes --dir "$host" COMPOSE_PROFILES=scan,web,cron
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=cron,scan,web \
         MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret MAIA_DB_PORT=5433 \
         MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
         MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com \
-        MAIA_INTERNAL_ADDRESS=127.0.0.1 >"$host/out" 2>&1 || { fail "setup for your own database and Postfix"; cat "$host/out"; }
+        MAIA_INTERNAL_ADDRESS=127.0.0.1 >"$host/out" 2>&1 || { fail "setup without database and mail server"; cat "$host/out"; }
     expect "the parts, in the usual order" "$host/.env" COMPOSE_PROFILES scan,web,cron
     expect "the filter's port is published" "$host/.env" COMPOSE_FILE compose.yaml:compose.multihost.yaml
     expect "on the address given" "$host/.env" MAIA_INTERNAL_ADDRESS 127.0.0.1
@@ -413,12 +413,31 @@ run_suite() {
     else
         ok "no settings for the mail server, and none for IMAP with Maia's own passwords"
     fi
-    if grep -q 'maia-db-init' "$host/out" && grep -q 'maia-create-admin' "$host/out" && grep -q 'Postfix of your own' "$host/out"; then
-        ok "the next steps name maia-db-init, maia-create-admin and the Postfix settings"
+    if grep -q 'maia-db-init' "$host/out" && grep -q 'maia-create-admin' "$host/out" && grep -q "give this host's address as" "$host/out" \
+            && ! grep -q -i 'postfix' "$host/out"; then
+        ok "the next steps name maia-db-init, maia-create-admin and the mail servers on other hosts, and no Postfix of your own"
     else
         fail "next steps:"; cat "$host/out"
     fi
     if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron scan spamassassin templates web " ]; then ok "only the folders of the parts that run here"; else fail "folders: $(ls "$host/opt" | tr '\n' ' ')"; fi
+
+    # The first question's middle answer: everything but the database. The
+    # mail server is part of it.
+    host=$(new_host own-database)
+    out=$({ echo 2; yes "" 2>/dev/null | head -n 80; } | setup --no-up --dir "$host" MAIA_DIR="$host/opt" \
+        MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx.example.com \
+        MAIA_DELIVER_HOST=mail.example.com MAIA_BASE_URL=https://mailcp.example.com/maia 2>&1) || true
+    if grep -q 'Everything but the database; I have a database server' <<<"$out" && ! grep -q -i 'postfix' <<<"$out"; then
+        ok "the first question offers everything but the database, and no longer a Postfix of your own"
+    else
+        fail "the first question: $(grep -n -i -e 'everything' -e 'postfix' <<<"$out" | head -n 6)"
+    fi
+    if [ -e "$host/.env" ]; then
+        expect "that answer keeps the mail server on this host" "$host/.env" COMPOSE_PROFILES mx,scan,web,cron
+        expect "and asks for the database server" "$host/.env" MAIA_DB_HOST db.example.com
+    else
+        fail "everything but the database, answered through a pipe, wrote no .env: $(tail -n 6 <<<"$out")"
+    fi
 
     note "[${shell[*]}] one host of several"
     host=$(new_host split-a)
