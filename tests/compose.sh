@@ -171,12 +171,12 @@ dir=$(make_host check-own)
 setup_host "$dir" COMPOSE_PROFILES=scan,web,cron MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret \
     MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_IMAP_HOST=ssl://mail.example.com \
     MAIA_SMTP_HOST=mail.example.com MAIA_INTERNAL_ADDRESS=127.0.0.1 >/dev/null 2>&1 \
-    || fail "maia-setup for a database and a Postfix of your own"
-check_services "$dir" "maia-setup, with a database and a Postfix of your own," "maia-cron maia-scan maia-web"
+    || fail "maia-setup for a host without database and mail server"
+check_services "$dir" "maia-setup, told to leave out the database and the mail server," "maia-cron maia-scan maia-web"
 if grep -q 'published: "10024"' <<<"$(compose "$dir" config 2>/dev/null)"; then
-    ok "and publishes the filter's port for that Postfix"
+    ok "and publishes the filter's port for mail servers elsewhere"
 else
-    fail "the filter's port 10024 is not published for a Postfix of your own"
+    fail "the filter's port 10024 is not published for mail servers elsewhere"
 fi
 
 dir=$(make_host check-mail)

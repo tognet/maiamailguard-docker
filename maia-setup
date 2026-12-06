@@ -771,22 +771,22 @@ else
     else
         case "$_current" in
             "$all_parts") _layout=all ;;
-            scan,web,cron) _layout=own ;;
+            mx,scan,web,cron) _layout=own ;;
             *) _layout=pick ;;
         esac
         _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts." "$_layout" \
             all "Everything, on this one host" \
-            own "Filter, web interface and scripts; I have a database and a Postfix" \
+            own "Everything but the database; I have a database server" \
             pick "Let me choose the parts (one host of several, or another mix)") || leave
         case "$_layout" in
             all) put COMPOSE_PROFILES "$all_parts" ;;
-            own) put COMPOSE_PROFILES scan,web,cron ;;
+            own) put COMPOSE_PROFILES mx,scan,web,cron ;;
             pick)
                 while :; do
                     if [ "$mode" = whiptail ]; then
                         _on() { case ",$_current," in *",$1,"*) echo ON ;; *) echo OFF ;; esac; }
                         _picked=$(wt --title "The parts on this host" --separate-output --checklist \
-                            "Space switches a part on or off. What you leave out has to run on another host, or be something you already have." 16 74 5 \
+                            "Space switches a part on or off. What you leave out has to run on another host; the database can also be a server you already have." 16 74 5 \
                             database "Database (MariaDB with Maia's tables)" "$(_on database)" \
                             mx "Mail server (takes mail from the Internet, port 25)" "$(_on mx)" \
                             scan "Mail filter (ClamAV, SpamAssassin)" "$(_on scan)" \
@@ -800,7 +800,7 @@ else
   scan      the mail filter (ClamAV, SpamAssassin)
   web       the web interface
   cron      maintenance scripts and digests (on ONE host only)
-What you leave out has to run on another host, or be something you already have." "$(printf '%s' "$_current" | tr ',' ' ')") || leave
+What you leave out has to run on another host; the database can also be a server you already have." "$(printf '%s' "$_current" | tr ',' ' ')") || leave
                     fi
                     if ok_profiles "$_picked"; then
                         put COMPOSE_PROFILES "$(sort_parts "$_picked")"
@@ -1059,7 +1059,7 @@ fi
 # --------------------------------------------------------------------------
 # 5. Other hosts
 # --------------------------------------------------------------------------
-# Which of this host's ports do other hosts (or a Postfix of yours) need?
+# Which of this host's ports do other hosts need?
 #   3306   the database, for every other part
 #   10024  the filter, for the mail servers
 #   10025  the mail server, for the filters and the web interface
@@ -1068,11 +1068,11 @@ if here database && ! { here mx && here scan && here web && here cron; }; then p
 if here scan && ! here mx; then publish=1; fi
 if here mx && ! { here scan && here web; }; then publish=1; fi
 if [ "$publish" = 1 ]; then
-    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia that run elsewhere, or your own Postfix, reach this host on this address. It should be one the Internet cannot reach: nothing on these connections is encrypted. 127.0.0.1 if it is only a Postfix on this same host."
-    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses of the other Maia hosts, or of your Postfix, separated by spaces. They may hand mail to the filter and to the mail server's unfiltered port, so name only those. Leave it empty if it is only a Postfix on this same host."
+    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia that run elsewhere reach this host on this address. It should be one the Internet cannot reach: nothing on these connections is encrypted."
+    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses of the other Maia hosts, separated by spaces. They may hand mail to the filter and to the mail server's unfiltered port, so name only those. It can be left empty and filled in when the other hosts are known."
 fi
 if ! here mx && { here database || here cron; }; then
-    ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers, or your Postfix. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
+    ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
 fi
 
 # --------------------------------------------------------------------------
@@ -1667,8 +1667,8 @@ fi
         _n=$((_n + 1))
     fi
     if here scan && ! here mx; then
-        echo "  $_n. Give your Postfix the settings in the README, under"
-        echo "     \"A Postfix of your own in place of maia-mx\"."
+        echo "  $_n. On the hosts that run the mail server, give this host's address as"
+        echo "     the mail filter."
         _n=$((_n + 1))
     fi
     if [ "$publish" = 1 ] && here database; then
@@ -1679,7 +1679,7 @@ fi
     if here web && [ "$https_open" = 1 ]; then
         echo "  $_n. Before real use: put a reverse proxy with a real certificate in front"
         echo "     of the web interface, then close port $https_port by running this tool again."
-        echo "     The README has both, in its third part."
+        echo "     The README has both, in its second part."
     fi
     echo
     echo "Your own files (templates, extra settings) are in $maia_dir; the README"
