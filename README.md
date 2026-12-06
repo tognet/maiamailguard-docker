@@ -1342,6 +1342,37 @@ attachment would otherwise not be found by its contents.
   then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
   one opaque file.
 
+#### 7z, xz, lzma, zst and ISO files
+
+The mail filter image has 7-Zip in it. A `maiad` with the 7-Zip decoder uses
+it to unpack 7z, xz, lzma, zst and ISO attachments, which it otherwise hands
+to ClamAV unopened, so that banned file names and the limits on the number
+and size of files apply to what is inside them too. ClamAV opens 7z and xz
+files by itself, but not lzma or zst; a virus in one of those is only found
+when the filter unpacks it first. With the decoder, ZIP archives go to 7-Zip
+first as well.
+
+- **Only with a Maia source that has the decoder.** The pinned upstream
+  source does not yet: with it the program sits unused and nothing changes.
+  The build log says which it was ("... are unpacked with 7-Zip"), and this
+  prints 1 for a `maiad` with the decoder and 0 for one without:
+
+  ```sh
+  docker compose exec maia-scan grep -c '^sub do_7zip' /var/lib/maia/maiad
+  ```
+
+- **Turning it off.** In `maiad.local.conf` in `/opt/maia/scan`:
+
+  ```perl
+  $sevenzip = undef;
+  ```
+
+  Only where `maiad` has the decoder: one without it does not know this
+  setting and does not start with a configuration that mentions it.
+
+- **RAR is not its job here.** Debian's 7-Zip lists RAR archives but does not
+  decompress them; RAR is covered as described above.
+
 ### Settings by container
 
 Every setting is an environment variable. All images read the database

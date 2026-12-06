@@ -565,7 +565,7 @@ RUN set -eux; \
         file bzip2 cpio lzop cabextract \
         gpg gpg-agent curl; \
     for optional in liblwp-protocol-https-perl \
-                    arc arj nomarch lhasa pax rpm2cpio unrar-free; do \
+                    arc arj nomarch lhasa pax rpm2cpio unrar-free 7zip; do \
         apt-get install -y --no-install-recommends "$optional" \
             || echo "maia: optional package $optional is not available; skipped"; \
     done; \
@@ -614,6 +614,7 @@ COPY scan/10_maia_dcc.cf scan/maia-dcc.pre /usr/share/maia/dcc/
 COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 # A small RAR archive holding one harmless text file, and a signature for that
 # text: with them the build, and anyone later, can see whether ClamAV reads RAR.
+# A 7z archive of the same kind, for the 7-Zip program.
 COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch /usr/local/bin/
@@ -657,6 +658,26 @@ RUN set -eux; \
         echo "maia: RAR archives are unpacked with unrar"; \
     elif [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
         echo "maia: this maiad can not read unrar's listing; RAR archives are left to ClamAV"; \
+    fi; \
+    # 7-Zip: a maiad that has the 7-Zip decoder unpacks 7z, xz, lzma, zst and
+    # ISO files with it, which it otherwise hands to ClamAV unopened, and
+    # tries it first on ZIP archives. Such a maiad finds the program through
+    # $sevenzip in its maiad.conf template; make sure that all three are
+    # there and that the program works. A maiad without the decoder does
+    # not look for the program, and nothing changes for it.
+    if grep -q '^sub do_7zip' /var/lib/maia/maiad; then \
+        grep -q '^\$sevenzip' /usr/share/maia/maiad.conf.tmpl \
+            || { echo "maia: this maiad has the 7-Zip decoder, but its maiad.conf template does not set \$sevenzip"; exit 1; }; \
+        sevenzip=$(command -v 7zz || command -v 7z || true); \
+        [ -n "$sevenzip" ] \
+            || { echo "maia: this maiad has the 7-Zip decoder, but neither 7zz nor 7z is in the image"; exit 1; }; \
+        "$sevenzip" l -slt /usr/share/maia/selftest/7z-member.7z | grep -q '^Path = maia-7z-selftest.txt' \
+            || { echo "maia: $sevenzip does not list the 7z self-test archive"; exit 1; }; \
+        "$sevenzip" x -so /usr/share/maia/selftest/7z-member.7z | grep -q 'Maia Mailguard self-test file' \
+            || { echo "maia: $sevenzip does not extract from the 7z self-test archive"; exit 1; }; \
+        echo "maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip ($sevenzip)"; \
+    else \
+        echo "maia: this maiad has no 7-Zip decoder; 7z, xz, lzma, zst and ISO files are left to ClamAV"; \
     fi; \
     perl -c /usr/local/sbin/maia-write-maiad-conf; \
     perl -c /usr/local/bin/maia-scan-probe; \

@@ -21,6 +21,9 @@ CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
 # A maia-scan image built with MAIA_BUILD_DCC=1, if there is one to test.
 SCAN_DCC_IMAGE=${SCAN_DCC_IMAGE:-}
+# A maia-scan image built from a Maia source whose maiad has the 7-Zip decoder,
+# if there is one to test.
+SCAN_7ZIP_IMAGE=${SCAN_7ZIP_IMAGE:-}
 MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
@@ -39,6 +42,7 @@ scan=maia-test-$kind-scan
 scan2=maia-test-$kind-scan2
 scan3=maia-test-$kind-scan3
 scan_dcc=maia-test-$kind-scan-dcc
+scan_7zip=maia-test-$kind-scan-7zip
 mx=maia-test-$kind-mx
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
@@ -62,7 +66,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -960,6 +964,19 @@ if [ "$kind" = maia-database ] && [ -n "$SCAN_DCC_IMAGE" ]; then
     fi
 fi
 
+# And, where an image was made from a Maia source with the 7-Zip decoder, a
+# filter from that image.
+sevenzip_tested=0
+if [ "$kind" = maia-database ] && [ -n "$SCAN_7ZIP_IMAGE" ]; then
+    if docker image inspect "$SCAN_7ZIP_IMAGE" >/dev/null 2>&1; then
+        sevenzip_tested=1
+        docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
+        docker run -d --name "$scan_7zip" --network "$net" "${scan_env[@]}" "$SCAN_7ZIP_IMAGE" >/dev/null
+    else
+        echo "note - there is no image $SCAN_7ZIP_IMAGE (its build failed or was left out), so the 7-Zip decoder is not tested"
+    fi
+fi
+
 scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
@@ -992,6 +1009,19 @@ if [ "$scan_up" = 1 ]; then
         ok "the license text of ClamAV's RAR support is in the image"
     else
         fail "the license text of ClamAV's RAR support is not in the image"
+    fi
+    # A maiad with the 7-Zip decoder needs the program and the $sevenzip
+    # setting; a maiad without it does not know that setting and would not
+    # start with a maiad.conf that has it.
+    if docker exec "$scan" sh -c '
+            if grep -q "^sub do_7zip" /var/lib/maia/maiad; then
+                { command -v 7zz || command -v 7z; } >/dev/null && grep -q "^[$]sevenzip" /etc/maia/maiad.conf
+            else
+                ! grep -q "^[$]sevenzip" /etc/maia/maiad.conf
+            fi'; then
+        ok "7-Zip and the \$sevenzip setting are there exactly for a maiad with the 7-Zip decoder"
+    else
+        fail "7-Zip, the \$sevenzip setting and this maiad do not go together"
     fi
 
     scan_log=$(docker logs "$scan" 2>&1)
@@ -1298,6 +1328,32 @@ SQL
             docker logs "$scan_dcc" 2>&1 | grep -i -e dcc | tail -n 8
         fi
         docker rm -f -v "$scan_dcc" >/dev/null 2>&1 || true
+    fi
+
+    # --- the 7-Zip decoder, in an image whose maiad has it ------------------------------
+    # The EICAR file again, this time compressed into an .lzma file. ClamAV
+    # does not open that format, so the message is only caught if maiad
+    # unpacks the attachment with 7-Zip before the scan.
+    if [ "$sevenzip_tested" = 1 ]; then
+        if wait_for_scan "$scan_7zip" \
+                && docker exec "$scan_7zip" grep -q '^sub do_7zip' /var/lib/maia/maiad; then
+            ok "a filter from the image with the 7-Zip decoder started"
+            docker exec "$sink" python /send-mail.py --host "$scan_7zip" --to "$admin" \
+                --kind lzma-virus --subject "Maia LZMA EICAR test" \
+                || fail "the message with the .lzma attachment could not be handed over"
+            lzma_caught() { [ "$(quarantined 'Maia LZMA EICAR test' "'V'")" = 1 ]; }
+            if wait_until 60 lzma_caught; then
+                ok "a virus inside an .lzma file, which ClamAV does not open, is found once maiad unpacks it with 7-Zip"
+            else
+                fail "the EICAR file inside an .lzma attachment was not found"
+                docker logs "$scan_7zip" 2>&1 | grep -i -e 7zip -e 7-zip -e sevenzip -e 'Decoding of' | tail -n 8
+            fi
+            if sink_subject "Maia LZMA EICAR test"; then fail "the message with the .lzma attachment was delivered"; else ok "that message was not delivered"; fi
+        else
+            fail "the filter from $SCAN_7ZIP_IMAGE did not start, or its maiad has no 7-Zip decoder"
+            docker logs "$scan_7zip" 2>&1 | tail -n 12
+        fi
+        docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates
