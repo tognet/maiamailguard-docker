@@ -2488,12 +2488,16 @@ if [ "$scan_up" = 1 ]; then
         else
             fail "SpamAssassin's dns_server: $out"
         fi
-        if docker logs "$dns_b" 2>&1 | grep -q 'maia-dns-direct-check.com'; then
+        # (logs read into a variable first: with pipefail, a grep -q that stops
+        # reading early makes "docker logs" fail)
+        dns_b_log=$(docker logs "$dns_b" 2>&1)
+        if grep -q 'maia-dns-direct-check.com' <<<"$dns_b_log"; then
             ok "SpamAssassin looks up a message's link at the resolver named"
         else
             fail "the link was not looked up at $dns_b_ip: $(docker logs "$dns_b" 2>&1 | tail -n 5)"
         fi
-        if docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))" | grep -q 'maia-dns-direct-check.com'; then
+        dns_a_log=$(docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))")
+        if grep -q 'maia-dns-direct-check.com' <<<"$dns_a_log"; then
             fail "SpamAssassin's lookup of the link also went through the container's resolver"
         else
             ok "past the container's resolver, which never saw it"
@@ -2515,7 +2519,7 @@ if [ "$scan_up" = 1 ]; then
                 -e MAIA_DELIVER_HOST=mail.example.com -e MAIA_MX_RBLS=zen.spamhaus.org "$MX_IMAGE" \
                 -c 'maia-mx-configure 2>&1 >/dev/null' 2>&1) || true
         if grep -q 'zen.spamhaus.org answers 127.255.255.254 to this container' <<<"$out" && grep -q 'MAIA_DNS_RESOLVERS' <<<"$out" \
-                && docker logs "$dns_b" 2>&1 | grep -q '2.0.0.127.zen.spamhaus.org'; then
+                && grep -q '2.0.0.127.zen.spamhaus.org' <<<"$(docker logs "$dns_b" 2>&1)"; then
             ok "the mail server asks the resolver it is given, and a refusal there names MAIA_DNS_RESOLVERS"
         else
             fail "the mail server with a refused resolver: $out"
