@@ -225,7 +225,24 @@ for target in "$host_ip" 127.0.0.1; do
         fail "the published port does not answer on $target:18080"
     fi
 done
+echo "     net.pf.filter_local: $(sysctl -n net.pf.filter_local 2>/dev/null || echo none)"
+echo "     pf's redirects for it:"
+pfctl -a 'cni-rdr/*' -s nat 2>/dev/null | show
+pfctl -s Anchors -v 2>/dev/null | grep -i cni | show
 podman rm -f maia-trial-published >/dev/null 2>&1
+# Published on 127.0.0.1 alone, as MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141 does
+# for a reverse proxy on the same host.
+podman run -d --name maia-trial-loopback --network maia-trial -p 127.0.0.1:18081:8080 "$tools" sh -c "$listen" >/dev/null 2>&1 \
+    || fail "a container with a port published on 127.0.0.1 would not start"
+sleep 3
+if got=$(nc -w 3 127.0.0.1 18081 </dev/null 2>&1) && [ "$got" = maia-trial-answer ]; then
+    ok "a port published on 127.0.0.1 alone answers there"
+else
+    echo "$got" | show
+    pfctl -a 'cni-rdr/*' -s nat 2>/dev/null | show
+    fail "a port published on 127.0.0.1 alone does not answer there"
+fi
+podman rm -f maia-trial-loopback >/dev/null 2>&1
 
 # --- 7. A named volume ---------------------------------------------------------------------
 note "7. A named volume"
