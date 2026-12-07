@@ -1,0 +1,71 @@
+#!/usr/bin/perl
+# maia-scan-dns-check: run once as the mail filter starts. It asks the test
+# entries of two DNS blocklists through the resolvers SpamAssassin uses, and
+# says in the log what came back. Blocklists refuse the big public resolvers,
+# and SpamAssassin's tests then quietly add nothing; this is where that shows.
+# It only reports: the filter starts whatever the answers are.
+#
+# The resolvers: those in MAIA_DNS_RESOLVERS, each asked directly as
+# SpamAssassin asks them; without any, this container's own resolver, which
+# is Docker's and forwards to what the host uses.
+#
+# Nothing is asked with MAIA_SA_LOCAL_TESTS_ONLY=1, where SpamAssassin runs no
+# network tests anyway.
+use strict;
+use warnings;
+use Net::DNS;
+
+exit 0 if ($ENV{MAIA_SA_LOCAL_TESTS_ONLY} // '0') =~ /^(1|yes|true|on)\z/i;
+
+# Each list's test entry is listed always. A refusal is an answer of its own.
+my @lists = (
+    { name => 'Spamhaus', entry => '2.0.0.127.zen.spamhaus.org',
+      refused => sub { $_[0] =~ /^127\.255\.255\./ } },
+    { name => 'URIBL', entry => '2.0.0.127.multi.uribl.com',
+      refused => sub { $_[0] eq '127.0.0.1' } },
+);
+
+my @named = split ' ', ($ENV{MAIA_DNS_RESOLVERS} // '');
+my @resolvers = @named
+    ? map { { label => "the resolver $_", nameservers => [$_] } } @named
+    : ({ label => "this container's resolver (the host's, through Docker)" });
+
+my $problems = 0;
+for my $r (@resolvers) {
+    my $res = Net::DNS::Resolver->new(
+        ($r->{nameservers} ? (nameservers => $r->{nameservers}) : ()),
+        udp_timeout => 3, tcp_timeout => 3, retry => 1, retrans => 1);
+    my @fine;
+    for my $list (@lists) {
+        my $reply = $res->send($list->{entry}, 'A');
+        if (!$reply) {
+            print STDERR "maia: DNS: $r->{label} does not answer (" . ($res->errorstring // 'no reply')
+                . "); SpamAssassin's network tests add nothing while it does not\n";
+            $problems++;
+            last;
+        }
+        my $rcode = $reply->header->rcode;
+        my @addresses = map { $_->address } grep { $_->type eq 'A' } $reply->answer;
+        if ($rcode eq 'NOERROR' && @addresses) {
+            if (my ($refusal) = grep { $list->{refused}->($_) } @addresses) {
+                print STDERR "maia: DNS: $list->{name} refuses $r->{label}: its test entry comes back as $refusal,\n"
+                    . "      which is a refusal and not a listing, most likely because the resolver is a\n"
+                    . "      public one. SpamAssassin's $list->{name} tests add nothing until the filter asks a\n"
+                    . "      resolver of your own: MAIA_DNS_RESOLVERS in .env (./maia-setup asks for it).\n";
+                $problems++;
+            } else {
+                push @fine, $list->{name};
+            }
+        } elsif ($rcode eq 'NXDOMAIN' || $rcode eq 'NOERROR') {
+            print STDERR "maia: DNS: $r->{label} says that $list->{name}'s test entry does not exist.\n"
+                . "      It is always listed ($list->{entry}), so this resolver does not pass the list on as it is.\n";
+            $problems++;
+        } else {
+            print STDERR "maia: DNS: $r->{label} answers $rcode for $list->{name}'s test entry $list->{entry}\n";
+            $problems++;
+        }
+    }
+    print STDERR "maia: DNS: $r->{label} reaches " . join(' and ', @fine) . " as it should\n"
+        if @fine == @lists;
+}
+exit 0;

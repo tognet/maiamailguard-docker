@@ -202,7 +202,7 @@ for rbl in $(printf '%s' "${MAIA_MX_RBLS:-}" | tr ',' ' '); do
                 *" 127.255.255."*)
                     warn "MAIA_MX_RBLS: $rbl_name answers ${rbl_test% } to this container, which is an error and not a listing."
                     warn "      It refuses the DNS resolver in use, most likely a public one, and blocks nothing until"
-                    warn "      this container is given a resolver of your own (examples/compose.override.yaml)."
+                    warn "      this container is given a resolver of your own: MAIA_DNS_RESOLVERS (./maia-setup asks for it)."
                     ;;
             esac
             ;;

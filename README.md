@@ -326,8 +326,8 @@ docker compose restart maia-scan maia-cron
   network of that kind, [DCC](#dcc), can be built in on your own host.
 - **A DNS resolver of your own.** SpamAssassin's blocklist tests are refused
   when asked through the big public resolvers, and then quietly add nothing.
-  [`examples/compose.override.yaml`](examples/compose.override.yaml) shows
-  where to name your resolver.
+  `maia-setup` asks for one; see
+  [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists).
 
 ### Updating
 
@@ -581,6 +581,7 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
 - **Mail:**
   [More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes) ·
   [Filtering from the first message](#filtering-from-the-first-message) ·
+  [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) ·
   [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) ·
   [A Bayes database for each account](#a-bayes-database-for-each-account) ·
   [Outgoing mail](#outgoing-mail)
@@ -730,8 +731,8 @@ there, and one folder holds everything that is yours.
   the checkout. `maia-setup` then finds two files that differ and asks which one
   to keep; the other becomes a backup.
 
-A network shared with a reverse proxy and a DNS resolver of your own are
-additions to `compose.yaml` itself; for those, copy
+A network shared with a reverse proxy is an addition to `compose.yaml`
+itself; for that, copy
 [`examples/compose.override.yaml`](examples/compose.override.yaml) next to it
 and keep what you need.
 
@@ -800,6 +801,58 @@ that a new installation filters without a visit to the settings:
 - **To start as upstream does,** with no domain and nothing filtered until you
   say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
 
+### DNS resolvers for the blocklists
+
+The mail filter's SpamAssassin, and the mail server when `MAIA_MX_RBLS` is
+set, look things up in DNS blocklists such as Spamhaus and URIBL. Those
+refuse questions that come through the big public resolvers (Google,
+Cloudflare, Quad9 and the like). SpamAssassin's tests then quietly add
+nothing, and at the SMTP door a list blocks nothing.
+
+Left alone, the containers ask Docker's resolver, which asks whatever the host
+uses. That is fine when the host uses a resolver of your own, but not when it
+uses the provider's or a public one. `MAIA_DNS_RESOLVERS` names resolvers
+that the filter and the mail server ask instead, whatever the host uses:
+
+```
+MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54
+```
+
+- **`maia-setup` asks for it** on a host that runs the filter or the mail
+  server. It shows what the host uses now, and says so when that is a public
+  resolver.
+- **How it is used:**
+  - `maia-setup` writes `compose.dns.yaml` into your folder, with a `dns:`
+    list for `maia-scan` and `maia-mx`, and adds the file to `COMPOSE_FILE`.
+    Docker's resolver then sends every name outside Maia's own network to
+    these resolvers and leaves the host's out.
+  - The filter's SpamAssassin also asks them itself, without going through
+    Docker (its `dns_server` setting).
+  - Maia's container names, `maia-database` among them, still resolve as
+    before.
+- **Change it in `.env` and run `./maia-setup` again,** which rewrites
+  `compose.dns.yaml`, or takes it out when the setting is empty. Then
+  `docker compose up -d`. Without `maia-setup`, write such a file yourself:
+
+  ```yaml
+  services:
+    maia-scan:
+      dns: ["192.0.2.53"]
+    maia-mx:
+      dns: ["192.0.2.53"]
+  ```
+- **A resolver on the Docker host itself** that listens on `127.0.0.1` only
+  works when the setting is left empty; Docker then forwards to it. It cannot
+  be named here, because inside a container `127.0.0.1` is the container. To
+  name it, have it listen on an address the containers can reach, such as the
+  host's own address, and let the containers' network (`10.25.25.0/24`, or
+  `MAIA_NETWORK_SUBNET`) ask it.
+- **The filter checks at its start.** It asks the test entries of Spamhaus
+  and URIBL through the resolvers it uses and says in its log whether they
+  answer as they should. If a resolver does not answer, or a list refuses it,
+  the log says which one. That goes for an empty setting too:
+  `docker compose logs maia-scan | grep 'maia: DNS'`.
+
 ### Blocklists at the SMTP door
 
 `MAIA_MX_RBLS` names DNS blocklists for Postfix to ask about every server that
@@ -819,9 +872,8 @@ MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net
   server. Each list becomes a `reject_rbl_client` in Postfix's
   `smtpd_client_restrictions`, in the order given.
 - **It needs a DNS resolver of your own.** Most blocklists refuse questions
-  that come through the big public resolvers. Name your resolver for
-  `maia-mx` first, as
-  [`examples/compose.override.yaml`](examples/compose.override.yaml) shows.
+  that come through the big public resolvers. Name yours first, in
+  [`MAIA_DNS_RESOLVERS`](#dns-resolvers-for-the-blocklists).
 - **Which answers count.** A list answers with an address such as
   `127.0.0.2`, and Postfix takes any answer for "listed" unless told which
   ones count. Some lists also answer with error codes: Spamhaus says
@@ -1249,6 +1301,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
 | `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
 | `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
+| `MAIA_DNS_RESOLVERS` | | Read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
 | `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
 | `MAIA_SCAN_PROCESSES` | `8` | The filter's process count; Postfix hands it one message fewer at a time. The same number as on the filter's host |
@@ -1378,7 +1431,8 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
 | `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
-| `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests |
+| `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests, and the check of the DNS blocklists at the start |
+| `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
 | `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |

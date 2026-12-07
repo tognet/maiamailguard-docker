@@ -49,6 +49,8 @@ scan_7zip=maia-test-$kind-scan-7zip
 scan_bayes=maia-test-$kind-scan-bayes
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
+dns_a=maia-test-$kind-dns-a
+dns_b=maia-test-$kind-dns-b
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
 # hosts would be.
@@ -71,7 +73,8 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$web_fork" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$web_fork" \
+        "$dns_a" "$dns_b" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -2275,6 +2278,125 @@ if [ "$scan_up" = 1 ]; then
                 fail "MAIA_MX_RBLS='$bad' stopped the start without naming the setting: $out"
             fi
         done
+    fi
+
+    # --- DNS resolvers of your own (MAIA_DNS_RESOLVERS) ------------------------------
+    # Two stub resolvers on the test network, which print every question they
+    # get: A answers the blocklists' test entries as listed, B with the lists'
+    # refusals. whoami.maia-test tells which one answered. Neither knows any
+    # other name, so a name only the host's resolvers know does not resolve
+    # through them.
+    if [ "$kind" = maia-database ]; then
+        note "DNS resolvers of your own for the filter and the mail server"
+        for stub in "$dns_a good 192.0.2.10" "$dns_b refuse 192.0.2.11"; do
+            read -r name mode whoami <<<"$stub"
+            docker run -d --name "$name" --network "$net" --entrypoint perl \
+                -e STUB_MODE="$mode" -e STUB_ADDRESS="$whoami" \
+                -v "$root/tests/dns-stub.pl:/usr/local/bin/dns-stub.pl:ro" \
+                "$SCAN_IMAGE" /usr/local/bin/dns-stub.pl >/dev/null
+        done
+        sleep 2
+        dns_a_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$dns_a")
+        dns_b_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$dns_b")
+        # in_dns OPTIONS... -- COMMAND...: a filter container whose Docker
+        # resolver sends what it does not know itself to stub A, as Compose's
+        # "dns:" in compose.dns.yaml has it.
+        in_dns() {
+            local options=()
+            while [ "$1" != -- ]; do options+=("$1"); shift; done
+            shift
+            docker run --rm --network "$net" --dns "$dns_a_ip" "${options[@]}" --entrypoint "$1" "$SCAN_IMAGE" "${@:2}" 2>&1
+        }
+        if [ "$(in_dns -- getent hosts whoami.maia-test | awk '{print $1}')" = 192.0.2.10 ]; then
+            ok "with dns: set, a name outside Maia's network is asked of the resolver named"
+        else
+            fail "with dns: set, whoami.maia-test: $(in_dns -- getent hosts whoami.maia-test)"
+        fi
+        if [ -n "$(in_dns -- getent hosts "$db")" ]; then
+            ok "and the database's container name still resolves"
+        else
+            fail "with dns: set, the database's name $db does not resolve"
+        fi
+        if docker run --rm --network "$net" --entrypoint getent "$SCAN_IMAGE" hosts github.com >/dev/null 2>&1; then
+            if in_dns -- getent hosts github.com >/dev/null; then
+                fail "with dns: set, a name only the host's resolvers know still resolves"
+            else
+                ok "and the host's resolvers are left out: a name only they know does not resolve"
+            fi
+        else
+            echo "skip - github.com does not resolve on this machine at all; the host's resolvers cannot be told apart"
+        fi
+        # The check at the filter's start.
+        out=$(in_dns -- maia-scan-dns-check)
+        if grep -q "this container's resolver (the host's, through Docker) reaches Spamhaus and URIBL as it should" <<<"$out"; then
+            ok "the start-time check, with no resolvers named: the container's resolver reaches both lists"
+        else
+            fail "the start-time check through the container's resolver: $out"
+        fi
+        out=$(in_dns -e MAIA_DNS_RESOLVERS="$dns_b_ip" -- maia-scan-dns-check)
+        if grep -q "Spamhaus refuses the resolver $dns_b_ip: its test entry comes back as 127.255.255.254" <<<"$out" \
+                && grep -q "URIBL refuses the resolver $dns_b_ip: its test entry comes back as 127.0.0.1" <<<"$out" \
+                && grep -q 'MAIA_DNS_RESOLVERS in .env' <<<"$out"; then
+            ok "a resolver the lists refuse is named in the log, with what to do"
+        else
+            fail "the start-time check with a refused resolver: $out"
+        fi
+        out=$(in_dns -e MAIA_DNS_RESOLVERS="$dns_a_ip 192.0.2.1" -- maia-scan-dns-check)
+        if grep -q "the resolver $dns_a_ip reaches Spamhaus and URIBL as it should" <<<"$out" \
+                && grep -q "the resolver 192.0.2.1 does not answer" <<<"$out"; then
+            ok "each resolver named is checked: one that answers well, one that does not answer"
+        else
+            fail "the start-time check with two resolvers: $out"
+        fi
+        out=$(in_dns -e MAIA_DNS_RESOLVERS=192.0.2.1 -e MAIA_SA_LOCAL_TESTS_ONLY=1 -- maia-scan-dns-check)
+        if [ -z "$out" ]; then ok "with SpamAssassin's network tests off, nothing is checked"; else fail "checked with network tests off: $out"; fi
+        # SpamAssassin asks the resolvers in MAIA_DNS_RESOLVERS itself: a link
+        # in a message is looked up at stub B, past the container's resolver
+        # (stub A). Its Bayes data is still in the database, found by name.
+        before_a=$(docker logs "$dns_a" 2>&1 | wc -l)
+        out=$(printf '%s\n' 'From: sender@example.com' 'To: recipient@example.com' 'Subject: links' '' \
+                'See https://maia-dns-direct-check.com/page for more.' \
+            | docker run -i --rm --network "$net" --dns "$dns_a_ip" "${scan_env[@]}" -e MAIA_DNS_RESOLVERS="$dns_b_ip" \
+                "$SCAN_IMAGE" sh -c "cat /etc/spamassassin/10_maia_dns.cf; $as_maia spamassassin -t -D bayes,dns 2>&1 >/dev/null | grep -i -e 'bayes: .*connect' -e 'dns: .*nameserver' | head -n 5; $as_maia sa-learn --dump magic | head -n 2" 2>&1)
+        echo "$out" | sed 's/^/     /' | head -n 14
+        if grep -q "^dns_server $dns_b_ip:53\$" <<<"$out" && grep -q "SpamAssassin asks these DNS resolvers itself: $dns_b_ip" <<<"$out"; then
+            ok "MAIA_DNS_RESOLVERS becomes SpamAssassin's dns_server, and the start says so"
+        else
+            fail "SpamAssassin's dns_server: $out"
+        fi
+        if docker logs "$dns_b" 2>&1 | grep -q 'maia-dns-direct-check.com'; then
+            ok "SpamAssassin looks up a message's link at the resolver named"
+        else
+            fail "the link was not looked up at $dns_b_ip: $(docker logs "$dns_b" 2>&1 | tail -n 5)"
+        fi
+        if docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))" | grep -q 'maia-dns-direct-check.com'; then
+            fail "SpamAssassin's lookup of the link also went through the container's resolver"
+        else
+            ok "past the container's resolver, which never saw it"
+        fi
+        if grep -q 'non-token data: nspam' <<<"$out"; then
+            ok "and SpamAssassin still reaches its Bayes data in the database by the database's name"
+        else
+            fail "SpamAssassin's Bayes data in the database, with resolvers named: $out"
+        fi
+        out=$(docker run --rm --network none "${scan_env[@]}" -e MAIA_DNS_RESOLVERS=127.0.0.1 "$SCAN_IMAGE" true 2>&1) && status=0 || status=$?
+        if [ "$status" != 0 ] && grep -q 'MAIA_DNS_RESOLVERS.*loopback' <<<"$out"; then
+            ok "a loopback address in MAIA_DNS_RESOLVERS stops the filter, with the reason"
+        else
+            fail "MAIA_DNS_RESOLVERS=127.0.0.1: exit $status, $out"
+        fi
+        # The mail server, given the refused resolver the way compose.dns.yaml gives it.
+        out=$(docker run --rm --network "$net" --dns "$dns_b_ip" --entrypoint sh \
+                -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+                -e MAIA_DELIVER_HOST=mail.example.com -e MAIA_MX_RBLS=zen.spamhaus.org "$MX_IMAGE" \
+                -c 'maia-mx-configure 2>&1 >/dev/null' 2>&1) || true
+        if grep -q 'zen.spamhaus.org answers 127.255.255.254 to this container' <<<"$out" && grep -q 'MAIA_DNS_RESOLVERS' <<<"$out" \
+                && docker logs "$dns_b" 2>&1 | grep -q '2.0.0.127.zen.spamhaus.org'; then
+            ok "the mail server asks the resolver it is given, and a refusal there names MAIA_DNS_RESOLVERS"
+        else
+            fail "the mail server with a refused resolver: $out"
+        fi
+        docker rm -f "$dns_a" "$dns_b" >/dev/null 2>&1 || true
     fi
 
     docker run -d --name "$scan2" --network "$net" --ip "$scan2_ip" "${scan_env[@]}" \

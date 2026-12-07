@@ -1,0 +1,46 @@
+#!/usr/bin/perl
+# A DNS resolver for the tests, which answers a few names and refuses to know
+# any other, and prints every question it is asked, with who asked:
+#   query NAME TYPE from ADDRESS
+#
+#   STUB_MODE=good    the blocklists' test entries come back listed
+#   STUB_MODE=refuse  they come back as the blocklists' refusals
+#   STUB_ADDRESS      what whoami.maia-test answers, so that a test can tell
+#                     which resolver a container asked
+#   STUB_PORT         53 unless set
+use strict;
+use warnings;
+use Net::DNS;
+use Net::DNS::Nameserver;
+
+$| = 1;
+my $mode = $ENV{STUB_MODE} // 'good';
+my $whoami = $ENV{STUB_ADDRESS} // '192.0.2.10';
+my %answers = (
+    good => { '2.0.0.127.zen.spamhaus.org' => '127.0.0.2', '2.0.0.127.multi.uribl.com' => '127.0.0.14' },
+    refuse => { '2.0.0.127.zen.spamhaus.org' => '127.255.255.254', '2.0.0.127.multi.uribl.com' => '127.0.0.1' },
+);
+die "STUB_MODE must be good or refuse\n" unless $answers{$mode};
+
+sub reply {
+    my ($qname, $qclass, $qtype, $peerhost) = @_;
+    print "query $qname $qtype from $peerhost\n";
+    my $name = lc $qname;
+    my $address = $name eq 'whoami.maia-test' ? $whoami : $answers{$mode}{$name};
+    if (defined $address && $qtype eq 'A') {
+        return ('NOERROR', [Net::DNS::RR->new("$qname 60 A $address")], [], [], { aa => 1 });
+    }
+    return ('NOERROR', [], [], [], { aa => 1 }) if defined $address;
+    return ('NXDOMAIN', [], [], [], { aa => 1 });
+}
+
+my $server = Net::DNS::Nameserver->new(
+    LocalAddr => ['0.0.0.0'], LocalPort => $ENV{STUB_PORT} // 53,
+    ReplyHandler => \&reply, Verbose => 0) or die "the stub resolver could not start\n";
+print "stub resolver ($mode) is listening\n";
+if ($server->can('start_server')) {
+    $server->start_server(3600);
+    sleep 3600;
+} else {
+    $server->main_loop;
+}

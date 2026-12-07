@@ -56,7 +56,8 @@ MAIA_DELIVER_HOST MAIA_DELIVER_PORT MAIA_MESSAGE_SIZE_LIMIT MAIA_MX_RBLS
 MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METHOD MAIA_IMAP_HOST
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
-MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR"
+MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR
+MAIA_DNS_RESOLVERS"
 is_managed() {
     for _m in $managed; do
         [ "$_m" = "$1" ] && return 0
@@ -232,6 +233,45 @@ ok_memory() {
         *) return 0 ;;
     esac
     problem="'$1' is not an amount of memory such as 4G or 2800M (0 for no ceiling)."
+    return 1
+}
+# DNS resolvers for the filter and the mail server: IP addresses, separated
+# by spaces. A loopback address inside a container is the container itself.
+ok_resolvers() {
+    for _r in $1; do
+        case "$_r" in
+            *[!0-9A-Fa-f.:]* | *.*:* | :*:*.* | . | :)
+                problem="'$_r' is not an IP address such as 192.0.2.53."
+                return 1 ;;
+            127.* | ::1 | 0:0:0:0:0:0:0:1)
+                problem="'$_r' is a loopback address. Inside the containers it is the container itself, not this host. Give the resolver's address on the network instead; a resolver on this host has to listen on an address the containers can reach."
+                return 1 ;;
+            *.*.*.* | *:*) ;;
+            *)
+                problem="'$_r' is not an IP address such as 192.0.2.53."
+                return 1 ;;
+        esac
+    done
+}
+# The nameservers this host uses: those in /etc/resolv.conf, or, behind
+# systemd-resolved's stub, the ones it forwards to. (MAIA_SETUP_RESOLV_CONF
+# and MAIA_SETUP_RESOLVED_CONF stand in for the two files in the tests.)
+host_resolvers() {
+    _conf=${MAIA_SETUP_RESOLV_CONF:-/etc/resolv.conf}
+    _ns=$(awk '$1 == "nameserver" { printf "%s ", $2 }' "$_conf" 2>/dev/null)
+    if [ "$_ns" = "127.0.0.53 " ]; then
+        _ns=$(awk '$1 == "nameserver" { printf "%s ", $2 }' "${MAIA_SETUP_RESOLVED_CONF:-/run/systemd/resolve/resolv.conf}" 2>/dev/null)
+    fi
+    printf '%s' "${_ns% }"
+}
+# The big public resolvers, which the blocklists refuse.
+public_resolver() {
+    case "$1" in
+        8.8.8.8 | 8.8.4.4 | 2001:4860:4860::8888 | 2001:4860:4860::8844 | \
+        1.1.1.1 | 1.0.0.1 | 2606:4700:4700::1111 | 2606:4700:4700::1001 | \
+        9.9.9.9 | 149.112.112.112 | 2620:fe::fe | 2620:fe::9 | \
+        208.67.222.222 | 208.67.220.220 | 94.140.14.14 | 94.140.15.15) return 0 ;;
+    esac
     return 1
 }
 ok_processes() {
@@ -875,6 +915,34 @@ if here mx; then
     fi
 fi
 
+# DNS resolvers: the filter's SpamAssassin and the mail server's MAIA_MX_RBLS
+# ask DNS blocklists, which refuse the big public resolvers. Named here, they
+# are asked directly (compose.dns.yaml and SpamAssassin's dns_server), whatever
+# this host uses.
+if here mx || here scan; then
+    _host_ns=$(host_resolvers)
+    _public=""
+    _loop=""
+    for _r in $_host_ns; do
+        if public_resolver "$_r"; then _public="$_public $_r"; fi
+        case "$_r" in 127.* | ::1) _loop="$_loop $_r" ;; esac
+    done
+    if [ -z "$_host_ns" ]; then
+        _about="What this host uses could not be read."
+    elif [ -n "$_public" ]; then
+        _about="This host uses: $_host_ns. Of these,${_public} is a public resolver that the blocklists refuse: left empty, the blocklist tests add nothing. Name a resolver of your own here."
+    elif [ -n "$_loop" ]; then
+        _about="This host uses a resolver on this host itself ($_host_ns). Left empty, the containers reach it through Docker. It cannot be named here as ${_loop# }, which inside a container is the container; to name it, have it listen on an address the containers can reach and let the containers' network (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed) ask it."
+    else
+        _about="This host uses: $_host_ns. Left empty, the filter and the mail server ask those too, through Docker."
+    fi
+    ask MAIA_DNS_RESOLVERS ok_resolvers "" "DNS resolvers for the blocklists" "The mail filter and the mail server look up senders and links in DNS blocklists (Spamhaus, URIBL and others). Those refuse questions that come through the big public resolvers (Google, Cloudflare, Quad9 and the like), and then quietly add nothing.
+
+Name one or more resolvers of your own by IP address, separated by spaces: the filter and the mail server then ask them directly, whatever this host uses. Leave it empty to use what this host uses.
+
+$_about"
+fi
+
 # The filter's memory, and how many messages it works on at once. The filter
 # is the container that holds ClamAV's signatures and unpacks whatever the
 # Internet sends, so it gets a ceiling, and the number of messages at a time
@@ -1204,12 +1272,19 @@ settle MAIA_DIR ok_dir "$default_dir"
 # other file that is in use (a compose.override.yaml, files of your own) stays.
 compose_files=compose.yaml
 [ "$publish" = 1 ] && compose_files="$compose_files:compose.multihost.yaml"
+# compose.dns.yaml, in your folder: the resolvers named for the filter and the
+# mail server. maia-setup writes it, and takes it out again when none are named.
+dns_file=""
+if { here mx || here scan; } && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
+    dns_file=$(get MAIA_DIR)/compose.dns.yaml
+    compose_files="$compose_files:$dns_file"
+fi
 _extra=""
 if has_cli COMPOSE_FILE; then _extra=$(cli COMPOSE_FILE); elif has_old COMPOSE_FILE; then _extra=$(old COMPOSE_FILE); fi
 _had_override=0
 for _f in $(printf '%s' "$_extra" | tr ':' ' '); do
     case "$_f" in
-        compose.yaml | compose.multihost.yaml) ;;
+        compose.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
         compose.override.yaml) _had_override=1 ;;
         *) compose_files="$compose_files:$_f" ;;
     esac
@@ -1299,7 +1374,8 @@ write_env() {
             line MAIA_DELIVER_PORT
             echo "# Largest message accepted."
             line MAIA_MESSAGE_SIZE_LIMIT
-            echo "# DNS blocklists, separated by spaces; they need a DNS resolver of your own."
+            echo "# DNS blocklists, separated by spaces; they need a resolver of your own,"
+            echo "# MAIA_DNS_RESOLVERS below."
             line MAIA_MX_RBLS
             if ! here scan; then
                 echo "# The host that runs the mail filter."
@@ -1318,6 +1394,9 @@ write_env() {
             echo "# The process count of the filter this mail server feeds; it hands over one fewer."
         fi
         line MAIA_SCAN_PROCESSES
+        echo "# DNS resolvers the filter and the mail server ask directly, for the"
+        echo "# blocklists; empty: what this host uses. Written to compose.dns.yaml."
+        line MAIA_DNS_RESOLVERS
     fi
     if here web || here cron || here database; then
         echo
@@ -1550,6 +1629,31 @@ keep_backup() {
     chmod 600 "$backup" 2>/dev/null || true
     say "$2 is kept as $backup"
 }
+# compose.dns.yaml first: COMPOSE_FILE in the new .env names it, so Docker
+# Compose stops at once without it.
+old_dns_file=$(get MAIA_DIR)/compose.dns.yaml
+if [ -n "$dns_file" ]; then
+    _new_dns=$(
+        echo "# Written by maia-setup from MAIA_DNS_RESOLVERS in .env; it is replaced at"
+        echo "# every run, so change the resolvers there. The mail filter and the mail"
+        echo "# server ask these resolvers for every name outside Maia's own network,"
+        echo "# whatever this host uses; Maia's container names still resolve."
+        echo "services:"
+        for _s in maia-scan maia-mx; do
+            echo "  $_s:"
+            echo "    dns:"
+            for _r in $(get MAIA_DNS_RESOLVERS); do echo "      - \"$_r\""; done
+        done
+    )
+    if [ ! -f "$dns_file" ] || [ "$_new_dns" != "$(cat "$dns_file")" ]; then
+        mkdir -p "$(dirname "$dns_file")" 2>/dev/null
+        printf '%s\n' "$_new_dns" >"$dns_file.new" 2>/dev/null && mv -f "$dns_file.new" "$dns_file" \
+            || die "could not write $dns_file, which COMPOSE_FILE would name; nothing else was changed"
+        say "The resolvers for the filter and the mail server are in $dns_file"
+    fi
+elif [ -f "$old_dns_file" ] && head -n 1 "$old_dns_file" | grep -q '^# Written by maia-setup'; then
+    rm -f "$old_dns_file" && say "No resolvers are named any more: $old_dns_file is removed"
+fi
 if [ "$changed" = 1 ]; then
     if [ "$target" != "$env_link" ]; then
         _folder=$(dirname "$target")
