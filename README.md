@@ -46,7 +46,9 @@ care of by themselves.
   (sales@, billing@, abuse@) share one quarantine and one allow/block list,
   while each address keeps its own filtering settings.
 - **Users train the filter.** Confirming a message as spam or rescuing it as
-  legitimate trains the site-wide Bayes database, so everyone benefits.
+  legitimate trains the site-wide Bayes database, so everyone benefits. New:
+  each account can also build a Bayes database of its own, which takes over
+  for that user's mail once it has learned enough.
 
 **For the person running it**
 
@@ -580,6 +582,7 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
   [More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes) ·
   [Filtering from the first message](#filtering-from-the-first-message) ·
   [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) ·
+  [A Bayes database for each account](#a-bayes-database-for-each-account) ·
   [Outgoing mail](#outgoing-mail)
 - **Web interface:**
   [The web interface on port 6141](#the-web-interface-on-port-6141) ·
@@ -841,6 +844,48 @@ MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net
   mail.
 
 Unset, as it is after `maia-setup`, no blocklist is asked at the door.
+
+### A Bayes database for each account
+
+Bayes learns which words and phrases mark a site's spam. Out of the box there
+is one Bayes database for the whole site. With
+
+```
+MAIA_PER_USER_BAYES=1
+```
+
+each account also builds one of its own, so the filter learns what one person
+considers spam, not only what the site as a whole does.
+
+- **The site-wide database is used until an account's own has learned
+  enough:** 200 legitimate and 200 spam messages, SpamAssassin's own
+  minimums. From then on that account's mail is scored with its own
+  database. The filter's log names the database used for each recipient.
+- **Both keep learning.** What SpamAssassin learns from a message by itself,
+  and what a user confirms as spam or rescues as legitimate, is taught to the
+  site-wide database and to that account's own.
+- **Users can see how far theirs has got.** Their statistics page has a line
+  "Personal spam filter: learning", with the counts so far, or "active".
+  Administrators see it on each account's page.
+- **Looked after with the rest.** The nightly Bayes expiry covers every
+  account's database. Deleting an account deletes its database. Merging one
+  account into another moves the database over, if the other account has
+  none of its own yet; otherwise it is discarded.
+- **What it costs.** A message for several accounts is scanned once for each
+  Bayes database it is scored with, instead of once. Each account's database
+  can grow as large as the site-wide one; all of them are kept in the Maia
+  database.
+- **It needs Bayes kept in the database,** as it is by default. With
+  `MAIA_BAYES_SQL=0` the setting is ignored, and the log says so.
+- **Every host the same.** On [several hosts](#running-part-of-it-or-on-several-hosts),
+  set it alike in each host's `.env`: the filter scores with it, `maia-cron`
+  teaches with it, and the web interface shows the statistics line with it.
+- **Switching it off** later leaves the accounts' databases in place, unused;
+  switched on again, they carry on where they stopped.
+- If you changed SpamAssassin's `bayes_min_ham_num` or `bayes_min_spam_num`
+  in your own `local.cf`, put the same numbers in
+  `/opt/maia/web/config.local.php` as `$bayes_min_ham_num` and
+  `$bayes_min_spam_num`, so the statistics page counts towards them.
 
 ### Outgoing mail
 
@@ -1249,6 +1294,7 @@ Also:
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
 | `MAIA_ADMIN_TOOLS` | `0` | `1` makes `admin/configtest.php` reachable |
+| `MAIA_PER_USER_BAYES` | `0` | `1` shows users how far their own Bayes database has learned; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_WEB_LISTEN` | `127.0.0.1:8080` | Read by Docker Compose: where the plain HTTP port is published on the host |
 | `MAIA_WEB_HTTPS_LISTEN` | `127.0.0.1:6141` (`0.0.0.0:6141` in `.env.example`) | Read by Docker Compose: where the HTTPS port is published on the host |
 
@@ -1289,6 +1335,7 @@ The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 | `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one |
 | `MAIA_TXREP_SQL` | `1` | Keep SpamAssassin's sender reputation (TxRep) in the Maia database; `0` switches TxRep off |
 | `MAIA_TXREP_EXPIRE_DAYS` | `120` | Senders not seen for this many days are removed from the reputation table, once a week; `0` for never |
+| `MAIA_PER_USER_BAYES` | `0` | `1` teaches confirmed mail to each account's own Bayes database too; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl` |
 | `MAIA_AUTH_METHOD`, `MAIA_ADDRESS_REWRITING_TYPE`, `MAIA_ROUTING_DOMAIN` | | Same values as maia-web's main instance |
 | `MAIA_KEY_FILE` | | Only if the filter stores mail encrypted |
@@ -1329,6 +1376,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
 | `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
+| `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests |
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |

@@ -55,6 +55,15 @@ $base_url =~ s{/+\z}{} if defined $base_url;
 warn "maia: MAIA_BASE_URL is not set; links in digest mails will point to http://example.com/\n"
     unless defined $base_url || $filter;
 
+# A Bayes database for each account (MAIA_PER_USER_BAYES): with it,
+# process-quarantine.pl teaches what users confirm to the account's own
+# database too. It lives in the SQL Bayes tables, so it needs MAIA_BAYES_SQL.
+my $per_user_bayes = env_bool('MAIA_PER_USER_BAYES', 0);
+if ($per_user_bayes && !env_bool('MAIA_BAYES_SQL', 1)) {
+    print STDERR "maia: MAIA_PER_USER_BAYES is ignored: a Bayes database for each account needs MAIA_BAYES_SQL\n";
+    $per_user_bayes = 0;
+}
+
 my %set = (
     dsn                    => perl_quote($dsn),
     username               => perl_quote($db_user),
@@ -70,6 +79,7 @@ my %set = (
     key_file               => perl_quote(env_value('MAIA_KEY_FILE')),
     base_url               => perl_quote(defined $base_url ? $base_url : 'http://example.com/'),
     template_dir           => perl_quote('/var/lib/maia/templates/'),
+    sa_per_user_bayes      => ($per_user_bayes ? 1 : 0),
 );
 
 open(my $in, '<', $template) or die "maia: cannot read $template: $!\n";

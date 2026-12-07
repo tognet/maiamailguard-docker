@@ -74,6 +74,10 @@ die "maia: MAIA_SCAN_BIND ('$bind') is not an IP address\n" unless $bind =~ /^[0
 my $processes = env_integer('MAIA_SCAN_PROCESSES', 8);
 die "maia: MAIA_SCAN_PROCESSES must be at least 1\n" if $processes < 1;
 my $log_level = env_integer('MAIA_SCAN_LOG_LEVEL', 1);
+
+# A Bayes database for each account (MAIA_PER_USER_BAYES). It lives in the SQL
+# Bayes tables, so it needs MAIA_BAYES_SQL; maia-write-conf says so in the log.
+my $per_user_bayes = env_bool('MAIA_PER_USER_BAYES', 0) && env_bool('MAIA_BAYES_SQL', 1);
 die "maia: MAIA_SCAN_LOG_LEVEL must be between 0 and 5\n" if $log_level > 5;
 
 # --- build the file -----------------------------------------------------------------
@@ -132,6 +136,10 @@ my @lines = (
     '# 1 = SpamAssassin runs no tests that need the network (DNS blocklists,',
     '# Razor); for hosts without a resolver of their own.',
     '$sa_local_tests_only = ' . (env_bool('MAIA_SA_LOCAL_TESTS_ONLY', 0) ? 1 : 0) . ';',
+    '',
+    '# 1 = each account has a Bayes database of its own, used for its mail once',
+    '# it has learned enough (MAIA_PER_USER_BAYES).',
+    '$sa_per_user_bayes = ' . ($per_user_bayes ? 1 : 0) . ';',
 );
 if (@local_domains) {
     push @lines, '',

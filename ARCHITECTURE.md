@@ -268,7 +268,7 @@ container's `TZ`):
 | Every 5 minutes | `send-quarantine-digests.pl` | Sends the quarantine digests that are due |
 | Every hour | `stats-snapshot.pl` | Records the statistics the web interface charts |
 | 05:10 every night | `expire-quarantine-cache.pl` | Removes old mail from the quarantine |
-| 05:22 every night | `maiadbtool.pl --expire-bayes` | Removes old Bayes data |
+| 05:22 every night | `maiadbtool.pl --expire-bayes` | Removes old Bayes data, from each account's own database too, and the databases of deleted accounts |
 | Tuesdays and Fridays, 08:30 | `send-quarantine-reminders.pl` | Reminds people of mail waiting in their quarantine |
 | Sundays, 04:37 | `maia-txrep-expire.pl` | Removes senders not seen for 120 days from SpamAssassin's reputation table |
 
