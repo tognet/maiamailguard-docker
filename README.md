@@ -1495,6 +1495,17 @@ signature download, and sends the EICAR test to port 25; it runs only when
 started by hand (Actions, "build", "Run
 workflow").
 
+Some tests check a fix or a feature that an older Maia source does not have.
+On such a source they are left out with a note, and listed again at the end
+of the run, so that any Maia commit can be tested by hand (Actions, "build",
+"Run workflow", with a Maia commit). For the pinned source, which has
+everything, a test left out counts as a failure (`MAIA_TESTS_STRICT=1`).
+
+The Maia fork runs the same build and tests on its own pull requests into
+`maiad-hardening`, and on each merge into it, by calling this repository's
+workflow with its commit. Strictly, too: a Maia change that loses something a
+test looks for fails there.
+
 ### Planned
 
 - Published images. `maia-setup` and `compose.yaml` will then be delivered
