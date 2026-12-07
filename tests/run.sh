@@ -1031,6 +1031,11 @@ cat >"$own/spamassassin/local.cf" <<'CF'
 header   MAIA_TEST_OWN_RULE Subject =~ /Maia GTUBE test/
 describe MAIA_TEST_OWN_RULE A rule from the administrator's own local.cf
 score    MAIA_TEST_OWN_RULE 0.1
+# U+3400 in UTF-8: SpamAssassin's rules see it only if a GB18030 text that
+# holds it was decoded in full.
+body     MAIA_TEST_GB18030 /\xe3\x90\x80/
+describe MAIA_TEST_GB18030 A rarer ideograph from a text in GB18030
+score    MAIA_TEST_GB18030 0.1
 CF
 # Beside it, the three kinds of file a rule set of one's own can consist of: a
 # plugin (.pm), the line that loads it (.pre), and a rule that needs it (.cf).
@@ -1229,6 +1234,65 @@ SQL
     else
         fail "the rule that needs the folder's own plugin did not fire (count: $own_plugin)"
         docker logs "$scan" 2>&1 | grep -i -e MaiaTestPlugin -e 'lint' | tail -n 5
+    fi
+
+    # --- Chinese text in GB18030 -------------------------------------------------
+    # Subject and body hold the euro sign and U+3400, which GBK lacks: right
+    # only with Encode::HanExtra, which maiad loads itself and SpamAssassin is
+    # given by the image's maia-encodings.pre.
+    gb_subject="价格 € 㐀 Maia GB18030 test"
+    lmtp --kind gb18030-spam --subject "$gb_subject" || fail "the GB18030 message could not be handed over"
+    gb_stored() {
+        case "$db_type" in
+            pgsql) echo "SELECT encode(convert_to(subject, 'UTF8'), 'hex') FROM maia_mail WHERE subject LIKE '%Maia GB18030 test';" ;;
+            *)     echo "SELECT LOWER(HEX(subject)) FROM maia_mail WHERE subject LIKE '%Maia GB18030 test';" ;;
+        esac | sql | tr -d '[:space:]'
+    }
+    gb_want=$(printf '%s' "$gb_subject" | od -An -tx1 | tr -d ' \n')
+    gb_there() { [ -n "$(gb_stored)" ]; }
+    if wait_until 60 gb_there && [ "$(gb_stored)" = "$gb_want" ]; then
+        ok "a subject in GB18030 is stored as written, euro sign and rarer ideograph included"
+    else
+        fail "the GB18030 subject is stored as '$(gb_stored)', expected '$gb_want'"
+    fi
+    gb_rule=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules r ON r.id = t.rule_id
+                     JOIN maia_mail m ON m.id = t.mail_id
+                    WHERE r.rule_name = 'MAIA_TEST_GB18030' AND m.subject LIKE '%Maia GB18030 test';" | sql | tr -d '[:space:]')
+    if [ "$gb_rule" = 1 ]; then
+        ok "SpamAssassin's rules saw the GB18030 body decoded in full (a rule for U+3400 fired)"
+    else
+        fail "the rule for U+3400 did not fire on the GB18030 message (count: $gb_rule)"
+    fi
+    # The same message by SpamAssassin's own command, in the filter, with this
+    # image's settings and without maia-encodings.pre: is it the image's plugin
+    # that makes the difference, or would SpamAssassin load the module itself?
+    # gb_decoded SETTINGS: what SpamAssassin, in the filter, logs about decoding
+    # the GB18030 message, reading its settings from that folder.
+    gb_decoded() {
+        docker exec "$sink" python /send-mail.py --host x --to "$admin" --kind gb18030-spam --subject x --print \
+            | docker exec -i -u maia "$scan" sh -c '
+                  spamassassin --siteconfigpath="$1" -D message -L -t >/dev/null 2>/tmp/gb.log
+                  grep -o "message: decoded as [a-z-]* *charset [A-Za-z0-9-]*" /tmp/gb.log | sort -u | tr "\n" " "' sh "$1"
+    }
+    with=$(gb_decoded /etc/spamassassin)
+    docker exec -u maia "$scan" sh -c 'rm -rf /tmp/sa-site && cp -r /etc/spamassassin /tmp/sa-site && rm -f /tmp/sa-site/maia-encodings.pre'
+    without=$(gb_decoded /tmp/sa-site)
+    echo "     SpamAssassin, with the image's settings: ${with:-nothing logged}"
+    echo "     SpamAssassin, without maia-encodings.pre: ${without:-nothing logged}"
+    case "$with" in
+        *"charset gb18030"*) ok "SpamAssassin decodes GB18030 text as GB18030" ;;
+        *) fail "SpamAssassin does not decode GB18030 text as GB18030: $with" ;;
+    esac
+    case "$without" in
+        *"charset gb18030"*) fail "SpamAssassin decodes GB18030 in full without the image's plugin too: maia-encodings.pre is not needed" ;;
+        *) ok "without the image's plugin it does not: SpamAssassin does not load Encode::HanExtra itself" ;;
+    esac
+    # maia-cron's SpamAssassin, which learns from mail people confirm, gets the
+    # module too.
+    if docker run --rm --entrypoint spamassassin "$CRON_IMAGE" -D maia --lint 2>&1 | grep -q 'Encode::HanExtra loaded'; then
+        ok "maia-cron's SpamAssassin loads Encode::HanExtra as well"
+    else
+        fail "maia-cron's SpamAssassin does not load Encode::HanExtra"
     fi
     senders=$(echo "SELECT COUNT(*) FROM txrep WHERE username = '$bayes_user';" | sql | tr -d '[:space:]')
     if [ "${senders:-0}" -ge 1 ]; then

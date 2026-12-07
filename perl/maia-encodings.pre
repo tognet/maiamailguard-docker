@@ -1,0 +1,4 @@
+# Part of this image. Loads Perl's decoders for GB18030 and other Chinese
+# charsets when SpamAssassin starts, so that their text is decoded in full
+# before the rules look at it; see /usr/local/lib/maia/MaiaSAEncodings.pm.
+loadplugin Maia::SpamAssassin::Encodings /usr/local/lib/maia/MaiaSAEncodings.pm

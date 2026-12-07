@@ -16,6 +16,12 @@
   --kind lzma-virus  the EICAR test file compressed into an .lzma file, which
                  ClamAV does not open by itself: it is only reported if the
                  filter unpacks the attachment first
+  --kind gb18030-spam  the GTUBE line in a text written in GB18030, with the
+                 subject in GB18030 too. Both hold the euro sign and U+3400, a
+                 rarer ideograph that GBK lacks: they come out right only with
+                 a full GB18030 decoder (Encode::HanExtra in Perl)
+
+  --print        writes the message to standard output instead of sending it
 
 Prints the answer as "answer: CODE text", CODE being the server's reply code
 (250 when the message was accepted). Exits non-zero only if the server could
@@ -24,6 +30,7 @@ not be talked to at all; a refused message is an answer, not an error.
 Python standard library only.
 """
 import argparse
+import base64
 import lzma
 import smtplib
 import ssl
@@ -49,7 +56,9 @@ def main():
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--from", dest="sender", default="sender@example.net")
     parser.add_argument("--to", required=True)
-    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus"), default="clean")
+    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus", "gb18030-spam"), default="clean")
+    parser.add_argument("--print", dest="print_only", action="store_true",
+                        help="write the message to standard output instead of sending it")
     parser.add_argument("--subject", default="Maia filter test")
     parser.add_argument("--protocol", choices=("lmtp", "smtp"), default="lmtp")
     parser.add_argument("--starttls", action="store_true",
@@ -86,6 +95,20 @@ def main():
     if args.pad_kb:
         message.add_attachment(b"x" * (args.pad_kb * 1024), maintype="application",
                                subtype="octet-stream", filename="padding.bin")
+    payload = message.as_bytes()
+    if args.kind == "gb18030-spam":
+        # Written out by hand: Python's email package would re-encode a GB18030
+        # subject as UTF-8.
+        subject = "=?GB18030?B?" + base64.b64encode(args.subject.encode("gb18030")).decode("ascii") + "?="
+        text = "价格优惠 € 㐀 立即购买\n\n" + GTUBE + "\n"
+        payload = ("From: " + args.sender + "\r\nTo: " + args.to + "\r\nSubject: " + subject
+                   + "\r\nDate: " + formatdate(localtime=False) + "\r\nMessage-ID: " + make_msgid(domain="example.net")
+                   + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=GB18030"
+                   + "\r\nContent-Transfer-Encoding: base64\r\n\r\n").encode("ascii") \
+            + base64.encodebytes(text.encode("gb18030")).replace(b"\n", b"\r\n")
+    if args.print_only:
+        sys.stdout.buffer.write(payload.replace(b"\r\n", b"\n"))
+        return 0
     port = args.port or (25 if args.protocol == "smtp" else 10024)
 
     def attempt():
@@ -101,7 +124,7 @@ def main():
                         return 0, "the server does not offer STARTTLS"
                     client.starttls(context=ssl._create_unverified_context())
                     client.ehlo()
-                client.sendmail(args.sender, [args.to], message.as_bytes())
+                client.sendmail(args.sender, [args.to], payload)
                 return 250, "accepted" + (", encrypted" if args.starttls else "")
         except smtplib.SMTPRecipientsRefused as error:
             code, text = error.recipients[args.to]

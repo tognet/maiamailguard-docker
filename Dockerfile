@@ -401,6 +401,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Text::CSV, Net::LDAP        maiadbtool.pl
 #   Crypt::CBC + Blowfish       process-quarantine.pl, only with $key_file
 #   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
+#   Encode::HanExtra            decoders for GB18030 and other Chinese charsets
+#                               Perl lacks, for SpamAssassin and maiad alike
 #   Net::SMTP, POSIX, Digest::MD5, Getopt::Long, Time::HiRes: core Perl
 # The mariadb and psql command-line clients load upstream's schema into an empty
 # database (maia-db-init), the way upstream's installer does.
@@ -414,7 +416,8 @@ RUN set -eux; \
         spamassassin \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
-        libcrypt-cbc-perl libcrypt-blowfish-perl; \
+        libcrypt-cbc-perl libcrypt-blowfish-perl \
+        libencode-hanextra-perl; \
     rm -rf /var/lib/apt/lists/*; \
     # Scripts run as an unprivileged "maia" user, as in upstream's installers.
     useradd --system --home-dir /var/lib/maia --shell /usr/sbin/nologin maia; \
@@ -429,9 +432,14 @@ COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.t
 COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
 COPY perl/maia-db-init /usr/local/bin/maia-db-init
+# A SpamAssassin plugin of this image's own, which loads Encode::HanExtra when
+# SpamAssassin starts: SpamAssassin does not load it by itself.
+COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
+COPY perl/maia-encodings.pre /etc/spamassassin/maia-encodings.pre
 
 RUN set -eux; \
-    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm; \
+    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
+               /usr/local/lib/maia/MaiaSAEncodings.pm /etc/spamassassin/maia-encodings.pre; \
     chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
                /usr/local/lib/maia/maia-apply-script-fixes; \
     # This image's one change to upstream's scripts (described in the script).
@@ -442,9 +450,12 @@ RUN set -eux; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
              Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
-             IO::Socket::SSL Authen::SASL; do \
+             IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
         perl -M"$m" -e 1; \
     done; \
+    perl -c /usr/local/lib/maia/MaiaSAEncodings.pm; \
+    # With the module loaded, Perl has a decoder for GB18030.
+    perl -MEncode -MEncode::HanExtra -e 'Encode::find_encoding("gb18030") or die "no GB18030 decoder\n"'; \
     perl -I/usr/local/lib/maia -MMaiaMail -e 1; \
     command -v sa-learn
 

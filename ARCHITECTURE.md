@@ -89,6 +89,15 @@ container.
 - **Signatures and rules keep themselves current.** `freshclam` looks for new
   virus signatures twelve times a day, and SpamAssassin's rule updates are
   fetched at every start and every 24 hours.
+- **Chinese text in GB18030 is decoded in full.** SpamAssassin decodes a
+  message's text to UTF-8 before its rules look at it (`normalize_charset`,
+  on by default since 4.0). For GB18030 Perl needs `Encode::HanExtra`, which
+  SpamAssassin never loads itself; without it a GB18030 text is read as GBK,
+  and one character GBK lacks, such as a rarer ideograph, turns the whole
+  part into Latin gibberish for the rules. The image installs the module and
+  loads it when SpamAssassin starts, in the filter and in `maia-cron`, and
+  maiad uses it for the subjects it stores. Emoji in GB18030 are beyond the
+  module: a part that has one is still read as Windows-1252.
 - **Memory.** The filter is the container that holds ClamAV's signatures
   and unpacks whatever the Internet sends, so it is the one that is fenced
   in, three ways:

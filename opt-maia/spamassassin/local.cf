@@ -17,6 +17,11 @@
 # TxRep, the reputation of each sender from the scores of their earlier mail,
 # is on and kept in the Maia database too. maia-cron removes senders not seen
 # for 120 days. MAIA_TXREP_SQL=0 in .env switches it off.
+#
+# Text in other charsets is decoded to UTF-8 before the rules look at it
+# (normalize_charset, on by default since SpamAssassin 4.0; it was off in
+# 3.4). Perl's decoders for GB18030 and other Chinese charsets are loaded as
+# well, which SpamAssassin does not do by itself.
 
 # --- Learning by itself --------------------------------------------------------
 # SpamAssassin can teach Bayes from mail it is sure about, besides what people
