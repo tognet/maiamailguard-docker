@@ -18,6 +18,9 @@ set -u
 
 release=${FREEBSD_OCI_RELEASE:-15.1}
 image=${FREEBSD_OCI_IMAGE:-ghcr.io/freebsd/freebsd-runtime:$release}
+# The runtime image has a shell and pkg but neither nc nor getent; the
+# network checks use the image with nearly all of the base system's tools.
+tools=${FREEBSD_OCI_TOOLS_IMAGE:-ghcr.io/freebsd/freebsd-notoolchain:$release}
 work=$(mktemp -d /tmp/oci-trial.XXXXXX)
 results=""
 failures=0
@@ -117,6 +120,15 @@ else
     fail "podman pull $image"
 fi
 timed "pulling the base image" "$t"
+t=$(now)
+if podman pull "$tools" >"$work/pull-tools.log" 2>&1; then
+    ok "pulled $tools, for the network checks"
+    podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$tools" | show
+else
+    tail -n 10 "$work/pull-tools.log" | show
+    fail "podman pull $tools"
+fi
+timed "pulling the image with the base system's tools" "$t"
 
 # --- 3. A container runs --------------------------------------------------------------
 note "3. A container"
@@ -154,12 +166,12 @@ podman network create maia-trial >"$work/net.log" 2>&1 || { show <"$work/net.log
 podman network inspect maia-trial 2>/dev/null | grep -i -e '"driver"' -e 'dns_enabled' -e '"subnet"' | show
 # A listener: nc from the base system, answering one line.
 listen='while :; do echo maia-trial-answer | nc -l 8080; done'
-podman run -d --name maia-trial-server --network maia-trial "$image" sh -c "$listen" >/dev/null 2>&1 \
+podman run -d --name maia-trial-server --network maia-trial "$tools" sh -c "$listen" >/dev/null 2>&1 \
     || fail "a container on the network would not start"
 sleep 3
 server_ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' maia-trial-server 2>/dev/null)
 echo "     the server's address: ${server_ip:-none}"
-if got=$(podman run --rm --network maia-trial "$image" sh -c "nc -w 3 $server_ip 8080 </dev/null" 2>&1) \
+if got=$(podman run --rm --network maia-trial "$tools" sh -c "nc -w 3 $server_ip 8080 </dev/null" 2>&1) \
         && [ "$got" = maia-trial-answer ]; then
     ok "one container reaches another by address"
 else
@@ -167,7 +179,7 @@ else
     fail "one container reaching another by address ($server_ip)"
 fi
 by_name() {
-    podman run --rm --network maia-trial "$image" sh -c \
+    podman run --rm --network maia-trial "$tools" sh -c \
         'cat /etc/resolv.conf; getent hosts maia-trial-server; nc -w 3 maia-trial-server 8080 </dev/null' 2>&1
 }
 got=$(by_name)
@@ -182,7 +194,7 @@ else
         podman rm -f maia-trial-server >/dev/null 2>&1
         podman network rm -f maia-trial >/dev/null 2>&1
         podman network create maia-trial >/dev/null 2>&1
-        podman run -d --name maia-trial-server --network maia-trial "$image" sh -c "$listen" >/dev/null 2>&1
+        podman run -d --name maia-trial-server --network maia-trial "$tools" sh -c "$listen" >/dev/null 2>&1
         sleep 3
         got=$(by_name)
         if printf '%s\n' "$got" | grep -q -x maia-trial-answer; then
@@ -200,7 +212,7 @@ podman rm -f maia-trial-server >/dev/null 2>&1
 
 # --- 6. A published port -------------------------------------------------------------------
 note "6. A published port"
-podman run -d --name maia-trial-published --network maia-trial -p 18080:8080 "$image" sh -c "$listen" >/dev/null 2>&1 \
+podman run -d --name maia-trial-published --network maia-trial -p 18080:8080 "$tools" sh -c "$listen" >/dev/null 2>&1 \
     || fail "a container with a published port would not start"
 sleep 3
 host_ip=$(ifconfig "$egress" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
