@@ -1737,8 +1737,18 @@ SQL
     # once for each of them.
     if docker exec "$scan" grep -q '^\$sa_per_user_bayes' /usr/share/maia/maiad.conf.tmpl; then
         bayes_dir=$(mktemp -d)
-        printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/maiad.local.conf"
-        chmod 0755 "$bayes_dir"; chmod 0644 "$bayes_dir/maiad.local.conf"
+        mkdir "$bayes_dir/scan" "$bayes_dir/spamassassin"
+        printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/scan/maiad.local.conf"
+        # Two rules that make one test message spam beyond doubt, in header
+        # and body, which is what SpamAssassin wants before it learns a
+        # message by itself.
+        cat >"$bayes_dir/spamassassin/maia-bayes-test.cf" <<'CF'
+header   MAIA_TEST_CLEAR_HEADER Subject =~ /Maia own Bayes clear spam/
+score    MAIA_TEST_CLEAR_HEADER 5
+body     MAIA_TEST_CLEAR_BODY /maiabayesclearspam/
+score    MAIA_TEST_CLEAR_BODY 9
+CF
+        chmod -R u=rwX,go=rX "$bayes_dir"
         second=second-bayes@example.com
         bayes_subject="Maia own Bayes test"
         garden=gardenia,quarterly,brochure,petunia,trellis,mulch,seedling,greenhouse,perennial,compost
@@ -1747,7 +1757,7 @@ SQL
         docker run -d --name "$scan_bayes" --network "$net" "${scan_env[@]}" \
             -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
             -e MAIA_SCAN_ALLOW="$test_subnet" \
-            -v "$bayes_dir:/etc/maia/scan" \
+            -v "$bayes_dir/scan:/etc/maia/scan" -v "$bayes_dir/spamassassin:/etc/maia/spamassassin" \
             "$SCAN_IMAGE" >/dev/null
         if wait_for_scan "$scan_bayes" \
                 && docker logs "$scan_bayes" 2>&1 | grep -q 'a Bayes database for each account is in use'; then
@@ -1841,6 +1851,30 @@ SQL
             else
                 fail "a Bayes database appeared for the second account"
             fi
+
+            # A message that is spam beyond doubt, for the second account
+            # alone: SpamAssassin learns it by itself into the site-wide
+            # database it was scanned with, and maiad passes it on to the
+            # second account's own database, which is how that gets started.
+            docker exec "$sink" python /send-mail.py --host "$scan_bayes" --from bulk@example.org \
+                --to "$second" --kind clear-spam --subject "Maia own Bayes clear spam" \
+                || fail "the clear spam could not be handed over"
+            bayes_started() {
+                [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id' AND spam_count = 1;" | sql | tr -d '[:space:]')" = 1 ]
+            }
+            if wait_until 90 bayes_started; then
+                ok "a spam that SpamAssassin learned by itself is learned by the second account's own database too"
+            else
+                fail "the second account's own Bayes database did not learn the clear spam"
+                docker logs "$scan_bayes" 2>&1 | grep -e 'spam_scan: ' -e 'autolearn' | tail -n 6
+            fi
+            if docker logs "$scan_bayes" 2>&1 | grep -qF "autolearn=spam by $bayes_user, also learned by maia-user-$second_id"; then
+                ok "and maiad's log says so"
+            else
+                fail "maiad's log does not say which databases learned the clear spam"
+            fi
+            echo "the filter's own account of it:"
+            docker logs "$scan_bayes" 2>&1 | grep 'spam_scan: ' | sed 's/^.*spam_scan: /     /'
 
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql

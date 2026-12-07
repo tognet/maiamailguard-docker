@@ -62,7 +62,7 @@ def main():
     parser.add_argument("--from", dest="sender", default="sender@example.net")
     parser.add_argument("--to", required=True)
     parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus", "gb18030-spam",
-                                           "newsletter"), default="clean")
+                                           "newsletter", "clear-spam"), default="clean")
     parser.add_argument("--print", dest="print_only", action="store_true",
                         help="write the message to standard output instead of sending it")
     parser.add_argument("--subject", default="Maia filter test")
@@ -88,6 +88,9 @@ def main():
         body += "\n" + GTUBE + "\n"
     if args.kind == "newsletter":
         body = NEWSLETTER + "\n"
+    if args.kind == "clear-spam":
+        # tests/run.sh gives one filter a rule for this word, and one for the subject
+        body += "\nmaiabayesclearspam\n"
     message.set_content(body)
     if args.kind == "virus":
         message.add_attachment(EICAR.encode("ascii"), maintype="application",
