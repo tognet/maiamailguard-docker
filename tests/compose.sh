@@ -335,7 +335,9 @@ fi
 # templates, the stock schedule, and a starter file for everything else.
 maia_dir=$one/opt-maia
 want="cron/crontab cron/maia.local.conf mx/main.local.cf mx/master.local.cf spamassassin/local.cf templates/digest.tpl templates/newuser.tpl templates/reminder.tpl web/config.local.php web/php.ini web/self-signed.key web/self-signed.pem"
-got=$(cd "$maia_dir" 2>/dev/null && find . -type f | sed 's|^\./||' | sort | tr '\n' ' ' | sed 's/ $//') || true
+# (digest-text.tpl, the digest's plain-text part, is there or not depending on
+# the Maia source the images were built from; run.sh tests the digest itself.)
+got=$(cd "$maia_dir" 2>/dev/null && find . -type f | sed 's|^\./||' | grep -v -x 'templates/digest-text.tpl' | sort | tr '\n' ' ' | sed 's/ $//') || true
 if [ "$got" = "$want" ] && [ -d "$maia_dir/tls" ] && [ -z "$(ls -A "$maia_dir/tls")" ]; then
     ok "the first start filled the folder for your own files, and left tls empty"
 else

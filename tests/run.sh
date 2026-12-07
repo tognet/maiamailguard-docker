@@ -708,7 +708,7 @@ UPDATE maia_users SET quarantine_digest_interval = 1 WHERE user_name = '$admin';
 INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
     VALUES (CURRENT_TIMESTAMP, 100, 'spammer@example.net', '$admin', 'A test message for the digest', 'x', 9.5);
 INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
-    SELECT MAX(m.id), (SELECT id FROM maia_users WHERE user_name = '$admin'), 'S', 'digest-test-token'
+    SELECT MAX(m.id), (SELECT id FROM maia_users WHERE user_name = '$admin'), 'S', 'digesttesttoken'
     FROM maia_mail m;
 SQL
 if cron maia-cron-run send-quarantine-digests.pl </dev/null; then ok "send-quarantine-digests.pl with a digest due"; else fail "send-quarantine-digests.pl with a digest due"; fi
@@ -718,6 +718,128 @@ else
     fail "no digest arrived for $admin"
     docker logs "$sink" 2>&1 | tail -n 8
 fi
+
+# What follows depends on the Maia source the images were built from: a digest
+# with a plain-text part, and links that ask before they act. An older source
+# has neither, and those checks are then left out.
+has_text_part=0; has_confirm_page=0
+if docker exec "$web" test -f /var/lib/maia/templates/digest-text.tpl; then has_text_part=1; fi
+if docker exec "$web" test -f /var/www/maia/themes/ocean_surf/templates/digest-confirm.tpl; then has_confirm_page=1; fi
+
+# The digest has a plain-text part in front of the HTML one, and the text
+# part carries the links.
+if [ "$has_text_part" = 1 ]; then
+digest_record=$(docker logs "$sink" 2>/dev/null | grep -F "\"to\": [\"$admin\"]" | grep -F 'Quarantine Digest' | tail -n 1)
+if grep -q -F '"type": "multipart/alternative"' <<<"$digest_record" && grep -q -F '"parts": ["text/plain", "text/html"]' <<<"$digest_record"; then
+    ok "the digest is multipart/alternative: plain text, then HTML"
+else
+    fail "the digest is not plain text plus HTML"
+    echo "       $(cut -c1-600 <<<"$digest_record")"
+fi
+if grep -q -F 'rescue.php?id=' <<<"$digest_record" && grep -q -F 'token=digesttesttoken&user_token=' <<<"$digest_record" \
+        && grep -q -F 'viewer.php?id=' <<<"$digest_record" && grep -q -F 'confirm.php?id=' <<<"$digest_record" && ! grep -q -F 'wblist' <<<"$digest_record"; then
+    ok "the text part has the release, view and confirm-all links, whole, and no whitelist link"
+else
+    fail "the text part of the digest lacks its links"
+    echo "       $(cut -c1-1500 <<<"$digest_record")"
+fi
+
+else
+    echo "note - this Maia source sends the digest as HTML only; its plain-text part is not tested"
+fi
+
+# The links in that digest. Opening one must change nothing: it shows a page
+# with a form, and only the form, sent with the session's form token, acts.
+note "links in the digest ask before they act"
+admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+digest_token=$(echo "SELECT token FROM maia_tokens WHERE token_system = 'digest' AND data = '$admin_id' ORDER BY expires DESC LIMIT 1;" | sql | tr -d '[:space:]')
+sql <<SQL
+INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+    VALUES (CURRENT_TIMESTAMP, 100, 'second@example.net', '$admin', 'A second test message', 'x', 9.5);
+INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+    SELECT MAX(m.id), $admin_id, 'S', 'digesttesttoken2' FROM maia_mail m;
+SQL
+item_type() { echo "SELECT COALESCE(MAX(type), 'none') FROM maia_mail_recipients WHERE token = '$1';" | sql | tr -d '[:space:]'; }
+listed() { echo "SELECT COUNT(*) FROM mailaddr WHERE email = 'spammer@example.net';" | sql | tr -d '[:space:]'; }
+link="$base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=digesttesttoken&user_token=$digest_token&type=spam"
+all_link="$base/hosted-mail/confirm.php?id=$admin_id&euid=$admin_id&ts=2099-01-01%2000%3A00%3A00&token=$digest_token&report_spam=true"
+djar=$(mktemp)
+form_field() { sed -n "s/.*name=\"$1\" value=\"\([^\"]*\)\".*/\1/p" | head -n 1; }
+form_action() { sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' | head -n 1 | sed 's/&amp;/\&/g'; }
+show_page() { { head -c 3000 <<<"$1" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 30; } || true; }
+if [ "$has_confirm_page" != 1 ]; then
+    echo "note - this Maia source acts on a digest link as soon as it is opened; the confirmation page is not tested"
+elif [ -z "$admin_id" ] || [ -z "$digest_token" ]; then
+    fail "no digest token was stored for $admin (user '$admin_id')"
+else
+    # 1. Opening the link, with no session, signs in by the tokens and asks.
+    page=$(curl -s -L -c "$djar" -b "$djar" "$link" || true)
+    if grep -q 'name="digestconfirm"' <<<"$page" && grep -q -F 'A test message for the digest' <<<"$page" \
+            && grep -q -F 'spammer@example.net' <<<"$page" && [ "$(item_type digesttesttoken)" = S ]; then
+        ok "opening a release link shows the message and a form, and releases nothing"
+    else
+        fail "the release link did not show its confirmation page, or acted at once (item is now '$(item_type digesttesttoken)')"
+        show_page "$page"
+    fi
+    if grep -q 'name="wblist"' <<<"$page" && ! grep -q 'name="wblist"[^>]*checked' <<<"$page"; then
+        ok "the page offers to allow the sender, not ticked"
+    else
+        fail "the release page has no unticked box for allowing the sender"
+    fi
+    # 2. The whitelist link: the same page with the box ticked, nothing done.
+    page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
+    if grep -q 'name="wblist"[^>]*checked' <<<"$page" && [ "$(item_type digesttesttoken)" = S ] && [ "$(listed)" = 0 ]; then
+        ok "opening a whitelist link ticks the box, releases nothing and lists nobody"
+    else
+        fail "the whitelist link: box not ticked, or it acted (item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+        show_page "$page"
+    fi
+    # 3. The form without the session's token is refused.
+    action=$(form_action <<<"$page")
+    got=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -c "$djar" -b "$djar" -d 'wblist=true' -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
+    if grep -q 'login.php' <<<"$got" && [ "$(item_type digesttesttoken)" = S ] && [ "$(listed)" = 0 ]; then
+        ok "the form without the session's form token is refused and changes nothing"
+    else
+        fail "a POST without the form token answered '$got' (item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+    fi
+    # 4. The form as the page sends it releases the message and lists the sender.
+    page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
+    ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
+    answer=$(curl -s -i -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'wblist=true' -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
+    if [ -n "$ufid" ] && [ "$(item_type digesttesttoken)" != S ] && [ "$(listed)" -ge 1 ]; then
+        ok "sending the form releases the message and adds the sender to the allowed list"
+    else
+        fail "sending the form did not act (form token of ${#ufid} characters, action '$action', item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+        show_page "$answer"
+    fi
+    # 5. The same link afterwards has nothing left to do.
+    page=$(curl -s -L -c "$djar" -b "$djar" "$link" || true)
+    if ! grep -q 'name="digestconfirm"' <<<"$page" && grep -q -F 'nothing to do' <<<"$page"; then
+        ok "the link, opened again, says there is nothing left to do"
+    else
+        fail "the used link does not say that there is nothing left to do"
+        show_page "$page"
+    fi
+    # 6. "Confirm all remaining items" asks too, in the other theme.
+    echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = 'desert_sand') WHERE id = $admin_id;" | sql
+    page=$(curl -s -L -c "$djar" -b "$djar" "$all_link" || true)
+    if grep -q 'name="digestconfirm"' <<<"$page" && grep -q 'desert_sand' <<<"$page" && [ "$(item_type digesttesttoken2)" = S ]; then
+        ok "opening the confirm-all link shows a form (Desert Sand theme) and confirms nothing"
+    else
+        fail "the confirm-all link did not show its confirmation page, or acted at once (item '$(item_type digesttesttoken2)')"
+        show_page "$page"
+    fi
+    ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
+    answer=$(curl -s -i -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
+    if [ -n "$ufid" ] && [ "$(item_type digesttesttoken2)" != S ]; then
+        ok "sending that form confirms the remaining item"
+    else
+        fail "sending the confirm-all form did not act (action '$action', item '$(item_type digesttesttoken2)')"
+        show_page "$answer"
+    fi
+    echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = 'ocean_surf') WHERE id = $admin_id;" | sql
+fi
+rm -f "$djar"
 
 note "SpamAssassin Bayes data in the Maia database"
 as_maia="setpriv --reuid=maia --regid=maia --init-groups env HOME=/var/lib/maia"
@@ -1437,9 +1559,17 @@ SQL
                             fail "the message viewer does not show the text as it was sent"
                             { curl -s -b "$pg_jar" "$fork_base/hosted-mail/view.php?id=$bytes_id&cache_type=virus" | grep -i -e MAIA-BYTES -e error -e warning | head -n 5; } || true
                         fi
-                        # Release it, the way the link in a digest does.
-                        rescue_answer=$(curl -s -i -b "$pg_jar" \
+                        # Release it, the way the link in a digest does. Where
+                        # the link opens a page that asks first, send that
+                        # page's form; an older Maia source acts on the link itself.
+                        rescue_answer=$(curl -s -i -c "$pg_jar" -b "$pg_jar" \
                             "$fork_base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=$bytes_token&type=virus" || true)
+                        if grep -q 'name="digestconfirm"' <<<"$rescue_answer"; then
+                            rescue_ufid=$(sed -n 's/.*name="ufid" value="\([^"]*\)".*/\1/p' <<<"$rescue_answer" | head -n 1)
+                            rescue_action=$(sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' <<<"$rescue_answer" | head -n 1 | sed 's/&amp;/\&/g')
+                            rescue_answer=$(curl -s -i -c "$pg_jar" -b "$pg_jar" --data-urlencode "ufid=$rescue_ufid" -d 'digest_confirm=x' \
+                                "$fork_base/hosted-mail/$rescue_action" || true)
+                        fi
                         released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia stored bytes test"' | grep -q -F "\"marked\": [$bytes_json]"; }
                         if wait_until 30 released; then
                             ok "released from the quarantine, the message arrives with the same bytes"
