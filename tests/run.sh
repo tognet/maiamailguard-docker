@@ -1887,6 +1887,48 @@ SQL
             echo "the filter's own account of it:"
             sed 's/^.*spam_scan: /     /' <<<"$bayes_log"
 
+            # The administrator confirms the quarantined newsletter as spam.
+            # process-quarantine.pl, with $sa_per_user_bayes in its own
+            # maia.local.conf, must teach it to the administrator's own
+            # database as well as to the site-wide one.
+            if docker run --rm --entrypoint grep "$CRON_IMAGE" -q '^\$sa_per_user_bayes' /usr/share/maia/maia.conf.tmpl; then
+                bayes_count() {  # bayes_count USER COLUMN
+                    echo "SELECT COALESCE(MAX($2), 0) FROM bayes_vars WHERE username = '$1';" | sql | tr -d '[:space:]'
+                }
+                own_before=$(bayes_count "maia-user-$admin_id" spam_count)
+                site_before=$(bayes_count "$bayes_user" spam_count)
+                echo "UPDATE maia_mail_recipients SET type = 'C'
+                      WHERE recipient_id = $admin_id
+                        AND mail_id IN (SELECT id FROM maia_mail WHERE subject = '$bayes_subject');" | sql
+                mkdir "$bayes_dir/cron"
+                printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/cron/maia.local.conf"
+                chmod -R u=rwX,go=rwX "$bayes_dir/cron"
+                cron_extra=(-v "$bayes_dir/cron:/etc/maia/cron" -e MAIA_PQ_LOG_LEVEL=debug)
+                pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
+                cron_extra=()
+                own_after=$(bayes_count "maia-user-$admin_id" spam_count)
+                site_after=$(bayes_count "$bayes_user" spam_count)
+                if [ "$own_after" = $((own_before + 1)) ]; then
+                    ok "a confirmed spam is learned by the administrator's own Bayes database ($own_before -> $own_after)"
+                else
+                    fail "the administrator's own Bayes database did not learn the confirmed spam ($own_before -> $own_after)"
+                    echo "$pq_out" | tail -n 15
+                fi
+                if [ "$site_after" = $((site_before + 1)) ]; then
+                    ok "and by the site-wide one ($site_before -> $site_after)"
+                else
+                    fail "the site-wide Bayes database did not learn the confirmed spam ($site_before -> $site_after)"
+                fi
+                if grep -q "A Bayes database for each account is in use" <<<"$pq_out"; then
+                    ok "process-quarantine.pl says a Bayes database for each account is in use"
+                else
+                    fail "process-quarantine.pl does not say a Bayes database for each account is in use"
+                    echo "$pq_out" | tail -n 15
+                fi
+            else
+                echo "note - this Maia source's process-quarantine.pl has no \$sa_per_user_bayes, so confirmations are not tested"
+            fi
+
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
         else
