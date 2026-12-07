@@ -1759,8 +1759,12 @@ CF
             -e MAIA_SCAN_ALLOW="$test_subnet" \
             -v "$bayes_dir/scan:/etc/maia/scan" -v "$bayes_dir/spamassassin:/etc/maia/spamassassin" \
             "$SCAN_IMAGE" >/dev/null
-        if wait_for_scan "$scan_bayes" \
-                && docker logs "$scan_bayes" 2>&1 | grep -q 'a Bayes database for each account is in use'; then
+        bayes_up=0
+        if wait_for_scan "$scan_bayes"; then bayes_up=1; fi
+        # (read into a variable first: with pipefail, a grep -q that stops
+        # reading early makes "docker logs" fail)
+        bayes_start=$(docker logs "$scan_bayes" 2>&1 | grep 'SpamControl: ' || true)
+        if [ "$bayes_up" = 1 ] && grep -q 'a Bayes database for each account is in use' <<<"$bayes_start"; then
             ok "with \$sa_per_user_bayes set, maiad says a Bayes database for each account is in use"
 
             # A second account with an address of its own, on the
@@ -1815,13 +1819,15 @@ SQL
             else
                 fail "the administrator's copy of the newsletter has no BAYES_99"
             fi
-            bayes_delivered() { docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$bayes_subject\"" | grep -qF "$second"; }
+            # sink_newsletter ADDRESS: did the mail server receive the newsletter for that address?
+            sink_newsletter() { [ -n "$(docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$bayes_subject\"" | grep -F "$1")" ]; }
+            bayes_delivered() { sink_newsletter "$second"; }
             if wait_until 30 bayes_delivered; then
                 ok "the same newsletter was delivered to the second account"
             else
                 fail "the newsletter was not delivered to the second account"
             fi
-            if docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$bayes_subject\"" | grep -qF "$admin"; then
+            if sink_newsletter "$admin"; then
                 fail "the newsletter was delivered to the administrator as well"
             else
                 ok "and not to the administrator"
@@ -1846,21 +1852,25 @@ SQL
                 fail "maiad's log does not name the Bayes database used for each recipient"
                 echo "$bayes_log" | tail -n 6
             fi
-            if [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id';" | sql | tr -d '[:space:]')" = 0 ]; then
-                ok "no Bayes database was made for the second account by looking for one"
+            # To the site-wide database the newsletter is clear ham, which
+            # SpamAssassin learns by itself; maiad passes it on to the second
+            # account's own database, which is how that gets started.
+            bayes_ham_started() {
+                [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id' AND ham_count = 1 AND spam_count = 0;" | sql | tr -d '[:space:]')" = 1 ]
+            }
+            if wait_until 30 bayes_ham_started; then
+                ok "a ham that SpamAssassin learned by itself is learned by the second account's own database too"
             else
-                fail "a Bayes database appeared for the second account"
+                fail "the second account's own Bayes database did not learn the newsletter as ham"
             fi
 
-            # A message that is spam beyond doubt, for the second account
-            # alone: SpamAssassin learns it by itself into the site-wide
-            # database it was scanned with, and maiad passes it on to the
-            # second account's own database, which is how that gets started.
+            # The same with a message that is spam beyond doubt, for the
+            # second account alone.
             docker exec "$sink" python /send-mail.py --host "$scan_bayes" --from bulk@example.org \
                 --to "$second" --kind clear-spam --subject "Maia own Bayes clear spam" \
                 || fail "the clear spam could not be handed over"
             bayes_started() {
-                [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id' AND spam_count = 1;" | sql | tr -d '[:space:]')" = 1 ]
+                [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id' AND ham_count = 1 AND spam_count = 1;" | sql | tr -d '[:space:]')" = 1 ]
             }
             if wait_until 90 bayes_started; then
                 ok "a spam that SpamAssassin learned by itself is learned by the second account's own database too"
@@ -1868,19 +1878,20 @@ SQL
                 fail "the second account's own Bayes database did not learn the clear spam"
                 docker logs "$scan_bayes" 2>&1 | grep -e 'spam_scan: ' -e 'autolearn' | tail -n 6
             fi
-            if docker logs "$scan_bayes" 2>&1 | grep -qF "autolearn=spam by $bayes_user, also learned by maia-user-$second_id"; then
+            bayes_log=$(docker logs "$scan_bayes" 2>&1 | grep 'spam_scan: ' || true)
+            if grep -qF "autolearn=spam by $bayes_user, also learned by maia-user-$second_id" <<<"$bayes_log"; then
                 ok "and maiad's log says so"
             else
                 fail "maiad's log does not say which databases learned the clear spam"
             fi
             echo "the filter's own account of it:"
-            docker logs "$scan_bayes" 2>&1 | grep 'spam_scan: ' | sed 's/^.*spam_scan: /     /'
+            sed 's/^.*spam_scan: /     /' <<<"$bayes_log"
 
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
         else
             fail "the filter with \$sa_per_user_bayes set did not start, or a Bayes database for each account is not in use"
-            docker logs "$scan_bayes" 2>&1 | grep -i -e 'SpamControl' -e 'bayes' | tail -n 8
+            echo "$bayes_start" | tail -n 8
             docker logs "$scan_bayes" 2>&1 | tail -n 12
         fi
         docker rm -f -v "$scan_bayes" >/dev/null 2>&1 || true
