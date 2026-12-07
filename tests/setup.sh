@@ -447,7 +447,12 @@ run_suite() {
         MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS=10.0.0.1 "MAIA_TRUSTED_HOSTS=10.0.0.2 10.0.0.3" \
         MAIA_REINJECT_HOST=10.0.0.2 >/dev/null 2>&1 || fail "setup for the database host"
     expect "database host: its ports are published, and a compose.override.yaml stays in use" "$host/.env" COMPOSE_FILE compose.yaml:compose.multihost.yaml:compose.override.yaml
-    expect "database host: who may connect" "$host/.env" MAIA_TRUSTED_HOSTS "10.0.0.2 10.0.0.3"
+    if grep -q '^MAIA_TRUSTED_HOSTS=' "$host/.env"; then
+        fail "database host: who may connect is written, though nothing here reads it"
+    else
+        ok "database host: who may connect is not written, even when given; nothing here reads it"
+    fi
+    printf 'MAIA_TRUSTED_HOSTS=10.0.0.2\n' >>"$host/.env"
     expect "database host: where released mail goes" "$host/.env" MAIA_REINJECT_HOST 10.0.0.2
     if grep -q 'MAIA_MAIL_DOMAIN' "$host/.env"; then
         fail "database host: a mail domain nobody gave was written"
@@ -455,6 +460,11 @@ run_suite() {
         ok "database host: no mail domain is needed, and none is written"
     fi
     setup --yes --no-up --dir "$host" MAIA_MAIL_DOMAIN=example.com >/dev/null 2>&1 || fail "database host: setup again with a mail domain"
+    if grep -q '^MAIA_TRUSTED_HOSTS=' "$host/.env"; then
+        fail "database host: an old who-may-connect line stays in .env"
+    else
+        ok "database host: an old who-may-connect line is dropped on the next run"
+    fi
     expect "database host: a mail domain that is given is kept for the database's first start" "$host/.env" MAIA_MAIL_DOMAIN example.com
     setup --yes --no-up --dir "$host" >/dev/null 2>&1 || fail "database host: setup once more"
     expect "database host: and it stays there on the next run" "$host/.env" MAIA_MAIL_DOMAIN example.com
@@ -512,8 +522,9 @@ run_suite() {
         MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_REINJECT_HOST=10.0.0.2 2>&1) || true
     question=$(sed -n "/^This host's address for the other hosts/,/^  : /p" <<<"$out" | sed -n '1,/^  : /p' | tr -s ' \n' '  ')
     if grep -q "This port opens on it: the database (3306). It is not encrypted" <<<"$question" \
-            && grep -q "through to 3306 in a firewall" <<<"$question" && ! grep -q 1002 <<<"$question"; then
-        ok "database host: the question names port 3306 alone"
+            && grep -q "Let only your server subnets through to 3306 in a firewall" <<<"$question" \
+            && ! grep -q -e 1002 -e "next question" <<<"$question"; then
+        ok "database host: the question names port 3306 alone, and no question about who may connect to come"
     else
         fail "database host, the address question: $question"
     fi
@@ -526,6 +537,12 @@ run_suite() {
         ok "database host: the next steps ask for a firewall on port 3306"
     else
         fail "database host, next steps: $next"
+    fi
+    out=$(yes "" 2>/dev/null | head -n 40 | setup --no-up --dir "$host" MAIA_INTERNAL_ADDRESS=10.0.0.1 2>&1) || true
+    if grep -q '^Who may connect' <<<"$out"; then
+        fail "database host: who may connect is asked, though nothing here reads it"
+    else
+        ok "database host: who may connect is not asked"
     fi
     host=$(new_host web-only)
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \

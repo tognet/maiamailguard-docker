@@ -1085,16 +1085,28 @@ for _port in "database:the database (3306):3306" "scan:the mail filter (10024):1
     esac
 done
 open_numbers=${open_numbers# }
+# Who may connect: the list only feeds the mail filter (10024) and the mail
+# server's unfiltered port (10025), so it is asked only where one of them runs.
+trusted=0
+if [ "$publish" = 1 ] && { here scan || here mx; }; then trusted=1; fi
 if [ "$publish" = 1 ]; then
     case "$open_numbers" in
         *" "*) _these="These ports open"; _none="None is" ;;
         *) _these="This port opens"; _none="It is not" ;;
     esac
+    _list=$(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/')
+    if [ "$trusted" = 1 ]; then
+        _firewall="Who may connect is the next question. Better still, also let only your server subnets through to $_list in a firewall."
+    else
+        _firewall="Let only your server subnets through to $_list in a firewall."
+    fi
     ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia on other hosts reach this one on this address. It may be this host's public address; a second, private network interface is not needed.
 
 $_these on it: $open_ports. $_none encrypted, which is fine between servers on a network you run yourself.
 
-Who may connect is the next question. Better still, also let only your server subnets through to $(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/') in a firewall. Docker's published ports go around ufw; the README shows a rule that works."
+$_firewall Docker's published ports go around ufw; the README shows a rule that works."
+fi
+if [ "$trusted" = 1 ]; then
     ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses or subnets of your other Maia hosts, separated by spaces. The mail filter (10024) and the mail server's unfiltered port (10025) accept mail from these and from nobody else. The database is not covered by this list: it is protected by its password, and its root account cannot be reached over the network at all.
 
 It can be left empty and filled in when the other hosts are known."
@@ -1244,12 +1256,17 @@ write_env() {
         fi
         line COMPOSE_FILE
     fi
-    if [ "$publish" = 1 ]; then
+    if [ "$trusted" = 1 ]; then
         echo "# This host's address for the other hosts, and who may connect to ports 10024"
         echo "# and 10025 from there. Let only your server subnets through to the published"
         echo "# ports in a firewall as well; see \"Ports: public and internal\" in the README."
         line MAIA_INTERNAL_ADDRESS
         line MAIA_TRUSTED_HOSTS
+    elif [ "$publish" = 1 ]; then
+        echo "# This host's address for the other hosts. Let only your server subnets"
+        echo "# through to the published port in a firewall; see \"Ports: public and"
+        echo "# internal\" in the README."
+        line MAIA_INTERNAL_ADDRESS
     fi
     echo
     echo "# --- Database ---"
@@ -1430,7 +1447,11 @@ summary() {
         fi
         echo "Outgoing mail: $(get MAIA_SMTP_HOST) port $(get MAIA_SMTP_PORT) ($(get MAIA_SMTP_SECURITY)$([ -n "$(get MAIA_SMTP_USER)" ] && echo ", login $(get MAIA_SMTP_USER)"))"
     fi
-    [ "$publish" = 1 ] && echo "Other hosts: reach this one on $(get MAIA_INTERNAL_ADDRESS); allowed: $(get MAIA_TRUSTED_HOSTS)"
+    if [ "$trusted" = 1 ]; then
+        echo "Other hosts: reach this one on $(get MAIA_INTERNAL_ADDRESS); allowed: $(get MAIA_TRUSTED_HOSTS)"
+    elif [ "$publish" = 1 ]; then
+        echo "Other hosts: reach this one on $(get MAIA_INTERNAL_ADDRESS)"
+    fi
     echo "Time zone: $(get TZ)"
     echo "Your own files: $(get MAIA_DIR)"
 }
