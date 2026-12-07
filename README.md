@@ -1004,7 +1004,9 @@ Rules for several hosts:
 - **Ports 10024 and 10025 trust by address.** They accept the host's own
   containers and the hosts in `MAIA_TRUSTED_HOSTS`, and nobody else. Port
   10025 delivers whatever it is given, so list only Maia hosts. The database
-  is not covered by that list; its password guards it.
+  is not covered by that list; its password guards it. The setting matters
+  only on a host that runs `maia-scan` or `maia-mx`, and `maia-setup` asks
+  for it only there.
 - **A firewall on top, limited to your server subnets,** is much preferred.
   Docker's published ports go around ufw;
   [Ports: public and internal](#ports-public-and-internal) has rules that
