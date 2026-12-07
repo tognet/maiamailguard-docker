@@ -701,6 +701,12 @@ else
 fi
 cron_extra=()
 
+# The tokens of the test items: 64 letters and digits, as real ones are. The
+# digest script drops a token with anything else in it, and PostgreSQL fills a
+# shorter one up with spaces.
+item_token=$(printf 'digesttesttoken%049d' 1)
+item_token_2=$(printf 'digesttesttoken%049d' 2)
+
 # A real digest: give the administrator one quarantined message and a digest
 # interval, then run upstream's script.
 sql <<SQL
@@ -708,7 +714,7 @@ UPDATE maia_users SET quarantine_digest_interval = 1 WHERE user_name = '$admin';
 INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
     VALUES (CURRENT_TIMESTAMP, 100, 'spammer@example.net', '$admin', 'A test message for the digest', 'x', 9.5);
 INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
-    SELECT MAX(m.id), (SELECT id FROM maia_users WHERE user_name = '$admin'), 'S', 'digesttesttoken'
+    SELECT MAX(m.id), (SELECT id FROM maia_users WHERE user_name = '$admin'), 'S', '$item_token'
     FROM maia_mail m;
 SQL
 if cron maia-cron-run send-quarantine-digests.pl </dev/null; then ok "send-quarantine-digests.pl with a digest due"; else fail "send-quarantine-digests.pl with a digest due"; fi
@@ -736,7 +742,7 @@ else
     fail "the digest is not plain text plus HTML"
     echo "       $(cut -c1-600 <<<"$digest_record")"
 fi
-if grep -q -F 'rescue.php?id=' <<<"$digest_record" && grep -q -F 'token=digesttesttoken&user_token=' <<<"$digest_record" \
+if grep -q -F 'rescue.php?id=' <<<"$digest_record" && grep -q -F "token=${item_token}&user_token=" <<<"$digest_record" \
         && grep -q -F 'viewer.php?id=' <<<"$digest_record" && grep -q -F 'confirm.php?id=' <<<"$digest_record" && ! grep -q -F 'wblist' <<<"$digest_record"; then
     ok "the text part has the release, view and confirm-all links, whole, and no whitelist link"
 else
@@ -757,11 +763,11 @@ sql <<SQL
 INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
     VALUES (CURRENT_TIMESTAMP, 100, 'second@example.net', '$admin', 'A second test message', 'x', 9.5);
 INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
-    SELECT MAX(m.id), $admin_id, 'S', 'digesttesttoken2' FROM maia_mail m;
+    SELECT MAX(m.id), $admin_id, 'S', '${item_token_2}' FROM maia_mail m;
 SQL
 item_type() { echo "SELECT COALESCE(MAX(type), 'none') FROM maia_mail_recipients WHERE token = '$1';" | sql | tr -d '[:space:]'; }
 listed() { echo "SELECT COUNT(*) FROM mailaddr WHERE email = 'spammer@example.net';" | sql | tr -d '[:space:]'; }
-link="$base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=digesttesttoken&user_token=$digest_token&type=spam"
+link="$base/hosted-mail/rescue.php?id=$admin_id&euid=$admin_id&token=${item_token}&user_token=$digest_token&type=spam"
 all_link="$base/hosted-mail/confirm.php?id=$admin_id&euid=$admin_id&ts=2099-01-01%2000%3A00%3A00&token=$digest_token&report_spam=true"
 djar=$(mktemp)
 form_field() { sed -n "s/.*name=\"$1\" value=\"\([^\"]*\)\".*/\1/p" | head -n 1; }
@@ -775,10 +781,10 @@ else
     # 1. Opening the link, with no session, signs in by the tokens and asks.
     page=$(curl -s -L -c "$djar" -b "$djar" "$link" || true)
     if grep -q 'name="digestconfirm"' <<<"$page" && grep -q -F 'A test message for the digest' <<<"$page" \
-            && grep -q -F 'spammer@example.net' <<<"$page" && [ "$(item_type digesttesttoken)" = S ]; then
+            && grep -q -F 'spammer@example.net' <<<"$page" && [ "$(item_type "$item_token")" = S ]; then
         ok "opening a release link shows the message and a form, and releases nothing"
     else
-        fail "the release link did not show its confirmation page, or acted at once (item is now '$(item_type digesttesttoken)')"
+        fail "the release link did not show its confirmation page, or acted at once (item is now '$(item_type "$item_token")')"
         show_page "$page"
     fi
     if grep -q 'name="wblist"' <<<"$page" && ! grep -q 'name="wblist"[^>]*checked' <<<"$page"; then
@@ -788,28 +794,28 @@ else
     fi
     # 2. The whitelist link: the same page with the box ticked, nothing done.
     page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
-    if grep -q 'name="wblist"[^>]*checked' <<<"$page" && [ "$(item_type digesttesttoken)" = S ] && [ "$(listed)" = 0 ]; then
+    if grep -q 'name="wblist"[^>]*checked' <<<"$page" && [ "$(item_type "$item_token")" = S ] && [ "$(listed)" = 0 ]; then
         ok "opening a whitelist link ticks the box, releases nothing and lists nobody"
     else
-        fail "the whitelist link: box not ticked, or it acted (item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+        fail "the whitelist link: box not ticked, or it acted (item '$(item_type "$item_token")', sender listed $(listed) times)"
         show_page "$page"
     fi
     # 3. The form without the session's token is refused.
     action=$(form_action <<<"$page")
     got=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -c "$djar" -b "$djar" -d 'wblist=true' -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
-    if grep -q 'login.php' <<<"$got" && [ "$(item_type digesttesttoken)" = S ] && [ "$(listed)" = 0 ]; then
+    if grep -q 'login.php' <<<"$got" && [ "$(item_type "$item_token")" = S ] && [ "$(listed)" = 0 ]; then
         ok "the form without the session's form token is refused and changes nothing"
     else
-        fail "a POST without the form token answered '$got' (item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+        fail "a POST without the form token answered '$got' (item '$(item_type "$item_token")', sender listed $(listed) times)"
     fi
     # 4. The form as the page sends it releases the message and lists the sender.
     page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
     ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
     answer=$(curl -s -i -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'wblist=true' -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
-    if [ -n "$ufid" ] && [ "$(item_type digesttesttoken)" != S ] && [ "$(listed)" -ge 1 ]; then
+    if [ -n "$ufid" ] && [ "$(item_type "$item_token")" != S ] && [ "$(listed)" -ge 1 ]; then
         ok "sending the form releases the message and adds the sender to the allowed list"
     else
-        fail "sending the form did not act (form token of ${#ufid} characters, action '$action', item '$(item_type digesttesttoken)', sender listed $(listed) times)"
+        fail "sending the form did not act (form token of ${#ufid} characters, action '$action', item '$(item_type "$item_token")', sender listed $(listed) times)"
         show_page "$answer"
     fi
     # 5. The same link afterwards has nothing left to do.
@@ -823,18 +829,18 @@ else
     # 6. "Confirm all remaining items" asks too, in the other theme.
     echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = 'desert_sand') WHERE id = $admin_id;" | sql
     page=$(curl -s -L -c "$djar" -b "$djar" "$all_link" || true)
-    if grep -q 'name="digestconfirm"' <<<"$page" && grep -q 'desert_sand' <<<"$page" && [ "$(item_type digesttesttoken2)" = S ]; then
+    if grep -q 'name="digestconfirm"' <<<"$page" && grep -q 'desert_sand' <<<"$page" && [ "$(item_type "$item_token_2")" = S ]; then
         ok "opening the confirm-all link shows a form (Desert Sand theme) and confirms nothing"
     else
-        fail "the confirm-all link did not show its confirmation page, or acted at once (item '$(item_type digesttesttoken2)')"
+        fail "the confirm-all link did not show its confirmation page, or acted at once (item '$(item_type "$item_token_2")')"
         show_page "$page"
     fi
     ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
     answer=$(curl -s -i -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
-    if [ -n "$ufid" ] && [ "$(item_type digesttesttoken2)" != S ]; then
+    if [ -n "$ufid" ] && [ "$(item_type "$item_token_2")" != S ]; then
         ok "sending that form confirms the remaining item"
     else
-        fail "sending the confirm-all form did not act (action '$action', item '$(item_type digesttesttoken2)')"
+        fail "sending the confirm-all form did not act (action '$action', item '$(item_type "$item_token_2")')"
         show_page "$answer"
     fi
     echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = 'ocean_surf') WHERE id = $admin_id;" | sql
