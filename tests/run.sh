@@ -1779,6 +1779,7 @@ CF
             sql <<SQL
 UPDATE users SET maia_user_id = (SELECT id FROM maia_users WHERE user_name = '$second')
  WHERE email = '$second';
+INSERT INTO maia_stats (user_id) SELECT id FROM maia_users WHERE user_name = '$second';
 UPDATE policy SET spam_kill_level = 3.5 WHERE id = $admin_policy;
 SQL
             admin_id=$(echo "SELECT maia_user_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
@@ -1895,15 +1896,19 @@ SQL
                 bayes_count() {  # bayes_count USER COLUMN
                     echo "SELECT COALESCE(MAX($2), 0) FROM bayes_vars WHERE username = '$1';" | sql | tr -d '[:space:]'
                 }
-                own_before=$(bayes_count "maia-user-$admin_id" spam_count)
-                site_before=$(bayes_count "$bayes_user" spam_count)
-                echo "UPDATE maia_mail_recipients SET type = 'C'
-                      WHERE recipient_id = $admin_id
-                        AND mail_id IN (SELECT id FROM maia_mail WHERE subject = '$bayes_subject');" | sql
                 mkdir "$bayes_dir/cron"
                 printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/cron/maia.local.conf"
                 chmod -R u=rwX,go=rwX "$bayes_dir/cron"
                 cron_extra=(-v "$bayes_dir/cron:/etc/maia/cron" -e MAIA_PQ_LOG_LEVEL=debug)
+                # First whatever earlier tests left confirmed, so that what
+                # follows counts the newsletter alone.
+                cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
+                own_before=$(bayes_count "maia-user-$admin_id" spam_count)
+                site_before=$(bayes_count "$bayes_user" spam_count)
+                newsletter_id=$(echo "SELECT m.id FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id
+                                      WHERE m.subject = '$bayes_subject' AND r.recipient_id = $admin_id;" | sql | tr -d '[:space:]')
+                echo "UPDATE maia_mail_recipients SET type = 'C'
+                      WHERE recipient_id = $admin_id AND mail_id = $newsletter_id;" | sql
                 pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
                 cron_extra=()
                 own_after=$(bayes_count "maia-user-$admin_id" spam_count)
@@ -1919,11 +1924,16 @@ SQL
                 else
                     fail "the site-wide Bayes database did not learn the confirmed spam ($site_before -> $site_after)"
                 fi
-                if grep -q "A Bayes database for each account is in use" <<<"$pq_out"; then
-                    ok "process-quarantine.pl says a Bayes database for each account is in use"
+                if grep -q "A Bayes database for each account is in use" <<<"$pq_out" \
+                        && grep -q "Learned email $newsletter_id as spam for maia-user-$admin_id" <<<"$pq_out"; then
+                    ok "process-quarantine.pl says a Bayes database for each account is in use, and what it taught"
                 else
-                    fail "process-quarantine.pl does not say a Bayes database for each account is in use"
+                    fail "process-quarantine.pl does not say a Bayes database for each account is in use, or what it taught"
                     echo "$pq_out" | tail -n 15
+                fi
+                if grep -q 'uninitialized value' <<<"$pq_out"; then
+                    fail "process-quarantine.pl warns of an uninitialized value"
+                    grep 'uninitialized value' <<<"$pq_out" | sort -u
                 fi
             else
                 echo "note - this Maia source's process-quarantine.pl has no \$sa_per_user_bayes, so confirmations are not tested"
