@@ -1,0 +1,40 @@
+name: freebsd-oci
+
+# A trial, not a build: can FreeBSD OCI containers under Podman do what Maia's
+# five images need? tests/freebsd-oci/trial.sh says what it checks.
+#
+# GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
+# FreeBSD virtual machine on the Linux runner and runs the commands in it.
+on:
+  pull_request:
+    paths:
+      - 'tests/freebsd-oci/**'
+      - '.github/workflows/freebsd-oci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freebsd-oci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: FreeBSD ${{ matrix.release }}, Podman
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['15.1']
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Podman and FreeBSD containers, in a FreeBSD virtual machine
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.release }}
+          copyback: false
+          run: |
+            FREEBSD_OCI_RELEASE=${{ matrix.release }} sh tests/freebsd-oci/trial.sh

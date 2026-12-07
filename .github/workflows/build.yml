@@ -1,14 +1,14 @@
 name: build
 
 # Builds the images and tests them end to end against MariaDB and PostgreSQL.
-# A change to nothing but Markdown or the license builds nothing; it can still
-# be started by hand.
+# A change to nothing but Markdown, the license or the FreeBSD trial builds
+# nothing; it can still be started by hand.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml']
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml']
   workflow_dispatch:
     inputs:
       maia_ref:
