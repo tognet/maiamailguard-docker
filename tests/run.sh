@@ -1939,6 +1939,28 @@ SQL
                 echo "note - this Maia source's process-quarantine.pl has no \$sa_per_user_bayes, so confirmations are not tested"
             fi
 
+            # maiadbtool.pl --expire-bayes expires every account's own Bayes
+            # database as well as the site-wide one. The test databases are far
+            # below the size SpamAssassin removes tokens at, so what shows is
+            # the time of the expiry, recorded for each of them.
+            if docker run --rm --entrypoint grep "$CRON_IMAGE" -q 'expire_account_bayes' /var/lib/maia/scripts/maiadbtool.pl; then
+                last_expire() {
+                    echo "SELECT COALESCE(MAX(last_expire), 0) FROM bayes_vars WHERE username = '$1';" | sql | tr -d '[:space:]'
+                }
+                admin_expire_before=$(last_expire "maia-user-$admin_id")
+                expire_out=$(cron maia-cron-run maiadbtool.pl --expire-bayes </dev/null 2>&1) || true
+                if grep -q "Expiring tokens from the Bayes databases of 2 accounts" <<<"$expire_out" \
+                        && [ "$(last_expire "maia-user-$admin_id")" -gt "$admin_expire_before" ] \
+                        && [ "$(last_expire "maia-user-$second_id")" -gt 0 ]; then
+                    ok "maiadbtool.pl --expire-bayes expires both accounts' own Bayes databases, and says so"
+                else
+                    fail "maiadbtool.pl --expire-bayes did not expire the accounts' own Bayes databases"
+                    echo "$expire_out" | tail -n 8
+                fi
+            else
+                echo "note - this Maia source's maiadbtool.pl does not expire accounts' Bayes databases"
+            fi
+
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
         else
