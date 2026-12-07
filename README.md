@@ -610,7 +610,8 @@ too. Each container is given its own part of the folder:
 /opt/maia/
 ├── .env                     your answers and the database password
 ├── templates/               maia-web and maia-cron
-│   ├── digest.tpl             the quarantine digest mail
+│   ├── digest.tpl             the quarantine digest mail: headers and HTML part
+│   ├── digest-text.tpl        its plain-text part
 │   ├── reminder.tpl           the reminder mail
 │   └── newuser.tpl            the mail a new account receives
 ├── spamassassin/            maia-scan and maia-cron
@@ -1220,7 +1221,7 @@ Your own files (`/opt/maia/web` and `/opt/maia/templates` on the host):
 | `/etc/maia/web/php.ini` | PHP settings, read after the image's own |
 | `/etc/maia/web/fullchain.pem`, `privkey.pem` | Your certificate for HTTPS on port 443, if you have one |
 | `/etc/maia/web/self-signed.pem`, `self-signed.key` | The certificate the container signs itself when you have none |
-| `/etc/maia/templates/` | `digest.tpl`, `newuser.tpl`, `reminder.tpl` |
+| `/etc/maia/templates/` | `digest.tpl`, `digest-text.tpl`, `newuser.tpl`, `reminder.tpl` |
 
 The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 443, HTTPS, which `compose.yaml` publishes as port 6141. See

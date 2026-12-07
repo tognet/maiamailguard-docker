@@ -168,6 +168,20 @@ class Handler(socketserver.StreamRequestHandler):
                     # lines of a test message whose bytes must arrive unchanged
                     "marked": [line for line in lines if line.startswith("MAIA-BYTES")],
                 }
+                # the MIME parts, and the links in a plain-text part
+                try:
+                    import email, re
+                    parsed = email.message_from_string("\n".join(lines))
+                    record["type"] = parsed.get_content_type()
+                    record["parts"] = [part.get_content_type() for part in parsed.walk() if not part.is_multipart()]
+                    links = []
+                    for part in parsed.walk():
+                        if part.get_content_type() == "text/plain" and parsed.is_multipart():
+                            text = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
+                            links += re.findall(r"https?://\S+", text)
+                    record["text_links"] = links
+                except Exception as error:  # the record is still worth having
+                    record["parts_error"] = str(error)
                 with PRINT_LOCK:
                     print(json.dumps(record), flush=True)
                 self.reply("250 2.0.0 Ok: queued")

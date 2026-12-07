@@ -1,6 +1,7 @@
 #!/bin/sh
 # Rebuilds /var/lib/maia/templates, the directory Maia reads its mail templates
-# from: Maia's stock digest.tpl, newuser.tpl and reminder.tpl, then on top of
+# from: Maia's stock templates (digest.tpl, digest-text.tpl where the Maia source
+# has it, newuser.tpl and reminder.tpl), then on top of
 # them the *.tpl files in /etc/maia/templates (the mounted templates folder,
 # /opt/maia/templates on the host).
 #
@@ -37,7 +38,7 @@ for f in "$custom"/*.tpl; do
         continue
     fi
     if [ ! -f "$stock/$name" ]; then
-        echo "maia: $(maia_host_path "$f") is not a template Maia uses by that name (digest.tpl, newuser.tpl, reminder.tpl); copied anyway" >&2
+        echo "maia: $(maia_host_path "$f") is not a template Maia uses by that name ($(cd "$stock" && ls *.tpl | tr '\n' ' ' | sed 's/ $//; s/ /, /g')); copied anyway" >&2
     elif cmp -s "$f" "$stock/$name"; then
         # The stock template, unchanged: nothing to say.
         continue
