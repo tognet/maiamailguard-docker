@@ -1275,7 +1275,10 @@ SQL
                   grep -o "message: decoded as [a-z-]* *charset [A-Za-z0-9-]*" /tmp/gb.log | sort -u | tr "\n" " "' sh "$1"
     }
     with=$(gb_decoded /etc/spamassassin)
-    docker exec -u maia "$scan" sh -c 'rm -rf /tmp/sa-site && cp -r /etc/spamassassin /tmp/sa-site && rm -f /tmp/sa-site/maia-encodings.pre'
+    # The settings files only: sa-update's key folder is root's alone.
+    docker exec -u maia "$scan" sh -c 'rm -rf /tmp/sa-site && mkdir /tmp/sa-site \
+        && find /etc/spamassassin -maxdepth 1 -type f -exec cp {} /tmp/sa-site/ \; \
+        && rm /tmp/sa-site/maia-encodings.pre' || fail "the settings without maia-encodings.pre could not be put together"
     without=$(gb_decoded /tmp/sa-site)
     echo "     SpamAssassin, with the image's settings: ${with:-nothing logged}"
     echo "     SpamAssassin, without maia-encodings.pre: ${without:-nothing logged}"
