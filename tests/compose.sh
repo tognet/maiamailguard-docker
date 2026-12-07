@@ -202,6 +202,23 @@ setup_host "$dir" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWOR
     || fail "maia-setup for a mail host"
 check_services "$dir" "maia-setup, a mail server and filter of several," "maia-mx maia-scan"
 
+# Resolvers of your own: maia-setup's compose.dns.yaml, named in COMPOSE_FILE
+# by its full path, gives both containers the same "dns:" list.
+dir=$(make_host check-dns)
+setup_host "$dir" COMPOSE_PROFILES=database,mx,scan,web,cron MAIA_MX_HOSTNAME=mx1.example.com \
+    MAIA_DELIVER_HOST=mail.example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
+    "MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54" >/dev/null 2>&1 || fail "maia-setup with resolvers named"
+check_services "$dir" "maia-setup with resolvers named," "maia-cron maia-database maia-mx maia-scan maia-web"
+got=$(compose "$dir" config --format json 2>/dev/null | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+print(" ".join(name + "=" + ",".join(services[name].get("dns") or []) for name in sorted(services)))')
+if [ "$got" = "maia-cron= maia-database= maia-mx=192.0.2.53,192.0.2.54 maia-scan=192.0.2.53,192.0.2.54 maia-web=" ]; then
+    ok "Docker Compose gives the named resolvers to maia-scan and maia-mx, and to no other container"
+else
+    fail "dns: in Docker Compose's configuration: $got"
+fi
+
 dir=$(make_host check-override "$root/.env.example")
 cp "$root/examples/compose.override.yaml" "$dir/compose.override.yaml"
 if compose "$dir" config --quiet; then

@@ -46,4 +46,7 @@ maia_spamassassin_files
 if [ "${1:-scan}" != "scan" ]; then
     exec "$@"
 fi
+# Whether the DNS blocklists answer the resolvers SpamAssassin asks: said in
+# the log, and never a reason not to start.
+maia-scan-dns-check || true
 exec maia-scan-run

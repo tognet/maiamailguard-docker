@@ -544,6 +544,84 @@ run_suite() {
     else
         ok "database host: who may connect is not asked"
     fi
+
+    # --- DNS resolvers for the blocklists ---------------------------------------
+    note "[${shell[*]}] DNS resolvers for the filter and the mail server"
+    printf 'nameserver 8.8.8.8\nnameserver 192.0.2.1\n' >"$work/resolv-public"
+    printf 'nameserver 127.0.0.53\noptions edns0\n' >"$work/resolv-stub"
+    printf 'nameserver 192.0.2.7\n' >"$work/resolv-behind-stub"
+    printf 'nameserver 127.0.0.1\n' >"$work/resolv-loop"
+    # resolver_question RESOLV.CONF [RESOLVED.CONF]: the question's text, flattened.
+    resolver_question() {
+        local host
+        host=$(new_host dns-question)
+        yes "" 2>/dev/null | head -n 40 | MAIA_SETUP_RESOLV_CONF=$1 MAIA_SETUP_RESOLVED_CONF=${2:-/nonexistent} \
+            setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 \
+            MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com MAIA_DELIVER_HOST=mail.example.com \
+            MAIA_INTERNAL_ADDRESS=10.0.0.2 MAIA_TRUSTED_HOSTS=10.0.0.1 2>&1 \
+            | sed -n '/^DNS resolvers for the blocklists/,/^  \[/p' | tr -s ' \n' '  '
+    }
+    question=$(resolver_question "$work/resolv-public")
+    if grep -q "refuse questions that come through the big public resolvers" <<<"$question" \
+            && grep -q "This host uses: 8.8.8.8 192.0.2.1. Of these, 8.8.8.8 is a public resolver" <<<"$question"; then
+        ok "the question says why, and names the public resolver this host uses"
+    else
+        fail "resolver question, public: $question"
+    fi
+    question=$(resolver_question "$work/resolv-stub" "$work/resolv-behind-stub")
+    if grep -q "This host uses: 192.0.2.7. Left empty" <<<"$question"; then
+        ok "behind systemd-resolved, it names the resolvers resolved forwards to"
+    else
+        fail "resolver question, systemd-resolved: $question"
+    fi
+    question=$(resolver_question "$work/resolv-loop")
+    if grep -q "a resolver on this host itself (127.0.0.1). Left empty, the containers reach it through Docker" <<<"$question"; then
+        ok "a resolver on the host's loopback: left empty it is reached, and how to name it"
+    else
+        fail "resolver question, loopback: $question"
+    fi
+    host=$(new_host dns-named)
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 \
+            MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com MAIA_DELIVER_HOST=mail.example.com \
+            MAIA_INTERNAL_ADDRESS=10.0.0.2 MAIA_TRUSTED_HOSTS=10.0.0.1 "MAIA_DNS_RESOLVERS=192.0.2.53 2001:db8::53" >/dev/null 2>&1; then
+        expect "named resolvers are written to .env" "$host/.env" MAIA_DNS_RESOLVERS "192.0.2.53 2001:db8::53"
+        expect "and compose.dns.yaml joins COMPOSE_FILE, after compose.multihost.yaml" "$host/.env" COMPOSE_FILE \
+            "compose.yaml:compose.multihost.yaml:$host/opt/compose.dns.yaml"
+        if [ "$(grep -c -e '^      - "192.0.2.53"$' -e '^      - "2001:db8::53"$' "$host/opt/compose.dns.yaml" 2>/dev/null)" = 4 ] \
+                && grep -q '^  maia-scan:$' "$host/opt/compose.dns.yaml" && grep -q '^  maia-mx:$' "$host/opt/compose.dns.yaml"; then
+            ok "compose.dns.yaml gives both resolvers to maia-scan and maia-mx"
+        else
+            fail "compose.dns.yaml: $(cat "$host/opt/compose.dns.yaml" 2>&1)"
+        fi
+    else
+        fail "setup with named resolvers"
+    fi
+    setup --yes --no-up --dir "$host" MAIA_DNS_RESOLVERS=192.0.2.54 >/dev/null 2>&1 || fail "setup with another resolver"
+    if grep -q '"192.0.2.54"' "$host/opt/compose.dns.yaml" && ! grep -q 192.0.2.53 "$host/opt/compose.dns.yaml"; then
+        ok "another answer rewrites compose.dns.yaml"
+    else
+        fail "after another answer: $(cat "$host/opt/compose.dns.yaml" 2>&1)"
+    fi
+    setup --yes --no-up --dir "$host" MAIA_DNS_RESOLVERS= >/dev/null 2>&1 || fail "setup with the resolvers emptied"
+    if [ ! -e "$host/opt/compose.dns.yaml" ] \
+            && [ "$(value "$host/.env" COMPOSE_FILE)" = compose.yaml:compose.multihost.yaml ]; then
+        ok "emptied, compose.dns.yaml is removed and COMPOSE_FILE no longer names it"
+    else
+        fail "after emptying: COMPOSE_FILE is '$(value "$host/.env" COMPOSE_FILE)'; $(ls "$host/opt")"
+    fi
+    refused "a loopback resolver is refused, with the reason" "Inside the containers it is the container itself" \
+        --yes --no-up --dir "$host" MAIA_DNS_RESOLVERS=127.0.0.1
+    refused "an answer that is not an address is refused" "is not an IP address" \
+        --yes --no-up --dir "$host" MAIA_DNS_RESOLVERS=resolver.example.com
+    host=$(new_host dns-database)
+    out=$(yes "" 2>/dev/null | head -n 40 | setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,web,cron \
+        MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com \
+        MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_REINJECT_HOST=10.0.0.2 MAIA_INTERNAL_ADDRESS=10.0.0.1 2>&1) || true
+    if grep -q '^DNS resolvers for the blocklists' <<<"$out"; then
+        fail "a host without the filter or the mail server is asked for resolvers"
+    else
+        ok "a host without the filter or the mail server is not asked for resolvers"
+    fi
     host=$(new_host web-only)
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
         MAIA_IMAP_HOST=ssl://mail.example.com MAIA_SMTP_HOST=mail.example.com >/dev/null 2>&1 \
@@ -582,13 +660,13 @@ run_suite() {
     fi
     # Asked as plain text: every answer kept with Enter, then the offer to build and start.
     : >"$host/docker.log"
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q 'Build the images and start Maia now?' "$host/out" && ! grep -q 'compose up' "$host/docker.log"; then
         ok "the last question offers to start the containers, and \"no\" starts nothing"
     else
         fail "the offer to start: $(tail -n 5 "$host/out")"
     fi
-    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" | DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q -F "docker compose up -d --build (in $host)" "$host/docker.log"; then
         ok "Enter at that question starts them"
     else
@@ -599,10 +677,10 @@ run_suite() {
     host=$(new_host plain)
     # Enter takes what is offered. Answers, in order: layout; server name
     # (one that cannot be used, then a good one); domain; final server; its
-    # port; the filter's memory ceiling; its process count; web address;
+    # port; DNS resolvers; the filter's memory ceiling; its process count; web address;
     # port 6141 (closed, by number); logins; IMAP server; login name (by number); outgoing server;
     # encryption; port; login; password; sender; time zone; write.
-    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "3G" "" "mailcp.example.org" "2" "" "" "2" \
+    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "" "3G" "" "mailcp.example.org" "2" "" "" "2" \
             "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         ok "the questions can be answered one after the other"
@@ -625,7 +703,7 @@ run_suite() {
     expect "Enter takes what is offered" "$host/.env" MAIA_IMAP_HOST ssl://mail.example.org
     expect "a password with a space" "$host/.env" MAIA_SMTP_PASSWORD "pass word"
     # Again: everything stays except the login for outgoing mail, which "-" removes.
-    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
+    if printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "-" "" "" "" \
             | setup --no-up --dir "$host" >"$host/out" 2>&1; then
         ok "run again, the current answers are offered and Enter keeps them"
     else

@@ -140,8 +140,12 @@ container.
   and there `$enable_global_cache` does nothing. In older Maia sources the
   shared cache makes maiad misbehave.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
-  big public resolvers. Give the container a resolver of your own (`dns:` in
-  Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),
+  big public resolvers. Name resolvers of your own in `MAIA_DNS_RESOLVERS`:
+  SpamAssassin asks them itself (`dns_server`), and `maia-setup` gives them to
+  the whole container (`dns:` in `compose.dns.yaml`). At its start the
+  container asks the test entries of Spamhaus and URIBL and says in its log
+  whether they answer. See
+  [DNS resolvers for the blocklists](README.md#dns-resolvers-for-the-blocklists),
   or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **SpamAssassin:** your own rule files, Bayes, sender reputation, Razor,
   Pyzor and DCC are described under

@@ -15,15 +15,9 @@ services:
       - default
       - proxy
 
-  # A DNS resolver of your own, for the blocklist tests of SpamAssassin
-  # (maia-scan) and for MAIA_MX_RBLS (maia-mx).
-  maia-scan:
-    dns:
-      - 192.0.2.53
-
-  maia-mx:
-    dns:
-      - 192.0.2.53
+  # DNS resolvers of your own for the blocklists are MAIA_DNS_RESOLVERS in
+  # .env, which maia-setup turns into compose.dns.yaml; see "DNS resolvers for
+  # the blocklists" in the README.
 
 networks:
   proxy:

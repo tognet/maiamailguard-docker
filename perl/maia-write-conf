@@ -30,6 +30,7 @@ my $local_hint = host_path("/etc/maia/$folder/maia.local.conf");
 my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
 my $txrep_file = '/etc/spamassassin/10_maia_txrep.cf';
 my $pre_file   = '/etc/spamassassin/maia.pre';
+my $dns_file   = '/etc/spamassassin/10_maia_dns.cf';
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {
@@ -189,6 +190,31 @@ if (env_bool('MAIA_TXREP_SQL', 1)) {
     push @plugins, 'Mail::SpamAssassin::Plugin::TxRep';
 } elsif (-e $txrep_file) {
     unlink($txrep_file) or die "maia: cannot remove $txrep_file: $!\n";
+}
+
+# --- SpamAssassin: its own DNS resolvers (MAIA_DNS_RESOLVERS) ------------------
+# The mail filter's SpamAssassin asks the resolvers named in .env itself, past
+# Docker's resolver and whatever the host uses: DNS blocklists refuse the big
+# public resolvers. The database is still found by its name, which goes
+# through the system's resolver and not through these.
+if ($filter) {
+    my @resolvers = split ' ', (env_value('MAIA_DNS_RESOLVERS') // '');
+    for my $r (@resolvers) {
+        die "maia: MAIA_DNS_RESOLVERS: '$r' is not an IP address such as 192.0.2.53\n"
+            unless $r =~ /^\d{1,3}(?:\.\d{1,3}){3}\z/ || ($r =~ /^[0-9A-Fa-f:]+\z/ && $r =~ /:.*:/);
+        die "maia: MAIA_DNS_RESOLVERS: '$r' is a loopback address, which inside this container is the\n"
+          . "      container itself; give the resolver's address on the network\n"
+            if $r =~ /^127\./ || $r eq '::1';
+    }
+    if (@resolvers) {
+        write_private($dns_file, join("\n",
+            '# Generated at container start by maia-write-conf (MAIA_DNS_RESOLVERS).',
+            (map { /:/ ? "dns_server [$_]:53" : "dns_server $_:53" } @resolvers),
+            ''));
+        print STDERR "maia: SpamAssassin asks these DNS resolvers itself: @resolvers\n";
+    } elsif (-e $dns_file) {
+        unlink($dns_file) or die "maia: cannot remove $dns_file: $!\n";
+    }
 }
 
 # Plugins have to be loaded from a .pre file: SpamAssassin reads those before
