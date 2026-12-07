@@ -1961,6 +1961,64 @@ SQL
                 echo "note - this Maia source's maiadbtool.pl does not expire accounts' Bayes databases"
             fi
 
+            # The statistics page shows how far a user's own Bayes database has
+            # learned, when $sa_per_user_bayes is set in the web's config.php.
+            # It is set in the copy of config.local.php that maia-web reads on
+            # every request, and that copy is put back as it was afterwards.
+            if docker exec "$web" grep -q 'text_bayes_own_active' /var/www/maia/locale/en/stats.php 2>/dev/null; then
+                local_conf=/var/lib/maia/config.local.php
+                had_local=$(docker exec "$web" sh -c "if [ -e $local_conf ]; then echo yes; fi")
+                if [ "$had_local" = yes ]; then
+                    docker exec "$web" cp -p "$local_conf" "$local_conf.bayes-test"
+                    docker exec "$web" sh -c "printf '\n<?php \$sa_per_user_bayes = true;\n' >>$local_conf"
+                else
+                    docker exec "$web" sh -c "printf '<?php\n\$sa_per_user_bayes = true;\n' >$local_conf && chmod 0644 $local_conf"
+                fi
+                stats_jar=$(mktemp)
+                curl -s -o /dev/null -c "$stats_jar" -b "$stats_jar" \
+                    -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                    -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php"
+                stats_page() { curl -s -b "$stats_jar" "$base/hosted-mail/stats.php$1"; }
+                bayes_counts() {  # bayes_counts USER: "ham spam"
+                    echo "SELECT ham_count, spam_count FROM bayes_vars WHERE username = '$1';" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
+                }
+                read -r admin_ham admin_spam <<<"$(bayes_counts "maia-user-$admin_id")"
+                read -r second_ham second_spam <<<"$(bayes_counts "maia-user-$second_id")"
+                own_page=$(stats_page "")
+                if grep -qF "Personal spam filter: active. $admin_ham legitimate and $admin_spam spam messages learned." <<<"$own_page"; then
+                    ok "the administrator's statistics page shows their own Bayes database as active, with its counts"
+                else
+                    fail "the administrator's statistics page does not show their own Bayes database as active ($admin_ham ham, $admin_spam spam)"
+                    grep -o 'Personal spam filter[^<]*' <<<"$own_page" | head -n 2
+                fi
+                second_expected="Personal spam filter: learning. $(( second_ham < 200 ? second_ham : 200 )) of 200 legitimate and $(( second_spam < 200 ? second_spam : 200 )) of 200 spam messages learned."
+                if grep -qF "$second_expected" <<<"$(stats_page "?id=$second_id")"; then
+                    ok "the second account's statistics page, seen by the administrator, shows its database as learning"
+                else
+                    fail "the second account's statistics page does not say: $second_expected"
+                    stats_page "?id=$second_id" | grep -o 'Personal spam filter[^<]*' | head -n 2
+                fi
+                if stats_page "?id=0" | grep -q 'Personal spam filter'; then
+                    fail "the system-wide statistics page shows a personal spam filter line"
+                else
+                    ok "the system-wide statistics page has no personal spam filter line"
+                fi
+                # Back as it was: the line is gone with the setting.
+                if [ "$had_local" = yes ]; then
+                    docker exec "$web" mv "$local_conf.bayes-test" "$local_conf"
+                else
+                    docker exec "$web" rm -f "$local_conf"
+                fi
+                if stats_page "" | grep -q 'Personal spam filter'; then
+                    fail "without \$sa_per_user_bayes the statistics page still shows the personal spam filter line"
+                else
+                    ok "without \$sa_per_user_bayes the statistics page has no personal spam filter line"
+                fi
+                rm -f "$stats_jar"
+            else
+                echo "note - this Maia source's web interface has no personal spam filter line"
+            fi
+
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
         else
