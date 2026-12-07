@@ -132,6 +132,14 @@ if ($maia_env('MAIA_POP3_HOST') !== null) {
     );
 }
 
+// --- A Bayes database for each account ---------------------------------------
+// With MAIA_PER_USER_BAYES the statistics page shows how far a user's own Bayes
+// database has learned. It needs SpamAssassin's Bayes data in the database
+// (MAIA_BAYES_SQL). Sites that changed SpamAssassin's bayes_min_ham_num or
+// bayes_min_spam_num set $bayes_min_ham_num and $bayes_min_spam_num to match
+// in config.local.php.
+$sa_per_user_bayes = $maia_env_bool('MAIA_PER_USER_BAYES', false) && $maia_env_bool('MAIA_BAYES_SQL', true);
+
 // --- Outgoing mail -----------------------------------------------------------
 // Without MAIA_SMTP_HOST all mail goes the way upstream sends it: plain SMTP to
 // the server in Maia's System Configuration. With it, mail the web interface

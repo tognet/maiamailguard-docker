@@ -949,6 +949,21 @@ if grep -q -e '10_maia_txrep.cf' -e 'maia.pre' <<<"$off"; then
 else
     ok "MAIA_TXREP_SQL=0 leaves TxRep out"
 fi
+# A Bayes database for each account: MAIA_PER_USER_BAYES reaches maia.conf,
+# and is ignored, with a word in the log, without MAIA_BAYES_SQL.
+cron_extra=(-e MAIA_PER_USER_BAYES=1)
+per_user_on=$(cron sh -c 'grep "^\$sa_per_user_bayes" /etc/maia/maia.conf' </dev/null 2>&1)
+cron_extra=(-e MAIA_PER_USER_BAYES=1 -e MAIA_BAYES_SQL=0)
+per_user_nosql=$(cron sh -c 'grep "^\$sa_per_user_bayes" /etc/maia/maia.conf' </dev/null 2>&1)
+cron_extra=()
+per_user_off=$(cron sh -c 'grep "^\$sa_per_user_bayes" /etc/maia/maia.conf' </dev/null 2>&1)
+if grep -q '^\$sa_per_user_bayes = 1;' <<<"$per_user_on" && grep -q '^\$sa_per_user_bayes = 0;' <<<"$per_user_off" \
+        && grep -q '^\$sa_per_user_bayes = 0;' <<<"$per_user_nosql" \
+        && grep -q 'MAIA_PER_USER_BAYES is ignored' <<<"$per_user_nosql"; then
+    ok "MAIA_PER_USER_BAYES reaches maia.conf, and is ignored without MAIA_BAYES_SQL, which the log says"
+else
+    fail "MAIA_PER_USER_BAYES in maia.conf:"; printf '%s\n--\n%s\n--\n%s\n' "$per_user_on" "$per_user_off" "$per_user_nosql"
+fi
 # Old entries: one sender last seen 200 days ago and one seen now; the weekly
 # job, run by hand with its default of 120 days, removes the first only.
 if [ "$db_type" = mysql ]; then
@@ -1729,7 +1744,7 @@ SQL
     fi
 
     # --- a Bayes database for each account, in a maiad that has it ------------------
-    # One more filter, with $sa_per_user_bayes set in its maiad.local.conf. The
+    # One more filter, started with MAIA_PER_USER_BAYES=1. The
     # administrator's own Bayes database is taught that a gardening newsletter
     # is spam; a second account has no database of its own. A newsletter to
     # both must then be scanned twice: with the administrator's database, which
@@ -1738,7 +1753,6 @@ SQL
     if docker exec "$scan" grep -q '^\$sa_per_user_bayes' /usr/share/maia/maiad.conf.tmpl; then
         bayes_dir=$(mktemp -d)
         mkdir "$bayes_dir/scan" "$bayes_dir/spamassassin"
-        printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/scan/maiad.local.conf"
         # Two rules that make one test message spam beyond doubt, in header
         # and body, which is what SpamAssassin wants before it learns a
         # message by itself.
@@ -1756,7 +1770,7 @@ CF
         docker rm -f -v "$scan_bayes" >/dev/null 2>&1 || true
         docker run -d --name "$scan_bayes" --network "$net" "${scan_env[@]}" \
             -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
-            -e MAIA_SCAN_ALLOW="$test_subnet" \
+            -e MAIA_SCAN_ALLOW="$test_subnet" -e MAIA_PER_USER_BAYES=1 \
             -v "$bayes_dir/scan:/etc/maia/scan" -v "$bayes_dir/spamassassin:/etc/maia/spamassassin" \
             "$SCAN_IMAGE" >/dev/null
         bayes_up=0
@@ -1765,7 +1779,7 @@ CF
         # reading early makes "docker logs" fail)
         bayes_start=$(docker logs "$scan_bayes" 2>&1 | grep 'SpamControl: ' || true)
         if [ "$bayes_up" = 1 ] && grep -q 'a Bayes database for each account is in use' <<<"$bayes_start"; then
-            ok "with \$sa_per_user_bayes set, maiad says a Bayes database for each account is in use"
+            ok "with MAIA_PER_USER_BAYES=1, maiad says a Bayes database for each account is in use"
 
             # A second account with an address of its own, on the
             # administrator's policy; spam from 3.5 for both, so that what
@@ -1889,17 +1903,14 @@ SQL
             sed 's/^.*spam_scan: /     /' <<<"$bayes_log"
 
             # The administrator confirms the quarantined newsletter as spam.
-            # process-quarantine.pl, with $sa_per_user_bayes in its own
-            # maia.local.conf, must teach it to the administrator's own
+            # process-quarantine.pl, run with MAIA_PER_USER_BAYES=1, must
+            # teach it to the administrator's own
             # database as well as to the site-wide one.
             if docker run --rm --entrypoint grep "$CRON_IMAGE" -q '^\$sa_per_user_bayes' /usr/share/maia/maia.conf.tmpl; then
                 bayes_count() {  # bayes_count USER COLUMN
                     echo "SELECT COALESCE(MAX($2), 0) FROM bayes_vars WHERE username = '$1';" | sql | tr -d '[:space:]'
                 }
-                mkdir "$bayes_dir/cron"
-                printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/cron/maia.local.conf"
-                chmod -R u=rwX,go=rwX "$bayes_dir/cron"
-                cron_extra=(-v "$bayes_dir/cron:/etc/maia/cron" -e MAIA_PQ_LOG_LEVEL=debug)
+                cron_extra=(-e MAIA_PER_USER_BAYES=1 -e MAIA_PQ_LOG_LEVEL=debug)
                 # First whatever earlier tests left confirmed, so that what
                 # follows counts the newsletter alone.
                 cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
@@ -2013,6 +2024,18 @@ SQL
                     fail "without \$sa_per_user_bayes the statistics page still shows the personal spam filter line"
                 else
                     ok "without \$sa_per_user_bayes the statistics page has no personal spam filter line"
+                fi
+                # maia-web's config.php takes the setting from MAIA_PER_USER_BAYES,
+                # and leaves it off without SpamAssassin's Bayes data in SQL.
+                web_setting() {
+                    docker exec "$@" -w /var/www/maia "$web" php -r \
+                        'require "config.php"; echo empty($sa_per_user_bayes) ? "off" : "on";' 2>&1 | tail -n 1
+                }
+                if [ "$(web_setting -e MAIA_PER_USER_BAYES=1)" = on ] && [ "$(web_setting)" = off ] \
+                        && [ "$(web_setting -e MAIA_PER_USER_BAYES=1 -e MAIA_BAYES_SQL=0)" = off ]; then
+                    ok "maia-web sets \$sa_per_user_bayes from MAIA_PER_USER_BAYES, and not without MAIA_BAYES_SQL"
+                else
+                    fail "maia-web's \$sa_per_user_bayes: '$(web_setting -e MAIA_PER_USER_BAYES=1)' with MAIA_PER_USER_BAYES=1 (on expected), '$(web_setting)' without (off expected), '$(web_setting -e MAIA_PER_USER_BAYES=1 -e MAIA_BAYES_SQL=0)' without MAIA_BAYES_SQL (off expected)"
                 fi
                 rm -f "$stats_jar"
             else
