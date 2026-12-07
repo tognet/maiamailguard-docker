@@ -46,6 +46,7 @@ scan2=maia-test-$kind-scan2
 scan3=maia-test-$kind-scan3
 scan_dcc=maia-test-$kind-scan-dcc
 scan_7zip=maia-test-$kind-scan-7zip
+scan_bayes=maia-test-$kind-scan-bayes
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 # The test network has addresses of its own choosing, so that the mail server
@@ -70,7 +71,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$web_fork" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$web_fork" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -1725,6 +1726,133 @@ SQL
             docker logs "$scan_7zip" 2>&1 | tail -n 12
         fi
         docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
+    fi
+
+    # --- a Bayes database for each account, in a maiad that has it ------------------
+    # One more filter, with $sa_per_user_bayes set in its maiad.local.conf. The
+    # administrator's own Bayes database is taught that a gardening newsletter
+    # is spam; a second account has no database of its own. A newsletter to
+    # both must then be scanned twice: with the administrator's database, which
+    # calls it spam, and with the site-wide one, which does not; and stored
+    # once for each of them.
+    if docker exec "$scan" grep -q '^\$sa_per_user_bayes' /usr/share/maia/maiad.conf.tmpl; then
+        bayes_dir=$(mktemp -d)
+        printf '$sa_per_user_bayes = 1;\n' >"$bayes_dir/maiad.local.conf"
+        chmod 0755 "$bayes_dir"; chmod 0644 "$bayes_dir/maiad.local.conf"
+        second=second-bayes@example.com
+        bayes_subject="Maia own Bayes test"
+        garden=gardenia,quarterly,brochure,petunia,trellis,mulch,seedling,greenhouse,perennial,compost
+        boats=invoice,boatyard,repair,harbor,anchor,dockside,propeller,rigging,mooring,keel
+        docker rm -f -v "$scan_bayes" >/dev/null 2>&1 || true
+        docker run -d --name "$scan_bayes" --network "$net" "${scan_env[@]}" \
+            -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 \
+            -e MAIA_SCAN_ALLOW="$test_subnet" \
+            -v "$bayes_dir:/etc/maia/scan" \
+            "$SCAN_IMAGE" >/dev/null
+        if wait_for_scan "$scan_bayes" \
+                && docker logs "$scan_bayes" 2>&1 | grep -q 'a Bayes database for each account is in use'; then
+            ok "with \$sa_per_user_bayes set, maiad says a Bayes database for each account is in use"
+
+            # A second account with an address of its own, on the
+            # administrator's policy; spam from 3.5 for both, so that what
+            # the administrator's database adds is enough.
+            admin_policy=$(echo "SELECT policy_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+            admin_domain=$(echo "SELECT maia_domain_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+            echo "INSERT INTO users (priority, policy_id, email, maia_user_id, maia_domain_id)
+                  VALUES (7, $admin_policy, '$second', 0, $admin_domain);" | sql
+            second_address=$(echo "SELECT id FROM users WHERE email = '$second';" | sql | tr -d '[:space:]')
+            echo "INSERT INTO maia_users (user_name, primary_email_id) VALUES ('$second', $second_address);" | sql
+            sql <<SQL
+UPDATE users SET maia_user_id = (SELECT id FROM maia_users WHERE user_name = '$second')
+ WHERE email = '$second';
+UPDATE policy SET spam_kill_level = 3.5 WHERE id = $admin_policy;
+SQL
+            admin_id=$(echo "SELECT maia_user_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+            second_id=$(echo "SELECT maia_user_id FROM users WHERE email = '$second';" | sql | tr -d '[:space:]')
+
+            seed_out=$(docker exec -i -u maia "$scan_bayes" perl - "maia-user-$admin_id" "$garden" "$boats" \
+                           <"$root/tests/seed-bayes.pl" 2>&1 || true)
+            if grep -q "^taught maia-user-$admin_id" <<<"$seed_out" \
+                    && [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$admin_id' AND spam_count >= 200 AND ham_count >= 200;" | sql | tr -d '[:space:]')" = 1 ]; then
+                ok "the administrator's own Bayes database (maia-user-$admin_id) is taught"
+            else
+                fail "the administrator's own Bayes database could not be taught"
+                echo "$seed_out" | tail -n 8
+            fi
+
+            docker exec "$sink" python /send-mail.py --host "$scan_bayes" --from newsletter@example.org \
+                --to "$admin,$second" --kind newsletter --subject "$bayes_subject" \
+                || fail "the newsletter could not be handed over"
+
+            # bayes_entries ACCOUNT TYPES: that account's entries for the newsletter, of those types
+            bayes_entries() {
+                echo "SELECT COUNT(*) FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id
+                      WHERE m.subject = '$bayes_subject' AND r.recipient_id = $1 AND r.type IN ($2);" | sql | tr -d '[:space:]'
+            }
+            bayes_rule_hits() {
+                echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules s ON s.id = t.rule_id
+                        JOIN maia_mail m ON m.id = t.mail_id JOIN maia_mail_recipients r ON r.mail_id = m.id
+                      WHERE s.rule_name = 'BAYES_99' AND m.subject = '$bayes_subject' AND r.recipient_id = $1;" | sql | tr -d '[:space:]'
+            }
+            bayes_quarantined() { [ "$(bayes_entries "$admin_id" "'S','P'")" = 1 ]; }
+            if wait_until 90 bayes_quarantined; then
+                ok "the newsletter is in the administrator's spam quarantine"
+            else
+                fail "the newsletter is not in the administrator's spam quarantine"
+            fi
+            if [ "$(bayes_rule_hits "$admin_id")" = 1 ]; then
+                ok "it was scanned with the administrator's own Bayes database (BAYES_99)"
+            else
+                fail "the administrator's copy of the newsletter has no BAYES_99"
+            fi
+            bayes_delivered() { docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$bayes_subject\"" | grep -qF "$second"; }
+            if wait_until 30 bayes_delivered; then
+                ok "the same newsletter was delivered to the second account"
+            else
+                fail "the newsletter was not delivered to the second account"
+            fi
+            if docker logs "$sink" 2>/dev/null | grep -F "\"subject\": \"$bayes_subject\"" | grep -qF "$admin"; then
+                fail "the newsletter was delivered to the administrator as well"
+            else
+                ok "and not to the administrator"
+            fi
+            if [ "$(bayes_entries "$second_id" "'S','P'")" = 0 ] && [ "$(bayes_rule_hits "$second_id")" = 0 ]; then
+                ok "for the second account it is not spam, and has no BAYES_99"
+            else
+                fail "the second account's copy of the newsletter counts as spam or has BAYES_99"
+            fi
+            items=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject = '$bayes_subject';" | sql | tr -d '[:space:]')
+            if [ "$items" = 1 ] || [ "$items" = 2 ]; then
+                # The second account's item is gone again if that account does not keep clean mail.
+                ok "the newsletter is stored separately for the two ($items item(s) kept)"
+            else
+                fail "expected 1 or 2 stored items for the newsletter, found $items"
+            fi
+            bayes_log=$(docker logs "$scan_bayes" 2>&1 | grep 'spam_scan: ' || true)
+            if grep -qF "Bayes of maia-user-$admin_id for <$admin>" <<<"$bayes_log" \
+                    && grep -F "site-wide Bayes for" <<<"$bayes_log" | grep -qF "<$second> (not enough learned yet)"; then
+                ok "maiad's log names the Bayes database used for each of them"
+            else
+                fail "maiad's log does not name the Bayes database used for each recipient"
+                echo "$bayes_log" | tail -n 6
+            fi
+            if [ "$(echo "SELECT COUNT(*) FROM bayes_vars WHERE username = 'maia-user-$second_id';" | sql | tr -d '[:space:]')" = 0 ]; then
+                ok "no Bayes database was made for the second account by looking for one"
+            else
+                fail "a Bayes database appeared for the second account"
+            fi
+
+            # Back to how the rest of the tests expect things.
+            echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
+        else
+            fail "the filter with \$sa_per_user_bayes set did not start, or a Bayes database for each account is not in use"
+            docker logs "$scan_bayes" 2>&1 | grep -i -e 'SpamControl' -e 'bayes' | tail -n 8
+            docker logs "$scan_bayes" 2>&1 | tail -n 12
+        fi
+        docker rm -f -v "$scan_bayes" >/dev/null 2>&1 || true
+        rm -rf "$bayes_dir"
+    else
+        echo "note - this Maia source has no \$sa_per_user_bayes, so a Bayes database for each account is not tested"
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates

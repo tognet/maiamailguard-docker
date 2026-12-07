@@ -47,6 +47,11 @@ EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H
 
 # Backslashes that start no valid escape in PostgreSQL's notation for bytea,
 # and characters beyond ASCII, which go out as raw UTF-8.
+# Words a Bayes database is taught in the test of a Bayes database for each
+# account (tests/run.sh has the same list).
+NEWSLETTER = ("The gardenia quarterly brochure is here: petunia trellis mulch "
+              "seedling greenhouse perennial compost offers")
+
 BYTES_LINE = "MAIA-BYTES C:\\Users\\tog let\u2019s caf\u00e9"
 
 
@@ -56,7 +61,8 @@ def main():
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--from", dest="sender", default="sender@example.net")
     parser.add_argument("--to", required=True)
-    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus", "gb18030-spam"), default="clean")
+    parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus", "gb18030-spam",
+                                           "newsletter"), default="clean")
     parser.add_argument("--print", dest="print_only", action="store_true",
                         help="write the message to standard output instead of sending it")
     parser.add_argument("--subject", default="Maia filter test")
@@ -68,16 +74,20 @@ def main():
     parser.add_argument("--retries", type=int, default=0,
                         help="try again this many times while the server answers 4xx")
     args = parser.parse_args()
+    # --to takes one address, or several separated by commas.
+    recipients = [address.strip() for address in args.to.split(",") if address.strip()]
 
     message = EmailMessage()
     message["From"] = args.sender
-    message["To"] = args.to
+    message["To"] = ", ".join(recipients)
     message["Subject"] = args.subject
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid(domain="example.net")
     body = "Hello,\n\nthis is a test message for the Maia mail filter.\n"
     if args.kind == "spam":
         body += "\n" + GTUBE + "\n"
+    if args.kind == "newsletter":
+        body = NEWSLETTER + "\n"
     message.set_content(body)
     if args.kind == "virus":
         message.add_attachment(EICAR.encode("ascii"), maintype="application",
@@ -124,10 +134,10 @@ def main():
                         return 0, "the server does not offer STARTTLS"
                     client.starttls(context=ssl._create_unverified_context())
                     client.ehlo()
-                client.sendmail(args.sender, [args.to], payload)
+                client.sendmail(args.sender, recipients, payload)
                 return 250, "accepted" + (", encrypted" if args.starttls else "")
         except smtplib.SMTPRecipientsRefused as error:
-            code, text = error.recipients[args.to]
+            code, text = next(iter(error.recipients.values()))
         except smtplib.SMTPResponseException as error:
             code, text = error.smtp_code, error.smtp_error
         if isinstance(text, bytes):
