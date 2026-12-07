@@ -317,13 +317,14 @@ if [ "$kind" = maia-database ]; then
     # The database's root account logs in through the server's socket file
     # only: over the network it is refused, with or without a password.
     note "maia-database: no root login over the network"
-    for try in "" "-p$pass"; do
-        # shellcheck disable=SC2086
+    for how in "no password" "the maia password"; do
+        try=()
+        if [ "$how" = "the maia password" ]; then try=("-p$pass"); fi
         if docker run --rm --network "$net" --entrypoint mariadb "$DATABASE_IMAGE" \
-               -h "$db" -u root $try -e 'SELECT 1' >/dev/null 2>&1; then
-            fail "root logged in to the database over the network (${try:+with the maia password}${try:-no password})"
+               -h "$db" -u root "${try[@]}" -e 'SELECT 1' >/dev/null 2>&1; then
+            fail "root logged in to the database over the network ($how)"
         else
-            ok "root over the network is refused (${try:+with the maia password}${try:-no password})"
+            ok "root over the network is refused ($how)"
         fi
     done
     if docker run --rm --network "$net" --entrypoint mariadb "$DATABASE_IMAGE" \
