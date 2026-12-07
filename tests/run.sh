@@ -2019,6 +2019,128 @@ SQL
                 echo "note - this Maia source's web interface has no personal spam filter line"
             fi
 
+            # Deleting an account deletes its own Bayes database; merging one
+            # account into another moves it if the other has none of its own,
+            # and discards it otherwise; --expire-bayes removes the databases
+            # of accounts that no longer exist. One case of each goes through
+            # maiadbtool.pl and one through the web interface.
+            if docker exec "$web" grep -q 'function delete_user_bayes' /var/www/maia/maia_db/user_management.php 2>/dev/null; then
+                bayes_id_of() { echo "SELECT id FROM bayes_vars WHERE username = '$1';" | sql | tr -d '[:space:]'; }
+                account_of() { echo "SELECT maia_user_id FROM users WHERE email = '$1';" | sql | tr -d '[:space:]'; }
+                counts_of() { echo "SELECT ham_count, spam_count FROM bayes_vars WHERE username = '$1';" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+                # bayes_rows ID: that database's rows in all four Bayes tables
+                bayes_rows() {
+                    echo "SELECT (SELECT COUNT(*) FROM bayes_token WHERE id = $1) + (SELECT COUNT(*) FROM bayes_seen WHERE id = $1)
+                               + (SELECT COUNT(*) FROM bayes_expire WHERE id = $1) + (SELECT COUNT(*) FROM bayes_vars WHERE id = $1);" \
+                        | sql | tr -d '[:space:]'
+                }
+                # make_account ADDRESS: an account owning that one address, with a policy of its own
+                make_account() {
+                    sql <<SQL
+INSERT INTO policy (policy_name) VALUES ('$1');
+INSERT INTO users (priority, policy_id, email, maia_user_id, maia_domain_id)
+  VALUES (7, (SELECT id FROM policy WHERE policy_name = '$1'), '$1', 0, $admin_domain);
+INSERT INTO maia_users (user_name, primary_email_id) VALUES ('$1', (SELECT id FROM users WHERE email = '$1'));
+UPDATE users SET maia_user_id = (SELECT id FROM maia_users WHERE user_name = '$1') WHERE email = '$1';
+INSERT INTO maia_stats (user_id) SELECT id FROM maia_users WHERE user_name = '$1';
+SQL
+                }
+                # fake_bayes ACCOUNT HAM SPAM: a small Bayes database of that account's
+                # own, its tokens and seen messages copied from the administrator's
+                admin_bayes=$(bayes_id_of "maia-user-$admin_id")
+                fake_bayes() {
+                    echo "INSERT INTO bayes_vars (username, ham_count, spam_count, token_count) VALUES ('maia-user-$1', $2, $3, 50);" | sql
+                    local b; b=$(bayes_id_of "maia-user-$1")
+                    sql <<SQL
+INSERT INTO bayes_token (id, token, spam_count, ham_count, atime)
+  SELECT $b, token, spam_count, ham_count, atime FROM bayes_token WHERE id = $admin_bayes ORDER BY token LIMIT 50;
+INSERT INTO bayes_seen (id, msgid, flag)
+  SELECT $b, msgid, flag FROM bayes_seen WHERE id = $admin_bayes ORDER BY msgid LIMIT 5;
+SQL
+                    echo "$b"
+                }
+                second_counts=$(counts_of "maia-user-$second_id")
+                admin_counts=$(counts_of "maia-user-$admin_id")
+
+                # maiadbtool.pl --delete-address
+                make_account third-bayes@example.com
+                third_bayes=$(fake_bayes "$(account_of third-bayes@example.com)" 5 6)
+                if [ "$(bayes_rows "$third_bayes")" -gt 50 ] \
+                        && cron maia-cron-run maiadbtool.pl --delete-address third-bayes@example.com </dev/null >/dev/null \
+                        && [ "$(bayes_rows "$third_bayes")" = 0 ]; then
+                    ok "maiadbtool.pl --delete-address deletes the account's own Bayes database"
+                else
+                    fail "maiadbtool.pl --delete-address left the account's own Bayes database ($(bayes_rows "$third_bayes") rows)"
+                fi
+
+                # the web interface: log in, read the form token
+                bayes_jar=$(mktemp)
+                curl -s -o /dev/null -c "$bayes_jar" -b "$bayes_jar" \
+                    -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                    -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php"
+                ufid=$(curl -s -b "$bayes_jar" "$base/hosted-mail/adminusers.php" | sed -n 's/.*name="ufid" value="\([^"]*\)".*/\1/p' | head -n 1)
+                admin_post() { curl -s -o /dev/null -b "$bayes_jar" -c "$bayes_jar" --data-urlencode "ufid=$ufid" "$@" "$base/hosted-mail/xadminusers.php"; }
+
+                # the web interface: delete an account
+                make_account fourth-bayes@example.com
+                fourth_id=$(account_of fourth-bayes@example.com)
+                fourth_bayes=$(fake_bayes "$fourth_id" 5 6)
+                admin_post -d "del_user[]=$fourth_id" -d "button_delete_user=Delete"
+                if [ -z "$(account_of fourth-bayes@example.com)" ] && [ "$(bayes_rows "$fourth_bayes")" = 0 ]; then
+                    ok "deleting an account in the web interface deletes its own Bayes database"
+                else
+                    fail "deleting an account in the web interface left it or its Bayes database ($(bayes_rows "$fourth_bayes") rows; ufid '${ufid:0:8}')"
+                fi
+
+                # the web interface: merge into an account with no Bayes database of its own
+                make_account fifth-bayes@example.com
+                make_account sixth-bayes@example.com
+                fifth_id=$(account_of fifth-bayes@example.com)
+                sixth_id=$(account_of sixth-bayes@example.com)
+                fifth_bayes=$(fake_bayes "$fifth_id" 7 8)
+                fifth_address=$(echo "SELECT id FROM users WHERE email = 'fifth-bayes@example.com';" | sql | tr -d '[:space:]')
+                admin_post -d "email[]=$fifth_address" -d "user=$sixth_id" -d "button_link=Link"
+                if [ "$(account_of fifth-bayes@example.com)" = "$sixth_id" ] \
+                        && [ "$(bayes_id_of "maia-user-$sixth_id")" = "$fifth_bayes" ] \
+                        && [ "$(counts_of "maia-user-$sixth_id")" = "7 8" ] \
+                        && [ -z "$(bayes_id_of "maia-user-$fifth_id")" ]; then
+                    ok "merging an account into one without a Bayes database moves its database there"
+                else
+                    fail "merging an account into one without a Bayes database did not move its database (now: '$(counts_of "maia-user-$sixth_id")')"
+                fi
+                rm -f "$bayes_jar"
+
+                # maiadbtool.pl --link-address: merge into an account that has one
+                make_account seventh-bayes@example.com
+                seventh_bayes=$(fake_bayes "$(account_of seventh-bayes@example.com)" 1 1)
+                cron maia-cron-run maiadbtool.pl --link-address seventh-bayes@example.com --link-account "$second" </dev/null >/dev/null || true
+                if [ "$(account_of seventh-bayes@example.com)" = "$second_id" ] \
+                        && [ "$(bayes_rows "$seventh_bayes")" = 0 ] \
+                        && [ "$(counts_of "maia-user-$second_id")" = "$second_counts" ]; then
+                    ok "merging an account into one with a Bayes database of its own discards the old database and keeps that one"
+                else
+                    fail "merging into an account with its own Bayes database: $(bayes_rows "$seventh_bayes") old rows left, counts now '$(counts_of "maia-user-$second_id")' (were '$second_counts')"
+                fi
+
+                # --expire-bayes removes the database of an account that no longer exists
+                orphan_bayes=$(fake_bayes 999999 3 3)
+                expire_out=$(cron maia-cron-run maiadbtool.pl --expire-bayes </dev/null 2>&1) || true
+                if [ "$(bayes_rows "$orphan_bayes")" = 0 ] \
+                        && grep -qE 'Removed the Bayes databases? of [0-9]+ deleted accounts?' <<<"$expire_out"; then
+                    ok "maiadbtool.pl --expire-bayes removes the Bayes databases of accounts that no longer exist, and says so"
+                else
+                    fail "maiadbtool.pl --expire-bayes left the Bayes database of a deleted account ($(bayes_rows "$orphan_bayes") rows)"
+                    echo "$expire_out" | tail -n 5
+                fi
+                if [ "$(counts_of "maia-user-$admin_id")" = "$admin_counts" ] && [ "$(counts_of "maia-user-$second_id")" = "$second_counts" ]; then
+                    ok "the other accounts' Bayes databases are untouched"
+                else
+                    fail "the other accounts' Bayes databases changed"
+                fi
+            else
+                echo "note - this Maia source does not clean up an account's own Bayes database"
+            fi
+
             # Back to how the rest of the tests expect things.
             echo "UPDATE policy SET spam_kill_level = 5 WHERE id = $admin_policy;" | sql
         else
