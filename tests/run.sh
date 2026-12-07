@@ -930,6 +930,122 @@ else
     fail "bayes_auto_expire 0 is not in the generated Bayes settings"
 fi
 
+# --- linking an address to another account ------------------------------------------
+# maiadbtool.pl --link-address merges the address's old account into the other
+# account. It used to move mail by the address's id instead of the account's,
+# so the mail of whichever account had that id moved instead; and a message
+# both accounts held stopped the merge halfway, in the web interface too.
+# The accounts here get ids above 900000 so that the linked address's id can be
+# a bystander's account id; neither database counts that high in this test.
+if docker run --rm --entrypoint grep "$CRON_IMAGE" -q 'owns other addresses too' /var/lib/maia/scripts/maiadbtool.pl; then
+    note "linking an address to another account"
+    link_domain=$(echo "SELECT maia_domain_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+    # link_account ACCOUNT_ID ADDRESS_ID ADDRESS: an account owning that address
+    link_account() {
+        sql <<SQL
+INSERT INTO policy (policy_name) VALUES ('$3');
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id)
+  VALUES ($2, 7, (SELECT id FROM policy WHERE policy_name = '$3'), '$3', $1, $link_domain);
+INSERT INTO maia_users (id, user_name, primary_email_id) VALUES ($1, '$3', $2);
+INSERT INTO maia_stats (user_id) VALUES ($1);
+SQL
+    }
+    link_value() { echo "$1" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+    link_account 900101 900201 link-bystander@example.com
+    link_account 900102 900101 link-old@example.com           # address id = the bystander's account id
+    link_account 900103 900203 link-target@example.com
+    link_account 900104 900204 link-two@example.com
+    echo "INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id)
+          VALUES (900205, 7, (SELECT id FROM policy WHERE policy_name = 'link-two@example.com'),
+                  'link-two-alias@example.com', 900104, $link_domain);" | sql
+    link_account 900105 900206 link-web@example.com
+    sql <<SQL
+INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token) VALUES
+  (900001, 900102, 'S', 'link-old-1'), (900002, 900101, 'S', 'link-bystander-2'),
+  (900003, 900102, 'S', 'link-old-3'), (900003, 900103, 'S', 'link-target-3'),
+  (900004, 900105, 'S', 'link-web-4'), (900004, 900103, 'S', 'link-target-4');
+INSERT INTO wblist (rid, sid, wb) VALUES
+  (900102, 900001, 'W'), (900102, 900002, 'B'), (900103, 900002, 'W'),
+  (900105, 900003, 'B'), (900103, 900003, 'W');
+INSERT INTO maia_domain_admins (domain_id, admin_id) VALUES ($link_domain, 900102);
+SQL
+    # left_under ID: that account's rows left anywhere
+    left_under() {
+        link_value "SELECT (SELECT COUNT(*) FROM maia_mail_recipients WHERE recipient_id = $1)
+                         + (SELECT COUNT(*) FROM wblist WHERE rid = $1)
+                         + (SELECT COUNT(*) FROM maia_stats WHERE user_id = $1)
+                         + (SELECT COUNT(*) FROM maia_domain_admins WHERE admin_id = $1)
+                         + (SELECT COUNT(*) FROM maia_users WHERE id = $1);"
+    }
+
+    cron maia-cron-run maiadbtool.pl --link-address link-old@example.com --link-account link-target@example.com \
+        </dev/null >/dev/null 2>&1 || true
+    if [ "$(link_value "SELECT maia_user_id FROM users WHERE email = 'link-old@example.com';")" = 900103 ] \
+            && [ "$(link_value "SELECT recipient_id FROM maia_mail_recipients WHERE mail_id = 900001;")" = 900103 ] \
+            && [ "$(link_value "SELECT wb FROM wblist WHERE rid = 900103 AND sid = 900001;")" = W ] \
+            && [ "$(link_value "SELECT COUNT(*) FROM maia_domain_admins WHERE admin_id = 900103;")" = 1 ] \
+            && [ "$(left_under 900102)" = 0 ]; then
+        ok "maiadbtool.pl --link-address moves the old account's mail, list and domain administration, and leaves nothing behind"
+    else
+        fail "maiadbtool.pl --link-address: address owner $(link_value "SELECT maia_user_id FROM users WHERE email = 'link-old@example.com';"), mail 900001 under $(link_value "SELECT recipient_id FROM maia_mail_recipients WHERE mail_id = 900001;"), $(left_under 900102) rows left under the old account (900103 and 0 expected)"
+    fi
+    if [ "$(link_value "SELECT recipient_id FROM maia_mail_recipients WHERE mail_id = 900002;")" = 900101 ]; then
+        ok "the mail of the account whose id is the linked address's id stays where it is"
+    else
+        fail "the mail of the account whose id is the linked address's id moved to $(link_value "SELECT recipient_id FROM maia_mail_recipients WHERE mail_id = 900002;")"
+    fi
+    if [ "$(link_value "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = 900003;")" = 1 ] \
+            && [ "$(link_value "SELECT recipient_id FROM maia_mail_recipients WHERE mail_id = 900003;")" = 900103 ] \
+            && [ "$(link_value "SELECT wb FROM wblist WHERE rid = 900103 AND sid = 900002;")" = W ]; then
+        ok "a message and a list entry both accounts held are kept once, the account's own"
+    else
+        fail "a message or list entry both accounts held: $(link_value "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = 900003;") copies of the message, list entry '$(link_value "SELECT wb FROM wblist WHERE rid = 900103 AND sid = 900002;")' (1 and W expected)"
+    fi
+
+    link_out=$(cron maia-cron-run maiadbtool.pl --link-address link-two@example.com --link-account link-target@example.com \
+                   </dev/null 2>&1) || true
+    if grep -q 'owns other addresses too' <<<"$link_out" \
+            && [ "$(link_value "SELECT COUNT(*) FROM users WHERE maia_user_id = 900104;")" = 2 ] \
+            && [ "$(link_value "SELECT COUNT(*) FROM maia_users WHERE id = 900104;")" = 1 ]; then
+        ok "linking the address of an account that owns another is refused, and nothing changes"
+    else
+        fail "linking the address of an account that owns another was not refused:"; tail -n 3 <<<"$link_out"
+    fi
+
+    # The web interface: an administrator links link-web@ to link-target@,
+    # which already holds one of its messages and one of its list entries.
+    link_jar=$(mktemp)
+    curl -s -o /dev/null -c "$link_jar" -b "$link_jar" \
+        -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+        -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php"
+    link_ufid=$(curl -s -b "$link_jar" "$base/hosted-mail/adminusers.php" | sed -n 's/.*name="ufid" value="\([^"]*\)".*/\1/p' | head -n 1)
+    curl -s -o /dev/null -b "$link_jar" -c "$link_jar" --data-urlencode "ufid=$link_ufid" \
+        -d "email[]=900206" -d "user=900103" -d "button_link=Link" "$base/hosted-mail/xadminusers.php"
+    rm -f "$link_jar"
+    if [ "$(link_value "SELECT maia_user_id FROM users WHERE email = 'link-web@example.com';")" = 900103 ] \
+            && [ "$(link_value "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = 900004;")" = 1 ] \
+            && [ "$(link_value "SELECT wb FROM wblist WHERE rid = 900103 AND sid = 900003;")" = W ] \
+            && [ "$(left_under 900105)" = 0 ]; then
+        ok "the web interface links an address whose account shares a message and a list entry with the other"
+    else
+        fail "the web interface's link: address owner $(link_value "SELECT maia_user_id FROM users WHERE email = 'link-web@example.com';"), $(link_value "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = 900004;") copies of the shared message, $(left_under 900105) rows left under the old account (900103, 1 and 0 expected; form token '${link_ufid:0:8}')"
+    fi
+
+    # Out of the way of the tests that follow.
+    sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id BETWEEN 900001 AND 900004;
+DELETE FROM wblist WHERE rid BETWEEN 900101 AND 900105;
+DELETE FROM maia_domain_admins WHERE admin_id BETWEEN 900101 AND 900105;
+DELETE FROM maia_stats WHERE user_id BETWEEN 900101 AND 900105;
+DELETE FROM maia_stats_history WHERE user_id BETWEEN 900101 AND 900105;
+DELETE FROM maia_users WHERE id BETWEEN 900101 AND 900105;
+DELETE FROM policy WHERE id IN (SELECT policy_id FROM users WHERE id BETWEEN 900101 AND 900206);
+DELETE FROM users WHERE id BETWEEN 900101 AND 900206;
+SQL
+else
+    echo "note - this Maia source's maiadbtool.pl --link-address is not tested (it has not got the fix)"
+fi
+
 # --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
 # The table is not in upstream's schema; the first-time setup added it.
 if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
