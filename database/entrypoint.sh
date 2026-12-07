@@ -28,6 +28,7 @@ if [ -z "${MAIA_DB_PASSWORD:-}" ]; then
     log "the same value the other Maia containers are given."
     exit 1
 fi
+maia_db_password_check
 for name in "$MAIA_DB_NAME" "$MAIA_DB_USER"; do
     case "$name" in
         "" | *[!A-Za-z0-9_]*)

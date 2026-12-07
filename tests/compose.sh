@@ -60,8 +60,25 @@ compose() {
     shift
     ( cd "$dir" && docker compose "$@" )
 }
+# The firewall rules the test adds to DOCKER-USER, and the two network
+# namespaces it probes from.
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+firewall_address=""
+firewall_off() {
+    [ -n "$firewall_address" ] || return 0
+    local rules rule
+    rules=$(as_root iptables -S DOCKER-USER 2>/dev/null \
+        | grep -E -- "--ctorigdst ${firewall_address//./\\.}(/32)? " | sed 's/^-A /-D /') || true
+    while read -r rule; do
+        # shellcheck disable=SC2086
+        [ -z "$rule" ] || as_root iptables $rule || true
+    done <<<"$rules"
+}
 cleanup() {
     local dir
+    firewall_off
+    as_root ip netns del maia-fw-allowed >/dev/null 2>&1 || true
+    as_root ip netns del maia-fw-other >/dev/null 2>&1 || true
     for dir in "${hosts[@]}"; do
         compose "$dir" down --volumes --remove-orphans >/dev/null 2>&1 || true
     done
@@ -241,7 +258,8 @@ fi
 note "compose.yaml on one host"
 one=$(make_host one "$root/.env.example")
 hosts+=("$one")
-sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' "$one/.env"
+sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' \
+    -e "s/^MAIA_DB_PASSWORD=.*/MAIA_DB_PASSWORD=test-$RANDOM$RANDOM$RANDOM/" "$one/.env"
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
@@ -629,6 +647,84 @@ if wait_until 30 reinject_banner; then
     ok "port 10025 is published on $address and lets this trusted host in"
 else
     fail "port 10025 on $address answered: '$(banner "$address" 10025)'"
+fi
+
+# --- the firewall rules from the README ---------------------------------------
+# The block in "Ports: public and internal" is run here as it is printed, with
+# this runner's address and one allowed subnet. Two network namespaces stand
+# in for other servers: each is joined to this machine by a veth pair, so its
+# connections arrive the way another host's do. (A container on another
+# Docker network would not do: Docker sends what comes from its own bridges
+# through its proxy, not past DOCKER-USER.) The allowed one must still get
+# through, the other must not, and the host's own containers, which reach
+# each other by name, must not notice.
+note "the README's firewall rules for the published ports"
+if ! as_root iptables -S DOCKER-USER >/dev/null 2>&1 || ! as_root ip netns list >/dev/null 2>&1; then
+    echo "skip - no root iptables with a DOCKER-USER chain, or no ip netns, here; the README's rules are not tested"
+else
+    block=$(awk '/<!-- firewall-example/ { found = 1; next } found && /^```sh/ { inside = 1; next }
+                 inside && /^```/ { exit } inside { print }' "$root/README.md")
+    if ! grep -q 'iptables -I DOCKER-USER' <<<"$block"; then
+        fail "the firewall block was not found in the README"
+    else
+        # stand_in NAME N: namespace maia-fw-NAME at 192.168.N.2, routed
+        # through 192.168.N.1 on this machine.
+        stand_in() {
+            local ns=maia-fw-$1 here=fwh-$1 there=fwn-$1
+            as_root ip netns del "$ns" >/dev/null 2>&1 || true
+            as_root ip netns add "$ns"
+            as_root ip link add "$here" type veth peer name "$there"
+            as_root ip link set "$there" netns "$ns"
+            as_root ip addr add "192.168.$2.1/24" dev "$here"
+            as_root ip link set "$here" up
+            as_root ip netns exec "$ns" ip addr add "192.168.$2.2/24" dev "$there"
+            as_root ip netns exec "$ns" ip link set "$there" up
+            as_root ip netns exec "$ns" ip link set lo up
+            as_root ip netns exec "$ns" ip route add default via "192.168.$2.1"
+        }
+        stand_in allowed 251
+        stand_in other 252
+        # probe NAME PORT: can that stand-in connect to this host's published port?
+        probe() {
+            as_root ip netns exec "maia-fw-$1" timeout 4 bash -c "</dev/tcp/$address/$2" >/dev/null 2>&1
+        }
+        if probe other 3306 && probe allowed 3306; then
+            ok "without the rules, both stand-ins reach the database on $address:3306"
+        else
+            fail "the stand-ins cannot reach $address:3306 even without the rules"
+        fi
+        firewall_address=$address
+        script=$(sed -e "s|^address=.*|address=$address|" -e 's|^subnets=.*|subnets="192.168.251.0/24"|' <<<"$block")
+        as_root bash -e <<<"$script" || fail "the README's firewall block failed"
+        echo "     DOCKER-USER now holds:"
+        as_root iptables -S DOCKER-USER | sed 's/^/       /'
+        for port in 3306 10025; do
+            if probe allowed "$port"; then
+                ok "with the rules, the allowed subnet still reaches $address:$port"
+            else
+                fail "with the rules, the allowed subnet no longer reaches $address:$port"
+            fi
+            if probe other "$port"; then
+                fail "with the rules, another subnet still reaches $address:$port"
+            else
+                ok "and another subnet does not"
+            fi
+        done
+        if compose "$a" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain firewall.example >/dev/null 2>&1; then
+            ok "the host's own containers still reach the database by name"
+        else
+            fail "with the rules, maia-cron can no longer reach the database"
+        fi
+        firewall_off
+        firewall_address=""
+        if probe other 3306; then
+            ok "taken out again, the other subnet reaches the database once more"
+        else
+            fail "after taking the rules out, the other subnet still cannot reach $address:3306"
+        fi
+        as_root ip netns del maia-fw-allowed
+        as_root ip netns del maia-fw-other
+    fi
 fi
 
 note "result for the Compose files"

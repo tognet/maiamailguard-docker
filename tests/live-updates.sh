@@ -21,6 +21,8 @@ export MAIA_MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 
 cd "$root"
 cp .env.example .env
+# The example's password is refused, on purpose.
+sed -i -e "s/^MAIA_DB_PASSWORD=.*/MAIA_DB_PASSWORD=live-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')/" .env
 # A temporary folder in place of /opt/maia.
 maia_dir=$(mktemp -d)
 chmod 0755 "$maia_dir"

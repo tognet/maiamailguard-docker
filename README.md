@@ -411,14 +411,57 @@ Internal, between the containers:
 
 **With several hosts**
 ([Running part of it, or on several hosts](#running-part-of-it-or-on-several-hosts))
-the internal three are published as well, each on an address of your choosing,
-so that the parts on different hosts can reach each other. If you open them,
-firewall them: they are meant for your own hosts only. None of the three is
-encrypted, and the filter and port 10025 let a client in by its address alone.
+the internal three are published as well, on one address of each host
+(`MAIA_INTERNAL_ADDRESS`), so that the parts on different hosts can reach each
+other. That address may be the host's public one: a second, private network
+interface is not needed. None of the three is encrypted, which is fine between
+servers on a network you run yourself.
 
-One thing to know when you do: Docker's published ports go around a host
-firewall such as ufw. Publish them on an address the Internet cannot reach, or
-filter in front of the host, or in Docker's own `DOCKER-USER` chain.
+What guards them:
+
+- **Ports 10024 and 10025** accept only the host's own containers and the
+  addresses in `MAIA_TRUSTED_HOSTS`.
+- **Port 3306** is guarded by the `maia` account's password, which
+  `maia-setup` makes up: 32 random letters and digits. The database's root
+  account logs in only through a socket inside its container, so over the
+  network there is no root to try.
+
+That is the baseline. Much better is to also let only your server subnets
+through to these ports in a firewall. Docker's published ports go around a
+host firewall such as ufw, so ufw rules alone do nothing for them. Rules in
+Docker's own `DOCKER-USER` chain do work. With your values in the first two
+lines, run this as root on each host that publishes ports:
+
+<!-- firewall-example: tests/compose.sh runs this block -->
+```sh
+address=203.0.113.10        # this host's MAIA_INTERNAL_ADDRESS
+subnets="203.0.113.0/24"    # your server subnets, separated by spaces
+for port in 3306 10024 10025; do
+    match="-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst $address --ctorigdstport $port"
+    iptables -I DOCKER-USER $match -j DROP
+    for subnet in $subnets; do
+        iptables -I DOCKER-USER $match -s "$subnet" -j RETURN
+    done
+done
+```
+
+- **What it does:** connections from your subnets to those ports on that
+  address go on as before, and all others are dropped. A port this host does
+  not publish is simply never matched.
+- **It leaves the containers alone.** It matches the address the connection
+  was made to, so the containers of one host, which reach each other by name,
+  are not affected.
+- **To see the rules:** `iptables -S DOCKER-USER`.
+- **They do not survive a reboot.** Save them the way your distribution does,
+  for example `netfilter-persistent save` on Debian and Ubuntu with
+  `iptables-persistent` installed, or run the lines from a unit that starts
+  after Docker. Check with `iptables -S DOCKER-USER` after a reboot and after
+  a Docker upgrade.
+- **IPv4 only,** as `MAIA_INTERNAL_ADDRESS` is. If you switched Docker to its
+  newer nftables firewall backend, its documentation has a page on replacing
+  `DOCKER-USER` with a table of your own.
+- **Or filter in front of the host,** on your router or your provider's
+  firewall, if you have one there.
 
 Outgoing, the containers need: DNS; HTTP and HTTPS, for virus signatures and
 rule updates; your mail server's ports for delivery, IMAP logins and Maia's own
@@ -596,7 +639,9 @@ docker compose up -d --build
 ```
 
 `install -m 600` and not `cp`, because the file will hold the database
-password.
+password. Put a password of your own in `MAIA_DB_PASSWORD` before you start:
+the containers refuse the example's `change-this-password`. One way to make
+one is `tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32; echo`.
 
 ### Your own files
 
@@ -941,7 +986,7 @@ address of the host:
 
 ```
 COMPOSE_FILE=compose.yaml:compose.multihost.yaml
-MAIA_INTERNAL_ADDRESS=10.0.0.2          # this host, on the network between your hosts
+MAIA_INTERNAL_ADDRESS=10.0.0.2          # this host's address for the other hosts
 MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3    # the other Maia hosts
 ```
 
@@ -953,12 +998,17 @@ MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3    # the other Maia hosts
 
 Rules for several hosts:
 
-- **A private network between them.** None of these connections is encrypted.
-  Docker's published ports are not held back by a host firewall such as ufw,
-  so `MAIA_INTERNAL_ADDRESS` should be an address the Internet cannot reach.
+- **A network you run yourself between them.** None of these connections is
+  encrypted. `MAIA_INTERNAL_ADDRESS` may be a host's public address; a
+  private interface is not needed.
 - **Ports 10024 and 10025 trust by address.** They accept the host's own
   containers and the hosts in `MAIA_TRUSTED_HOSTS`, and nobody else. Port
-  10025 delivers whatever it is given, so list only Maia hosts.
+  10025 delivers whatever it is given, so list only Maia hosts. The database
+  is not covered by that list; its password guards it.
+- **A firewall on top, limited to your server subnets,** is much preferred.
+  Docker's published ports go around ufw;
+  [Ports: public and internal](#ports-public-and-internal) has rules that
+  work.
 - **Containers on the same host use each other's names**, never the published
   ports.
 - **Filtered mail goes back to the mail server it came from**, so any mail

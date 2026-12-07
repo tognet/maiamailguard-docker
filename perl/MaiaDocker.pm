@@ -121,6 +121,9 @@ sub db_settings {
     }
 
     my $password = env_secret('MAIA_DB_PASSWORD');
+    die "maia: MAIA_DB_PASSWORD is still change-this-password, the example from .env.example,\n"
+      . "      which anyone can read. Run ./maia-setup: it makes up a password and writes it to .env.\n"
+        if defined $password && $password eq 'change-this-password';
 
     my %db = (
         type     => $type,

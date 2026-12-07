@@ -313,7 +313,51 @@ if [ "$kind" = maia-database ]; then
     fi
     rm -f "$dump"
     docker rm -f -v "$db2" >/dev/null 2>&1 || true
+
+    # The database's root account logs in through the server's socket file
+    # only: over the network it is refused, with or without a password.
+    note "maia-database: no root login over the network"
+    for how in "no password" "the maia password"; do
+        try=()
+        if [ "$how" = "the maia password" ]; then try=("-p$pass"); fi
+        if docker run --rm --network "$net" --entrypoint mariadb "$DATABASE_IMAGE" \
+               -h "$db" -u root "${try[@]}" -e 'SELECT 1' >/dev/null 2>&1; then
+            fail "root logged in to the database over the network ($how)"
+        else
+            ok "root over the network is refused ($how)"
+        fi
+    done
+    if docker run --rm --network "$net" --entrypoint mariadb "$DATABASE_IMAGE" \
+           -h "$db" -u maia "-p$pass" -e 'SELECT 1' maia >/dev/null 2>&1; then
+        ok "while the maia account logs in over the network with its password"
+    else
+        fail "the maia account cannot log in over the network"
+    fi
 fi
+
+# --- the example password ------------------------------------------------------
+# change-this-password, from .env.example, is refused by every container: by
+# the database before it sets the account to it, by the others before they
+# connect, and by the Perl settings reader that scripts run by hand use.
+note "the example password from .env.example is refused"
+placeholder=(-e MAIA_DB_PASSWORD=change-this-password -e MAIA_DB_HOST=nowhere.invalid)
+refused() {
+    local what=$1 out status=0
+    shift
+    out=$(timeout 60 docker run --rm "${placeholder[@]}" "$@" 2>&1) || status=$?
+    if [ "$status" != 0 ] && grep -q "still change-this-password" <<<"$out" && grep -q "maia-setup" <<<"$out"; then
+        ok "$what stops with the example password and names ./maia-setup"
+    else
+        fail "$what with the example password: exit $status, '$(tail -n 3 <<<"$out")'"
+    fi
+}
+if [ "$kind" = maia-database ]; then refused maia-database "$DATABASE_IMAGE"; fi
+refused maia-cron "$CRON_IMAGE"
+refused maia-web "$WEB_IMAGE"
+refused maia-scan "$SCAN_IMAGE"
+refused maia-mx -e MAIA_DELIVER_HOST=mail.example.com "$MX_IMAGE"
+refused "maia-cron's Perl settings reader" --entrypoint perl "$CRON_IMAGE" \
+    -I/usr/local/lib/maia -MMaiaDocker=db_settings -e 'db_settings()'
 
 if [ "$kind" = maia-database ]; then
     # Rule names come from the mail filter here; that is checked further down.

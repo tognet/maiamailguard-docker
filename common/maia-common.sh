@@ -172,6 +172,19 @@ maia_spamassassin_files() {
 #   Checks the database settings, fills in the defaults that depend on the
 #   database type, and says in the log which database this container will use.
 #   MAIA_DB_TYPE ends up as "mysql" (MariaDB or MySQL) or "pgsql" (PostgreSQL).
+# maia_db_password_check
+#   Stops the container when MAIA_DB_PASSWORD is still the example from
+#   .env.example, which anyone can read.
+maia_db_password_check() {
+    [ "${MAIA_DB_PASSWORD:-}" = change-this-password ] || return 0
+    echo "maia: MAIA_DB_PASSWORD is still change-this-password, the example from .env.example," >&2
+    echo "      which anyone can read. Run ./maia-setup: it makes up a password and writes it" >&2
+    echo "      to .env. Then docker compose up -d; maia-database sets its account to the" >&2
+    echo "      new password when it starts. (A database server of your own needs the new" >&2
+    echo "      password set there as well.)" >&2
+    exit 1
+}
+
 maia_db_env() {
     case "$(printf '%s' "${MAIA_DB_TYPE:-mysql}" | tr '[:upper:]' '[:lower:]')" in
         mysql | mariadb)
@@ -192,6 +205,7 @@ maia_db_env() {
         exit 1
     fi
     : "${MAIA_DB_NAME:=maia}" "${MAIA_DB_USER:=maia}"
+    maia_db_password_check
     export MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_PORT MAIA_DB_NAME MAIA_DB_USER
     echo "maia: database: ${MAIA_DB_TYPE}, ${MAIA_DB_USER}@${MAIA_DB_HOST}:${MAIA_DB_PORT}/${MAIA_DB_NAME}" >&2
 }
