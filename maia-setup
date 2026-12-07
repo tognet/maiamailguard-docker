@@ -1067,9 +1067,37 @@ publish=0
 if here database && ! { here mx && here scan && here web && here cron; }; then publish=1; fi
 if here scan && ! here mx; then publish=1; fi
 if here mx && ! { here scan && here web; }; then publish=1; fi
+# The ports compose.multihost.yaml publishes here, in words: one for each of
+# these services that runs on this host.
+open_ports=""
+open_numbers=""
+for _port in "database:the database (3306):3306" "scan:the mail filter (10024):10024" \
+             "mx:the mail server's unfiltered port (10025):10025"; do
+    _service=${_port%%:*}
+    _rest=${_port#*:}
+    here "$_service" || continue
+    open_numbers="$open_numbers ${_rest##*:}"
+    _words=${_rest%:*}
+    case "$open_ports" in
+        "") open_ports=$_words ;;
+        *" and "*) open_ports="$(printf '%s' "$open_ports" | sed 's/ and /, /') and $_words" ;;
+        *) open_ports="$open_ports and $_words" ;;
+    esac
+done
+open_numbers=${open_numbers# }
 if [ "$publish" = 1 ]; then
-    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia that run elsewhere reach this host on this address. It should be one the Internet cannot reach: nothing on these connections is encrypted."
-    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses of the other Maia hosts, separated by spaces. They may hand mail to the filter and to the mail server's unfiltered port, so name only those. It can be left empty and filled in when the other hosts are known."
+    case "$open_numbers" in
+        *" "*) _these="These ports open"; _none="None is" ;;
+        *) _these="This port opens"; _none="It is not" ;;
+    esac
+    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia on other hosts reach this one on this address. It may be this host's public address; a second, private network interface is not needed.
+
+$_these on it: $open_ports. $_none encrypted, which is fine between servers on a network you run yourself.
+
+Who may connect is the next question. Better still, also let only your server subnets through to $(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/') in a firewall. Docker's published ports go around ufw; the README shows a rule that works."
+    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses or subnets of your other Maia hosts, separated by spaces. The mail filter (10024) and the mail server's unfiltered port (10025) accept mail from these and from nobody else. The database is not covered by this list: it is protected by its password, and its root account cannot be reached over the network at all.
+
+It can be left empty and filled in when the other hosts are known."
 fi
 if ! here mx && { here database || here cron; }; then
     ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
@@ -1217,7 +1245,9 @@ write_env() {
         line COMPOSE_FILE
     fi
     if [ "$publish" = 1 ]; then
-        echo "# This host's address for the other hosts, and who may connect from there."
+        echo "# This host's address for the other hosts, and who may connect to ports 10024"
+        echo "# and 10025 from there. Let only your server subnets through to the published"
+        echo "# ports in a firewall as well; see \"Ports: public and internal\" in the README."
         line MAIA_INTERNAL_ADDRESS
         line MAIA_TRUSTED_HOSTS
     fi
@@ -1674,6 +1704,17 @@ fi
     if [ "$publish" = 1 ] && here database; then
         echo "  $_n. On the other Maia hosts, give this host's address as the database"
         echo "     server and the MAIA_DB_PASSWORD from $target."
+        _n=$((_n + 1))
+    fi
+    if [ "$publish" = 1 ]; then
+        _list=$(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/')
+        case "$open_numbers" in
+            *" "*) _word=ports ;;
+            *) _word=port ;;
+        esac
+        echo "  $_n. In a firewall, let only your server subnets reach $(get MAIA_INTERNAL_ADDRESS) on"
+        echo "     $_word $_list. Docker's published ports go around ufw:"
+        echo "     see \"Ports: public and internal\" in the README for a rule that works."
         _n=$((_n + 1))
     fi
     if here web && [ "$https_open" = 1 ]; then

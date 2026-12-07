@@ -474,6 +474,59 @@ run_suite() {
         MAIA_MX_HOSTNAME=mx2.example.com MAIA_SCAN_HOST=10.0.0.2 MAIA_INTERNAL_ADDRESS=10.0.0.3 MAIA_TRUSTED_HOSTS=10.0.0.2 >/dev/null 2>&1 \
         || fail "setup for a mail server without a filter"
     expect "a mail server alone is told where its filter is" "$host/.env" MAIA_SCAN_HOST 10.0.0.2
+
+    # What the address question says about the ports it opens, what the next
+    # question says the address list covers, and the firewall in the next
+    # steps: each names only the ports this host's parts open.
+    host=$(new_host ports-mail)
+    out=$(yes "" 2>/dev/null | head -n 40 | setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan \
+        MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com 2>&1) || true
+    question=$(sed -n "/^This host's address for the other hosts/,/^  : /p" <<<"$out" | sed -n '1,/^  : /p' | tr -s ' \n' '  ')
+    if grep -q "It may be this host's public address" <<<"$question" \
+            && grep -q "These ports open on it: the mail filter (10024) and the mail server's unfiltered port (10025)" <<<"$question" \
+            && grep -q "through to 10024 and 10025 in a firewall" <<<"$question" && grep -q "go around ufw" <<<"$question" \
+            && ! grep -q 3306 <<<"$question"; then
+        ok "mail host: the address may be public, and the question names 10024 and 10025, a firewall and ufw"
+    else
+        fail "mail host, the address question: $question"
+    fi
+    out=$(yes "" 2>/dev/null | head -n 40 | setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan \
+        MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx1.example.com MAIA_INTERNAL_ADDRESS=10.0.0.2 2>&1) || true
+    question=$(sed -n '/^Who may connect/,/^  : /p' <<<"$out" | tr -s ' \n' '  ')
+    if grep -q "The database is not covered by this list" <<<"$question" \
+            && grep -q "root account cannot be reached over the network" <<<"$question"; then
+        ok "the address list says it does not cover the database, and why that is all right"
+    else
+        fail "the who-may-connect question: $question"
+    fi
+    next=$(sed -n '/^What comes next/,$p' <<<"$out" | tr -s ' \n' '  ')
+    if grep -q "let only your server subnets reach 10.0.0.2 on ports 10024 and 10025" <<<"$next" \
+            && grep -q '"Ports: public and internal"' <<<"$next"; then
+        ok "mail host: the next steps ask for a firewall on 10024 and 10025 and point to the README"
+    else
+        fail "mail host, next steps: $next"
+    fi
+    host=$(new_host ports-database)
+    out=$(yes "" 2>/dev/null | head -n 40 | setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,web,cron \
+        MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com \
+        MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_REINJECT_HOST=10.0.0.2 2>&1) || true
+    question=$(sed -n "/^This host's address for the other hosts/,/^  : /p" <<<"$out" | sed -n '1,/^  : /p' | tr -s ' \n' '  ')
+    if grep -q "This port opens on it: the database (3306). It is not encrypted" <<<"$question" \
+            && grep -q "through to 3306 in a firewall" <<<"$question" && ! grep -q 1002 <<<"$question"; then
+        ok "database host: the question names port 3306 alone"
+    else
+        fail "database host, the address question: $question"
+    fi
+    out=$(setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,web,cron \
+        MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com \
+        MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_REINJECT_HOST=10.0.0.2 MAIA_INTERNAL_ADDRESS=10.0.0.1 2>&1) \
+        || fail "database host: setup with the address"
+    next=$(sed -n '/^What comes next/,$p' <<<"$out" | tr -s ' \n' '  ')
+    if grep -q "let only your server subnets reach 10.0.0.1 on port 3306\." <<<"$next"; then
+        ok "database host: the next steps ask for a firewall on port 3306"
+    else
+        fail "database host, next steps: $next"
+    fi
     host=$(new_host web-only)
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \
         MAIA_IMAP_HOST=ssl://mail.example.com MAIA_SMTP_HOST=mail.example.com >/dev/null 2>&1 \

@@ -60,8 +60,23 @@ compose() {
     shift
     ( cd "$dir" && docker compose "$@" )
 }
+# The firewall rules the test adds to DOCKER-USER, and its two probe networks.
+firewall_cmd=()
+firewall_address=""
+firewall_off() {
+    [ -n "$firewall_address" ] || return 0
+    local rules rule
+    rules=$("${firewall_cmd[@]}" -S DOCKER-USER 2>/dev/null \
+        | grep -E -- "--ctorigdst ${firewall_address//./\\.}(/32)? " | sed 's/^-A /-D /') || true
+    while read -r rule; do
+        # shellcheck disable=SC2086
+        [ -z "$rule" ] || "${firewall_cmd[@]}" $rule || true
+    done <<<"$rules"
+}
 cleanup() {
     local dir
+    firewall_off
+    docker network rm maia-test-fw-allowed maia-test-fw-other >/dev/null 2>&1 || true
     for dir in "${hosts[@]}"; do
         compose "$dir" down --volumes --remove-orphans >/dev/null 2>&1 || true
     done
@@ -241,7 +256,8 @@ fi
 note "compose.yaml on one host"
 one=$(make_host one "$root/.env.example")
 hosts+=("$one")
-sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' "$one/.env"
+sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx,web,cron/' \
+    -e "s/^MAIA_DB_PASSWORD=.*/MAIA_DB_PASSWORD=test-$RANDOM$RANDOM$RANDOM/" "$one/.env"
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
@@ -629,6 +645,70 @@ if wait_until 30 reinject_banner; then
     ok "port 10025 is published on $address and lets this trusted host in"
 else
     fail "port 10025 on $address answered: '$(banner "$address" 10025)'"
+fi
+
+# --- the firewall rules from the README ---------------------------------------
+# The block in "Ports: public and internal" is run here as it is printed, with
+# this runner's address and one allowed subnet. A probe from that subnet must
+# still reach the published ports; one from another subnet must not; and the
+# host's own containers, which reach each other by name, must not notice.
+note "the README's firewall rules for the published ports"
+if [ "$(id -u)" = 0 ]; then firewall_cmd=(iptables); elif sudo -n true 2>/dev/null; then firewall_cmd=(sudo -n iptables); fi
+if [ "${#firewall_cmd[@]}" = 0 ] || ! "${firewall_cmd[@]}" -S DOCKER-USER >/dev/null 2>&1; then
+    echo "skip - no iptables with a DOCKER-USER chain here; the README's rules are not tested"
+else
+    block=$(awk '/<!-- firewall-example/ { found = 1; next } found && /^```sh/ { inside = 1; next }
+                 inside && /^```/ { exit } inside { print }' "$root/README.md")
+    if ! grep -q 'iptables -I DOCKER-USER' <<<"$block"; then
+        fail "the firewall block was not found in the README"
+    else
+        docker network create --subnet 192.168.251.0/24 maia-test-fw-allowed >/dev/null
+        docker network create --subnet 192.168.252.0/24 maia-test-fw-other >/dev/null
+        # probe NETWORK PORT: can a container on that network connect to this
+        # host's published port?
+        probe() {
+            docker run --rm --network "$1" --entrypoint bash "$MAIA_WEB_IMAGE" \
+                -c "timeout 4 bash -c '</dev/tcp/$address/$2'" >/dev/null 2>&1
+        }
+        if probe maia-test-fw-other 3306 && probe maia-test-fw-allowed 3306; then
+            ok "without the rules, both probes reach the database on $address:3306"
+        else
+            fail "the probes cannot reach $address:3306 even without the rules"
+        fi
+        firewall_address=$address
+        script=$(sed -e "s|^address=.*|address=$address|" -e 's|^subnets=.*|subnets="192.168.251.0/24"|' <<<"$block")
+        if [ "$(id -u)" = 0 ]; then
+            bash -e <<<"$script" || fail "the README's firewall block failed"
+        else
+            sudo -n bash -e <<<"$script" || fail "the README's firewall block failed"
+        fi
+        echo "     DOCKER-USER now holds:"
+        "${firewall_cmd[@]}" -S DOCKER-USER | sed 's/^/       /'
+        for port in 3306 10025; do
+            if probe maia-test-fw-allowed "$port"; then
+                ok "with the rules, the allowed subnet still reaches $address:$port"
+            else
+                fail "with the rules, the allowed subnet no longer reaches $address:$port"
+            fi
+            if probe maia-test-fw-other "$port"; then
+                fail "with the rules, another subnet still reaches $address:$port"
+            else
+                ok "and another subnet does not"
+            fi
+        done
+        if compose "$a" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain firewall.example >/dev/null 2>&1; then
+            ok "the host's own containers still reach the database by name"
+        else
+            fail "with the rules, maia-cron can no longer reach the database"
+        fi
+        firewall_off
+        firewall_address=""
+        if probe maia-test-fw-other 3306; then
+            ok "taken out again, the other subnet reaches the database once more"
+        else
+            fail "after taking the rules out, the other subnet still cannot reach $address:3306"
+        fi
+    fi
 fi
 
 note "result for the Compose files"

@@ -3,9 +3,11 @@
 #   COMPOSE_FILE=compose.yaml:compose.multihost.yaml        (in .env)
 #
 # It publishes the ports the other hosts need to reach, on one address of this
-# host, MAIA_INTERNAL_ADDRESS. Use an address on a private network between
-# your hosts: none of these connections is encrypted, and Docker's published
-# ports are not held back by a host firewall such as ufw.
+# host, MAIA_INTERNAL_ADDRESS. It may be the host's public address. None of
+# these connections is encrypted, which is fine between servers on a network
+# you run yourself. Docker's published ports are not held back by a host
+# firewall such as ufw: "Ports: public and internal" in the README has rules
+# for Docker's DOCKER-USER chain that let only your server subnets through.
 #
 #   3306   the database, for every other Maia container
 #   10024  the mail filter, for the mail servers
@@ -14,7 +16,7 @@
 #
 # Only the services this host actually runs (COMPOSE_PROFILES) are affected.
 # Name the other hosts in MAIA_TRUSTED_HOSTS; ports 10024 and 10025 refuse
-# everyone else.
+# everyone else. The database is guarded by its password.
 
 services:
   maia-database:
