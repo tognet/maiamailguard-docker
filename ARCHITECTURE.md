@@ -126,10 +126,10 @@ container.
   the mail in its queue.
 - **Two of maiad's settings are off for good**: its BerkeleyDB statistics
   database, which nothing in the image reads, and the scan-result cache
-  shared between its processes (`$enable_db`, `$enable_global_cache`). With
-  the pinned upstream source the shared cache makes maiad misbehave. Newer
-  Maia sources have no result cache at all, as in amavis since 2.7.0, and
-  there `$enable_global_cache` does nothing.
+  shared between its processes (`$enable_db`, `$enable_global_cache`). The
+  pinned Maia source has no result cache at all, as in amavis since 2.7.0,
+  and there `$enable_global_cache` does nothing. In older Maia sources the
+  shared cache makes maiad misbehave.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Give the container a resolver of your own (`dns:` in
   Compose, as in [`examples/compose.override.yaml`](examples/compose.override.yaml)),
@@ -162,8 +162,8 @@ attachment would otherwise not be found by its contents.
   source and under the same license, takes the place of `unrar-free` so that
   the filter itself can unpack RAR archives, but only in an image built from
   a Maia source whose `maiad` reads what current unrar versions print. The
-  pinned upstream source does not yet: with it the image keeps `unrar-free`,
-  and RAR archives reach ClamAV packed. The build log says which it was
+  pinned source does. With an older one the image keeps `unrar-free`, and
+  RAR archives reach ClamAV packed. The build log says which it was
   ("RAR archives are unpacked with unrar"), and so does:
 
   ```sh
@@ -201,8 +201,8 @@ files by itself, but not lzma or zst; a virus in one of those is only found
 when the filter unpacks it first. With the decoder, ZIP archives go to 7-Zip
 first as well.
 
-- **Only with a Maia source that has the decoder.** The pinned upstream
-  source does not yet: with it the program sits unused and nothing changes.
+- **Only with a Maia source that has the decoder.** The pinned source has
+  it. With an older one the program sits unused and nothing changes.
   The build log says which it was ("... are unpacked with 7-Zip"), and this
   prints 1 for a `maiad` with the decoder and 0 for one without:
 

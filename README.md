@@ -3,7 +3,10 @@
 [Maia Mailguard 1.05](https://github.com/einheit/maia_mailguard_1.05) in
 containers: a mail server that filters spam and viruses in front of your own,
 with a quarantine and a web interface where people look after their own mail.
-The source is the actively maintained einheit fork.
+The source is the actively maintained einheit fork. For now the images are
+built from a branch of [tognet/maia_mailguard_1.05](https://github.com/tognet/maia_mailguard_1.05)
+that carries fixes on their way into it; see
+[Building from a fork or another commit](#building-from-a-fork-or-another-commit).
 
 **Status: work in progress.** The five images build from this repository and
 pass its tests; nothing is published to a registry yet, and the mail server
@@ -1014,7 +1017,7 @@ Build arguments:
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `MAIA_REPO` | upstream Maia Mailguard on GitHub | Repository the source is downloaded from |
+| `MAIA_REPO` | for now the tognet fork of Maia Mailguard on GitHub | Repository the source is downloaded from |
 | `MAIA_REF` | a pinned commit | Commit (or branch) of that repository to build from |
 | `PHP_VERSION` | `8.6` | PHP version, from packages.sury.org |
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
@@ -1065,8 +1068,9 @@ docker compose up -d --build
 
 #### Building from a fork or another commit
 
-The images are built from upstream Maia Mailguard at one pinned commit. To
-build from a fork, or from another commit, name both in `.env`; `.env.example`
+The images are built from Maia Mailguard at one pinned commit: for now the
+`maiad-hardening` branch of the tognet fork, until its fixes are all in
+einheit's repository. To build from another fork or commit, name both in `.env`; `.env.example`
 has the two lines, commented out, with the values used otherwise:
 
 ```sh

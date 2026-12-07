@@ -10,6 +10,17 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'LICENSE']
   workflow_dispatch:
+    inputs:
+      maia_ref:
+        description: "Maia commit (or branch) to build every image from, in place of the pinned one. Empty: the pinned source."
+        default: ""
+      maia_repo:
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
+        default: ""
+      live_updates:
+        description: "Also run the filter with real ClamAV and SpamAssassin downloads"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -25,6 +36,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # A run started by hand can name another Maia source: every image is then
+      # built from it, and the same tests run. Without one, MAIA_SOURCE stays
+      # empty and the builds use the source pinned in the Dockerfile.
+      - name: Maia source
+        env:
+          MAIA_REF_IN: ${{ inputs.maia_ref }}
+          MAIA_REPO_IN: ${{ inputs.maia_repo }}
+        run: |
+          args=
+          if [ -n "$MAIA_REPO_IN" ]; then
+            printf '%s' "$MAIA_REPO_IN" | grep -Eqx 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+' \
+              || { echo "maia_repo must look like https://github.com/OWNER/NAME"; exit 1; }
+            args="--build-arg MAIA_REPO=$MAIA_REPO_IN"
+          fi
+          if [ -n "$MAIA_REF_IN" ]; then
+            printf '%s' "$MAIA_REF_IN" | grep -Eqx '[A-Za-z0-9._/-]+' \
+              || { echo "maia_ref must be a commit ID or a branch name"; exit 1; }
+            args="$args --build-arg MAIA_REF=$MAIA_REF_IN"
+          fi
+          echo "MAIA_SOURCE=$args" >> "$GITHUB_ENV"
+          if [ -n "$args" ]; then echo "Building from:$args"; else grep -E '^ARG MAIA_(REPO|REF)=' Dockerfile; fi
+
       # The setup tool, under every shell that /bin/sh could be. No Docker
       # needed, so a mistake in it shows up before the long builds.
       - name: Test maia-setup
@@ -35,23 +68,23 @@ jobs:
 
       - name: Build maia-database
         id: database
-        run: docker build --target maia-database -t maia-database:ci .
+        run: docker build --target maia-database $MAIA_SOURCE -t maia-database:ci .
 
       - name: Build maia-mx
         id: mx
-        run: docker build --target maia-mx -t maia-mx:ci .
+        run: docker build --target maia-mx $MAIA_SOURCE -t maia-mx:ci .
 
       - name: Build maia-web
         id: web
-        run: docker build --target maia-web -t maia-web:ci .
+        run: docker build --target maia-web $MAIA_SOURCE -t maia-web:ci .
 
       - name: Build maia-cron
         id: cron
-        run: docker build --target maia-cron -t maia-cron:ci .
+        run: docker build --target maia-cron $MAIA_SOURCE -t maia-cron:ci .
 
       - name: Build maia-scan
         id: scan
-        run: docker build --target maia-scan -t maia-scan:ci .
+        run: docker build --target maia-scan $MAIA_SOURCE -t maia-scan:ci .
 
       # The filter once more with DCC built in, the way someone can build it
       # for their own use. DCC's source comes from its authors' site while
@@ -59,46 +92,44 @@ jobs:
       # tested and go on.
       - name: Build maia-scan with DCC
         continue-on-error: true
-        run: docker build --target maia-scan --build-arg MAIA_BUILD_DCC=1 -t maia-scan-dcc:ci .
+        run: docker build --target maia-scan $MAIA_SOURCE --build-arg MAIA_BUILD_DCC=1 -t maia-scan-dcc:ci .
 
-      # The filter once more from a Maia source whose maiad reads unrar's
-      # listing and has the 7-Zip decoder, neither of which the pinned upstream
-      # source has yet. With such a maiad the build puts unrar itself into the
-      # image and checks 7-Zip, and the tests send a virus through it that is
-      # only found when maiad unpacks with 7-Zip. If the source cannot be
-      # fetched, this is skipped.
-      - name: Build maia-scan with unrar and the 7-Zip decoder
-        continue-on-error: true
+      # What the Maia source that was built can do. A maiad that reads unrar's
+      # listing and has the 7-Zip decoder gets unrar itself and 7-Zip put to
+      # use by the build, and the tests then send a virus that is only found
+      # when maiad unpacks with 7-Zip. A web interface that reads PostgreSQL's
+      # bytea columns is tested by storing a message with backslashes and
+      # 8-bit text and reading it back. The pinned source has both, so their
+      # absence fails the run; a source named by hand may lack them, and the
+      # tests that need them are then left out.
+      - name: What the Maia source provides
+        if: ${{ steps.web.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: |
-          docker build --target maia-scan \
-            --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=075895a8bb6b3934ef255e2cd73dcd44958c1661 \
-            -t maia-scan-7zip:ci . 2>&1 | tee /tmp/build-fork.log
-          grep -q 'maia: RAR archives are unpacked with unrar' /tmp/build-fork.log
-          grep -q 'maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip' /tmp/build-fork.log
-          docker run --rm --entrypoint sh maia-scan-7zip:ci -c \
-            'unrar | sed -n 2p; ls -l /etc/alternatives/unrar; grep -c -i unrar /usr/share/doc/unrar/copyright; ls -l /usr/bin/7z*; grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl; file --version | head -n 1; perl -T -c /var/lib/maia/maiad'
-
-      # The web interface from a Maia source that reads PostgreSQL's bytea
-      # columns, which the pinned upstream source does not do yet. The
-      # PostgreSQL test stores a message with backslashes and 8-bit text and
-      # reads it back through this image. If the source cannot be fetched,
-      # this is skipped.
-      - name: Build maia-web that reads bytea
-        continue-on-error: true
-        run: |
-          docker build --target maia-web \
-            --build-arg MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05 \
-            --build-arg MAIA_REF=075895a8bb6b3934ef255e2cd73dcd44958c1661 \
-            -t maia-web-fork:ci .
-          docker run --rm --entrypoint sh maia-web-fork:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php'
+          sevenzip=$(docker run --rm --entrypoint sh maia-scan:ci -c 'grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl' || true)
+          bytea=$(docker run --rm --entrypoint sh maia-web:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php' || true)
+          docker run --rm --entrypoint sh maia-scan:ci -c \
+            'ls -l /etc/alternatives/unrar; ls -l /usr/bin/7z* 2>/dev/null; file --version | head -n 1; perl -T -c /var/lib/maia/maiad; cat /usr/share/maia/upstream-source 2>/dev/null || true'
+          if [ "${sevenzip:-0}" -ge 1 ]; then
+            echo "SCAN_7ZIP_IMAGE=maia-scan:ci" >> "$GITHUB_ENV"; echo "maiad has the 7-Zip decoder"
+            docker run --rm --entrypoint sh maia-scan:ci -c 'unrar | sed -n 2p; grep -c -i unrar /usr/share/doc/unrar/copyright'
+          else
+            echo "maiad has no 7-Zip decoder: that test is left out"
+          fi
+          if [ "${bytea:-0}" -ge 1 ]; then
+            echo "WEB_FORK_IMAGE=maia-web:ci" >> "$GITHUB_ENV"; echo "the web interface reads bytea"
+          else
+            echo "the web interface does not read bytea: that test is left out"
+          fi
+          if [ -z "$MAIA_SOURCE" ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
+            echo "the pinned Maia source is expected to have both"; exit 1
+          fi
 
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
 
       # The project's own database container.
       - name: Test with maia-database
-        run: SCAN_DCC_IMAGE=maia-scan-dcc:ci SCAN_7ZIP_IMAGE=maia-scan-7zip:ci tests/run.sh maia-database
+        run: SCAN_DCC_IMAGE=maia-scan-dcc:ci tests/run.sh maia-database
 
       # A MariaDB server and a PostgreSQL server that Maia did not set up
       # itself, as when you bring your own. Each runs even if an earlier test
@@ -109,7 +140,7 @@ jobs:
 
       - name: Test with a separate PostgreSQL server
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
-        run: SCAN_7ZIP_IMAGE=maia-scan-7zip:ci WEB_FORK_IMAGE=maia-web-fork:ci tests/run.sh postgres
+        run: tests/run.sh postgres
 
       # The Compose files: everything on one host, then spread over two.
       - name: Test the Compose files
@@ -120,7 +151,7 @@ jobs:
   # with ClamAV's real signature download and SpamAssassin's rule update. It
   # depends on other people's servers, so it is kept out of the normal build.
   live-updates:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_updates }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
