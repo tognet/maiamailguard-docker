@@ -1239,7 +1239,20 @@ SQL
 
     lmtp() { docker exec "$sink" python /send-mail.py --host "$scan" --to "$admin" "$@"; }
     lmtp --kind clean --subject "Maia clean test" || fail "the clean message could not be handed over"
-    lmtp --kind spam  --subject "Maia GTUBE test" || fail "the spam message could not be handed over"
+    # The GTUBE message also fires MAIA_TEST_OWN_RULE. Taking its row out of
+    # maia_sa_rules makes it a rule Maia has not seen before, which maiad
+    # adds while it stores the message. With PostgreSQL that used to fail
+    # (DBD::Pg's last_insert_id under maiad's taint checks), and the message
+    # was refused for now (451) the first time.
+    echo "DELETE FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_OWN_RULE';" | sql
+    rules_before=$(echo "SELECT COALESCE(MAX(id), 0) FROM maia_sa_rules;" | sql | tr -d '[:space:]')
+    spam_answer=$(lmtp --kind spam --subject "Maia GTUBE test") || fail "the spam message could not be handed over"
+    new_rule=$(echo "SELECT COUNT(*) FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_OWN_RULE' AND id > $rules_before;" | sql | tr -d '[:space:]')
+    if grep -q '^answer: 2' <<<"$spam_answer" && [ "$new_rule" = 1 ]; then
+        ok "a spam that fires a rule Maia has not seen before is accepted the first time, and the rule is added"
+    else
+        fail "a spam that fires a rule Maia has not seen before: ${spam_answer:-no answer}, rule added: $new_rule"
+    fi
     lmtp --kind virus --subject "Maia EICAR test" || fail "the virus message could not be handed over"
 
     # sink_subject SUBJECT: did the mail server receive a message with that subject?
