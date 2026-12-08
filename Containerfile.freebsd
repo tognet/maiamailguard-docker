@@ -269,7 +269,7 @@ RUN set -eux; \
     /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
     perl -c /usr/local/sbin/maia-write-conf; \
     perl -c /usr/local/bin/maia-db-init; \
-    command -v mariadb psql; \
+    command -v mariadb; command -v psql; \
     # The Perl side and the shell side agree on SpamAssassin's folder.
     [ "$(perl -I/usr/local/lib/maia -MMaiaDocker=spamassassin_etc -e 'print spamassassin_etc()')" \
         = "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_SPAMASSASSIN_ETC")" ]; \
