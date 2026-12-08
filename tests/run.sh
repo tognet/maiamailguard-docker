@@ -1318,6 +1318,44 @@ if wait_for_scan "$scan"; then scan_up=1; fi
 if [ "$scan_up" = 1 ]; then
     ok "clamd and maiad are up"
 
+    # maiad is started as root, so it lives where only root can change it:
+    # /usr/local/sbin/maiad, root's, with every directory above it root's and
+    # not writable by group or others. Nothing is at its old path in the
+    # maia user's home, and the maiad running is the one in /usr/local/sbin:
+    # each line it logs carries the path it was started from.
+    if layout=$(docker exec "$scan" sh -c '
+            if [ -e /var/lib/maia/maiad ] || [ -L /var/lib/maia/maiad ]; then
+                echo "something is at /var/lib/maia/maiad"; exit 1
+            fi
+            for p in /usr/local/sbin/maiad /usr/local/sbin /usr/local /usr /; do
+                if [ -L "$p" ]; then echo "$p is a symbolic link"; exit 1; fi
+                if [ "$(stat -c %u "$p")" != 0 ]; then echo "$p is not owned by root"; exit 1; fi
+                if [ $(( 0$(stat -c %a "$p") & 022 )) != 0 ]; then echo "$p is writable by group or others"; exit 1; fi
+            done' 2>&1); then
+        ok "maiad is /usr/local/sbin/maiad, and only root can change or replace it"
+    else
+        fail "maiad's place in the image: $layout"
+    fi
+    scan_log=$(docker logs "$scan" 2>&1)
+    if grep -E -q ' /usr/local/sbin/maiad\[[0-9]+\]: starting\.  /usr/local/sbin/maiad at ' <<<"$scan_log"; then
+        ok "the maiad running was started as /usr/local/sbin/maiad"
+    else
+        fail "the filter's log has no start line from /usr/local/sbin/maiad"
+    fi
+    # configtest.pl checks the same on hosts that install Maia themselves
+    # (docs/maiad-install-path.txt in the Maia source), and has nothing to
+    # report here either.
+    if docker exec "$scan" grep -q 'maiad_layout_warnings' /var/lib/maia/scripts/configtest.pl; then
+        configtest=$(docker exec -u maia "$scan" /var/lib/maia/scripts/configtest.pl 2>&1 || true)
+        if grep -q '^maiad install path *: OK$' <<<"$configtest"; then
+            ok "configtest.pl reports maiad's install path as OK"
+        else
+            fail "configtest.pl does not report maiad's install path as OK: $(grep 'maiad install path' <<<"$configtest" | tr '\n' ' ')"
+        fi
+    else
+        skipped "this Maia source's configtest.pl does not check where maiad is installed"
+    fi
+
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
     # text inside the RAR self-test archive, and the license text of that
     # support has to be in the image.
@@ -1332,7 +1370,7 @@ if [ "$scan_up" = 1 ]; then
     # unrar itself belongs in the image exactly when this maiad can read its
     # listing; with any other maiad it would make RAR attachments vanish.
     if docker exec "$scan" sh -c '
-            if grep -q "^sub do_unrar_members" /var/lib/maia/maiad; then
+            if grep -q "^sub do_unrar_members" /usr/local/sbin/maiad; then
                 [ -x /usr/bin/unrar-nonfree ] && grep -q -i unrar /usr/share/doc/unrar/copyright
             else
                 [ ! -e /usr/bin/unrar-nonfree ]
@@ -1350,7 +1388,7 @@ if [ "$scan_up" = 1 ]; then
     # setting; a maiad without it does not know that setting and would not
     # start with a maiad.conf that has it.
     if docker exec "$scan" sh -c '
-            if grep -q "^sub do_7zip" /var/lib/maia/maiad; then
+            if grep -q "^sub do_7zip" /usr/local/sbin/maiad; then
                 { command -v 7zz || command -v 7z; } >/dev/null && grep -q "^[$]sevenzip" /etc/maia/maiad.conf
             else
                 ! grep -q "^[$]sevenzip" /etc/maia/maiad.conf
@@ -1747,7 +1785,7 @@ SQL
     # unpacks the attachment with 7-Zip before the scan.
     if [ "$sevenzip_tested" = 1 ]; then
         if wait_for_scan "$scan_7zip" \
-                && docker exec "$scan_7zip" grep -q '^sub do_7zip' /var/lib/maia/maiad; then
+                && docker exec "$scan_7zip" grep -q '^sub do_7zip' /usr/local/sbin/maiad; then
             ok "a filter from the image with the 7-Zip decoder started"
             docker exec "$sink" python /send-mail.py --host "$scan_7zip" --to "$admin" \
                 --kind lzma-virus --subject "Maia LZMA EICAR test" \
@@ -2317,7 +2355,7 @@ SQL
     # sent; process-quarantine.pl must decrypt a confirmed spam before
     # SpamAssassin learns it; and mail stored encrypted by the old code
     # (Crypt::CBC 2.x, which 3.x refuses) must still be read.
-    if docker exec "$scan" grep -q 'must hold a 56-byte key' /var/lib/maia/maiad; then
+    if docker exec "$scan" grep -q 'must hold a 56-byte key' /usr/local/sbin/maiad; then
         crypt_dir=$(mktemp -d)
         mkdir "$crypt_dir/keys" "$crypt_dir/scan" "$crypt_dir/spamassassin"
         # A fixed key: the old-format message below was encrypted with it.

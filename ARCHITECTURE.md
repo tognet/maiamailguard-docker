@@ -114,6 +114,13 @@ container.
   ClamAV and the filter at rest, then one process for every 300M, at least 2
   and at most 15. 4G gives 8. Fewer processes delay mail when much arrives
   together; they do not lose it.
+- **Where maiad is.** maiad is started as root and gives up root's rights
+  only once it runs, as the `maia` user. So it is `/usr/local/sbin/maiad`,
+  where only root can change or replace it, and not in `/var/lib/maia`, the
+  `maia` user's home, where upstream's Linux installers used to put it. The
+  image has nothing at that old path. The build and the tests check that
+  maiad and every directory above it are root's and not writable by anyone
+  else.
 - **Watching maiad.** maiad is started again every night, at a minute between
   02:00 and 05:00 that each container picks for itself, so that several
   filters do not all restart together. Besides that it is started again in
@@ -220,7 +227,7 @@ first as well.
   prints 1 for a `maiad` with the decoder and 0 for one without:
 
   ```sh
-  docker compose exec maia-scan grep -c '^sub do_7zip' /var/lib/maia/maiad
+  docker compose exec maia-scan grep -c '^sub do_7zip' /usr/local/sbin/maiad
   ```
 
 - **Turning it off.** In `maiad.local.conf` in `/opt/maia/scan`:

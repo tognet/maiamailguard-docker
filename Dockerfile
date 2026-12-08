@@ -615,7 +615,10 @@ RUN set -eux; \
         echo "maia: SpamAssassin's GPG.KEY was not found; sa-update will not be able to verify updates"; \
     fi
 
-COPY --from=source /src/linux/maiad /var/lib/maia/maiad
+# maiad is started as root, so it goes where only root can change it, not in
+# /var/lib/maia, the home of the maia user it runs as, where upstream's
+# installers used to put it.
+COPY --from=source /src/linux/maiad /usr/local/sbin/maiad
 COPY --from=source /src/linux/cfg_tpl/maiad.conf.tmpl /usr/share/maia/maiad.conf.tmpl
 # Rules that let SpamAssassin score ClamAV's junk-mail signatures (as upstream
 # installs them).
@@ -636,8 +639,8 @@ COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/mai
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
-    chown root:root /var/lib/maia/maiad; \
-    chmod 0755 /var/lib/maia/maiad /usr/local/sbin/maia-write-maiad-conf \
+    chown root:root /usr/local/sbin/maiad; \
+    chmod 0755 /usr/local/sbin/maiad /usr/local/sbin/maia-write-maiad-conf \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
                /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
                /usr/local/bin/maia-scan-dns-check \
@@ -660,7 +663,7 @@ RUN set -eux; \
     # goes in when the maiad being built can read what it prints: a maiad
     # that can not would unpack nothing and still drop the archive, where
     # with unrar-free it at least hands the archive on to ClamAV.
-    if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /var/lib/maia/maiad; then \
+    if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
         apt-get update; \
         apt-get install -y --no-install-recommends unrar; \
         apt-get purge -y unrar-free || true; \
@@ -681,7 +684,7 @@ RUN set -eux; \
     # $sevenzip in its maiad.conf template; make sure that all three are
     # there and that the program works. A maiad without the decoder does
     # not look for the program, and nothing changes for it.
-    if grep -q '^sub do_7zip' /var/lib/maia/maiad; then \
+    if grep -q '^sub do_7zip' /usr/local/sbin/maiad; then \
         grep -q '^\$sevenzip' /usr/share/maia/maiad.conf.tmpl \
             || { echo "maia: this maiad has the 7-Zip decoder, but its maiad.conf template does not set \$sevenzip"; exit 1; }; \
         sevenzip=$(command -v 7zz || command -v 7z || true); \
@@ -701,8 +704,20 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-scan-dns-check; \
     bash -n /usr/local/bin/maia-scan-run; \
     # maiad compiles with every module it needs (it runs in taint mode, as upstream ships it).
-    head -n 1 /var/lib/maia/maiad; \
-    perl -T -c /var/lib/maia/maiad; \
+    head -n 1 /usr/local/sbin/maiad; \
+    perl -T -c /usr/local/sbin/maiad; \
+    # Whoever can change maiad, or a directory on its path, can replace it,
+    # and root would run the replacement at maiad's next start. So maiad and
+    # every directory above it are root's and not writable by group or
+    # others, and nothing is left at its old path in the maia user's home.
+    for p in /usr/local/sbin/maiad /usr/local/sbin /usr/local /usr /; do \
+        [ ! -L "$p" ] || { echo "maia: $p is a symbolic link"; exit 1; }; \
+        [ "$(stat -c %u "$p")" = 0 ] || { echo "maia: $p is not owned by root"; exit 1; }; \
+        [ $(( 0$(stat -c %a "$p") & 022 )) = 0 ] || { echo "maia: $p is writable by group or others"; exit 1; }; \
+    done; \
+    if [ -e /var/lib/maia/maiad ] || [ -L /var/lib/maia/maiad ]; then \
+        echo "maia: something is at maiad's old path, /var/lib/maia/maiad"; exit 1; \
+    fi; \
     command -v clamd freshclam sa-update; \
     clamd --version; \
     chmod 0644 /etc/spamassassin/10_maia_pyzor.cf; \
