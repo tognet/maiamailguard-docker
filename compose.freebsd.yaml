@@ -4,7 +4,8 @@
 # (maia-setup will write that on a FreeBSD host). freebsd/host-setup.sh
 # prepares the host.
 #
-# This grows with each image that is ported to FreeBSD.
+# This grows with each image that is ported to FreeBSD: each one ported is
+# built from Containerfile.freebsd.
 
 services:
   # Podman starts again at boot only the containers marked "always": on
@@ -12,6 +13,8 @@ services:
   # compose.yaml's choice, would leave Maia down after a reboot.
   maia-database:
     restart: always
+    build:
+      dockerfile: Containerfile.freebsd
   maia-mx:
     restart: always
   maia-scan:

@@ -1,6 +1,8 @@
-# Settings for the Maia database container. Debian's own defaults are in
-# 50-server.cnf. To add or change settings, mount a file into
-# /etc/mysql/mariadb.conf.d/ with a name that sorts after this one.
+# Settings for the Maia database container. The defaults under it are
+# Debian's 50-server.cnf on Linux and freebsd/database/my.cnf on FreeBSD. To
+# add or change settings, mount a file with a name that sorts after this one
+# into /etc/mysql/mariadb.conf.d/ (Linux) or /usr/local/etc/mysql/conf.d/
+# (FreeBSD).
 
 [mariadbd]
 # Reachable from the other containers. (Debian's default is this host only.)
