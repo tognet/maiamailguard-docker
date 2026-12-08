@@ -986,9 +986,8 @@ MAIA_KEY_FILE=/etc/maia/keys/blowfish.key
   keep the key until that mail has left the quarantine and the cache.
 - The key protects the database. Whoever can read the files on Maia's hosts
   can read the key as well.
-- The web interface decrypts with phpseclib's mcrypt_compat, as upstream's
-  installers set it up. An image built with `--build-arg WITH_MCRYPT=1` has
-  PHP's mcrypt extension, which is then used instead.
+- The web interface decrypts with PHP's mcrypt extension, which the image
+  has.
 
 ### Outgoing mail
 
