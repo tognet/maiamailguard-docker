@@ -81,4 +81,8 @@ if ! crontab -u root "$crontab_file"; then
     exit 1
 fi
 
+# On FreeBSD, where PID 1 is not this container's, the pipe maia-cron-run
+# writes to so its output reaches the container log (nothing on Linux).
+maia_container_log_pipe
+
 exec cron -f

@@ -106,15 +106,17 @@ COPY --from=source /src/files/maia-pgsql.sql /usr/share/maia/schema/maia-pgsql.s
 COPY --from=source /src/LICENSE.txt /usr/share/doc/maia/LICENSE.txt
 
 COPY common/maia-common.sh /usr/local/lib/maia/common.sh
-COPY common/maia-install-templates /usr/local/bin/maia-install-templates
+COPY common/maia-platform.sh /usr/local/lib/maia/platform.sh
+COPY common/maia-install-templates common/maia-as-maia /usr/local/bin/
 
 RUN set -eux; \
-    chmod 0644 /usr/local/lib/maia/common.sh; \
-    chmod 0755 /usr/local/bin/maia-install-templates; \
+    chmod 0644 /usr/local/lib/maia/common.sh /usr/local/lib/maia/platform.sh; \
+    chmod 0755 /usr/local/bin/maia-install-templates /usr/local/bin/maia-as-maia; \
     chmod -R u=rwX,go=rX /usr/share/maia/local; \
-    # The shell helpers load in both shells the entrypoints use.
-    sh -c '. /usr/local/lib/maia/common.sh'; \
-    bash -c '. /usr/local/lib/maia/common.sh'; \
+    # The shell helpers load in both shells the entrypoints use, and know
+    # where they are.
+    sh -c '. /usr/local/lib/maia/common.sh; [ "$MAIA_OS" = Linux ]'; \
+    bash -c '. /usr/local/lib/maia/common.sh; [ "$MAIA_OS" = Linux ]'; \
     printf '%s %s\n' "${MAIA_REPO}" "${MAIA_REF}" >/usr/share/maia/upstream-source; \
     maia-install-templates; \
     test -r /var/lib/maia/templates/digest.tpl; \

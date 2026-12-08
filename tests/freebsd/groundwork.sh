@@ -1,0 +1,226 @@
+#!/bin/sh
+# The FreeBSD groundwork, on a fresh FreeBSD, as root
+# (.github/workflows/freebsd.yml runs it in a virtual machine):
+#
+#   1  freebsd/host-setup.sh prepares the host, and a second run changes nothing
+#   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
+#   3  its base stage builds, in Docker's image format
+#   4  in a container of it, platform.sh and maia-as-maia do what the start-up
+#      scripts need (tests/freebsd/platform-check.sh)
+#   5  maia_container_log_pipe carries a child's output to the container log
+#   6  maia_healthchecks runs containers' health checks, each at its interval
+#   7  Docker Compose, through Podman's API socket, merges compose.freebsd.yaml
+#      and starts a service that waits for another to be healthy
+#
+# ok or FAIL for each check; the exit status is the number of FAILs.
+set -u
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+image=maia-freebsd-base
+work=$(mktemp -d /tmp/groundwork.XXXXXX)
+results=""
+failures=0
+times=""
+
+note() { printf '\n=== %s\n' "$*"; }
+ok()   { printf 'ok   - %s\n' "$*"; results="$results
+ok   - $*"; }
+fail() { printf 'FAIL - %s\n' "$*"; results="$results
+FAIL - $*"; failures=$((failures + 1)); }
+show() { sed 's/^/     /'; }
+now()  { date +%s; }
+timed() { times="$times
+     $1: $(($(now) - $2)) s"; }
+
+cleanup() {
+    (cd "$work/project" 2>/dev/null && timeout -k 10 60 podman compose down -v >/dev/null 2>&1)
+    podman rm -f hc-fine hc-broken hc-slow log-pipe >/dev/null 2>&1
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+note "the machine"
+freebsd-version -ku | show
+
+# --- 1 ------------------------------------------------------------------------------------
+note "1. freebsd/host-setup.sh"
+t=$(now)
+if sh "$root/freebsd/host-setup.sh" >"$work/setup.log" 2>&1; then
+    ok "host-setup.sh prepares a fresh host"
+else
+    fail "host-setup.sh on a fresh host"
+fi
+show <"$work/setup.log"
+timed "host-setup.sh" "$t"
+podman --version | show
+check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
+check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
+check "net.pf.filter_local is 1, now and at boot" sh -c '[ "$(sysctl -n net.pf.filter_local)" = 1 ] && grep -q "^net.pf.filter_local=1" /etc/sysctl.conf'
+check "fdescfs is on /dev/fd, now and at boot" sh -c 'mount -t fdescfs | grep -q " on /dev/fd " && grep -q fdescfs /etc/fstab'
+check "Podman's API socket is there" test -S /var/run/podman/podman.sock
+check "podman, podman_service and maia_healthchecks start at boot" sh -c '[ "$(sysrc -n podman_enable podman_service_enable maia_healthchecks_enable | tr "\n" " ")" = "YES YES YES " ]'
+check "maia_healthchecks is running" service maia_healthchecks status
+pf_before=$(sha256 -q /etc/pf.conf)
+fstab_before=$(sha256 -q /etc/fstab)
+if sh "$root/freebsd/host-setup.sh" >"$work/setup2.log" 2>&1 \
+        && [ "$(sha256 -q /etc/pf.conf)" = "$pf_before" ] && [ "$(sha256 -q /etc/fstab)" = "$fstab_before" ] \
+        && [ "$(grep -c '^net.pf.filter_local=1' /etc/sysctl.conf)" = 1 ]; then
+    ok "a second run changes nothing"
+else
+    show <"$work/setup2.log"
+    fail "a second run of host-setup.sh fails or changes pf.conf, fstab or sysctl.conf"
+fi
+# An /etc/pf.conf of someone's own, without Podman's lines, is left alone.
+cp /etc/pf.conf "$work/pf.conf.saved"
+printf 'pass all\n' >/etc/pf.conf
+if sh "$root/freebsd/host-setup.sh" >"$work/setup3.log" 2>&1; then
+    fail "host-setup.sh accepts a pf.conf without Podman's lines"
+elif [ "$(cat /etc/pf.conf)" = "pass all" ] && grep -q 'rdr-anchor "cni-rdr/\*"' "$work/setup3.log"; then
+    ok "a pf.conf of your own without Podman's lines is left alone, and the lines to add are shown"
+else
+    show <"$work/setup3.log"
+    fail "with a pf.conf of your own: changed it, or did not show the lines"
+fi
+cp "$work/pf.conf.saved" /etc/pf.conf
+pfctl -f /etc/pf.conf
+
+# --- 2 ------------------------------------------------------------------------------------
+note "2. The same Maia source as the Dockerfile"
+for arg in MAIA_REPO MAIA_REF MIMEDECODE_FIX_REF MIMEDECODE_FIX_SHA256; do
+    linux=$(grep "^ARG $arg=" "$root/Dockerfile")
+    freebsd=$(grep "^ARG $arg=" "$root/Containerfile.freebsd")
+    if [ -n "$linux" ] && [ "$linux" = "$freebsd" ]; then
+        ok "$arg is the same in both: ${linux#ARG }"
+    else
+        fail "$arg differs: Dockerfile '${linux#ARG }', Containerfile.freebsd '${freebsd#ARG }'"
+    fi
+done
+
+# --- 3 ------------------------------------------------------------------------------------
+note "3. Containerfile.freebsd, base stage"
+t=$(now)
+if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
+        >"$work/build.log" 2>&1; then
+    ok "the base stage builds"
+    grep -e '^bash ' -e '^perl ' "$work/build.log" | show
+    podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+else
+    tail -n 30 "$work/build.log" | show
+    fail "the base stage does not build"
+fi
+timed "building the base stage" "$t"
+
+# --- 4 ------------------------------------------------------------------------------------
+note "4. platform.sh and maia-as-maia in a container"
+if podman run --rm -v "$root/tests/freebsd/platform-check.sh:/platform-check.sh:ro" "$image" sh /platform-check.sh \
+        >"$work/platform.log" 2>&1; then
+    ok "every platform check passes"
+else
+    fail "platform checks: $(grep -c '^FAIL' "$work/platform.log") failed"
+fi
+show <"$work/platform.log"
+
+# --- 5 ------------------------------------------------------------------------------------
+note "5. maia_container_log_pipe"
+podman run -d --name log-pipe "$image" sh -c '
+    . /usr/local/lib/maia/common.sh
+    maia_container_log_pipe
+    sleep 1
+    # A child that is not on a terminal, the way cron starts maia-cron-run.
+    sh -c "exec >\"\$(. /usr/local/lib/maia/platform.sh; maia_container_log_target)\" 2>&1; echo first line from a child; echo second line from a child" </dev/null
+    sh -c "exec >\"\$(. /usr/local/lib/maia/platform.sh; maia_container_log_target)\" 2>&1; echo a second child" </dev/null
+    exec sleep 600' >/dev/null
+sleep 5
+logs=$(podman logs log-pipe 2>&1)
+echo "$logs" | show
+if echo "$logs" | grep -q '^first line from a child$' && echo "$logs" | grep -q '^second line from a child$' \
+        && echo "$logs" | grep -q '^a second child$'; then
+    ok "what children write to the pipe is in the container log, the second child's too"
+else
+    fail "children's output did not reach the container log"
+fi
+podman rm -f log-pipe >/dev/null 2>&1
+
+# --- 6 ------------------------------------------------------------------------------------
+note "6. maia_healthchecks"
+podman run -d --name hc-fine --health-cmd 'test -f /tmp/ready' --health-interval 2s --health-retries 1 \
+    "$image" sh -c 'touch /tmp/ready; exec sleep 600' >/dev/null
+podman run -d --name hc-broken --health-cmd 'false' --health-interval 2s --health-retries 2 \
+    --health-start-period 0s "$image" sleep 600 >/dev/null
+podman run -d --name hc-slow --health-cmd 'echo x >>/tmp/runs' --health-interval 60s \
+    "$image" sleep 600 >/dev/null
+started=$(now)
+fine=""; broken=""
+for _ in $(seq 1 12); do
+    sleep 3
+    fine=$(podman inspect -f '{{.State.Health.Status}}' hc-fine 2>/dev/null)
+    broken=$(podman inspect -f '{{.State.Health.Status}}' hc-broken 2>/dev/null)
+    [ "$fine" = healthy ] && [ "$broken" = unhealthy ] && break
+done
+if [ "$fine" = healthy ]; then ok "a container whose check passes becomes healthy, with nobody calling the check"; else fail "hc-fine is '$fine'"; fi
+if [ "$broken" = unhealthy ]; then ok "a container whose check fails becomes unhealthy"; else fail "hc-broken is '$broken'"; fi
+# Long enough for several looks (every 5 s), well short of 60 s.
+while [ $(($(now) - started)) -lt 30 ]; do sleep 2; done
+runs=$(podman exec hc-slow sh -c 'wc -l </tmp/runs' 2>/dev/null | tr -d ' ')
+if [ "${runs:-0}" = 1 ]; then
+    ok "a check with a 60 s interval ran once in the first ~30 s, not at every look"
+else
+    fail "a check with a 60 s interval ran ${runs:-0} times in ~30 s"
+fi
+podman rm -f hc-fine hc-broken hc-slow >/dev/null 2>&1
+
+# --- 7 ------------------------------------------------------------------------------------
+note "7. Docker Compose through Podman's API socket"
+echo "     $(timeout -k 5 30 podman compose version 2>&1 | grep -i version | tail -n 1)"
+# compose.freebsd.yaml merged over compose.yaml, with every profile.
+# (The host has no Perl or jq: the YAML is read with awk.)
+got=$(cd "$root" && MAIA_DB_PASSWORD=x COMPOSE_PROFILES=database,mx,scan,web,cron \
+    timeout -k 5 60 podman compose -f compose.yaml -f compose.freebsd.yaml config 2>"$work/config.err" \
+    | awk '/^services:/ { in_s = 1; next } /^[^ ]/ { in_s = 0 }
+           in_s && /^  [a-z][a-z-]*:$/ { name = $1; sub(/:$/, "", name) }
+           in_s && /^    restart:/ { print name "=" $2 }' | sort | tr '\n' ' ')
+want="maia-cron=always maia-database=always maia-mx=always maia-scan=always maia-web=always "
+if [ "$got" = "$want" ]; then
+    ok "compose.freebsd.yaml gives every service restart: always"
+else
+    show <"$work/config.err"
+    fail "restart policies after the merge: '$got'"
+fi
+# A service that waits for another to be healthy: only maia_healthchecks
+# makes that happen on FreeBSD.
+mkdir -p "$work/project"
+cat >"$work/project/compose.yaml" <<EOF
+name: groundwork
+services:
+  first:
+    image: localhost/$image
+    command: ["sh", "-c", "sleep 3; touch /tmp/ready; exec sleep 600"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 3s
+      retries: 3
+  second:
+    image: localhost/$image
+    command: ["sleep", "600"]
+    depends_on:
+      first:
+        condition: service_healthy
+EOF
+t=$(now)
+if (cd "$work/project" && timeout -k 10 120 podman compose up -d) >"$work/up.log" 2>&1; then
+    ok "podman compose up -d returns once the first service is healthy and the second has started"
+else
+    tail -n 20 "$work/up.log" | show
+    fail "podman compose up -d did not finish within 2 minutes"
+fi
+timed "podman compose up -d, waiting for a health check" "$t"
+podman ps -a --format '{{.Names}}  {{.Status}}' | grep groundwork | show
+(cd "$work/project" && timeout -k 10 60 podman compose down -v) >/dev/null 2>&1
+
+note "time"
+printf '%s\n' "$times" | sed '/^$/d'
+note "summary"
+printf '%s\n' "$results" | sed '/^$/d'
+echo
+if [ "$failures" = 0 ]; then echo "Every check passed."; else echo "$failures check(s) failed."; fi
+exit "$failures"

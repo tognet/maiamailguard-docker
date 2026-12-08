@@ -1,0 +1,65 @@
+name: freebsd
+
+# Maia's FreeBSD images (Containerfile.freebsd), being built up one image at a
+# time. For now: freebsd/host-setup.sh prepares a fresh FreeBSD host, the base
+# stage builds, and the start-up helpers, the health-check service and Docker
+# Compose through Podman work there (tests/freebsd/groundwork.sh says what it
+# checks).
+#
+# GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
+# FreeBSD virtual machine on the Linux runner and runs the commands in it.
+# amd64 only for now; arm64 once the images are done.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Containerfile.freebsd'
+      - 'compose.freebsd.yaml'
+      - 'compose.yaml'
+      - 'freebsd/**'
+      - 'common/**'
+      - 'opt-maia/**'
+      - 'tests/freebsd/**'
+      - '.github/workflows/freebsd.yml'
+      # The pin to Maia's source: it must match Containerfile.freebsd's.
+      - 'Dockerfile'
+  pull_request:
+    paths:
+      - 'Containerfile.freebsd'
+      - 'compose.freebsd.yaml'
+      - 'compose.yaml'
+      - 'freebsd/**'
+      - 'common/**'
+      - 'opt-maia/**'
+      - 'tests/freebsd/**'
+      - '.github/workflows/freebsd.yml'
+      # The pin to Maia's source: it must match Containerfile.freebsd's.
+      - 'Dockerfile'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freebsd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  groundwork:
+    name: FreeBSD ${{ matrix.release }}, groundwork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['15.1']
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Host, base image and helpers, in a FreeBSD virtual machine
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.release }}
+          copyback: false
+          run: |
+            sh tests/freebsd/groundwork.sh

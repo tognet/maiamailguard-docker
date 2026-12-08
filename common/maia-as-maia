@@ -1,0 +1,31 @@
+#!/bin/sh
+# maia-as-maia [--keep-env] COMMAND [ARGS...]
+#
+# Runs COMMAND as the unprivileged "maia" user, with that user's groups and an
+# environment of HOME, LANG and PATH only, the way Maia's scripts and
+# SpamAssassin are run in these images. With --keep-env, COMMAND gets this
+# environment as it is instead. Its exit status is COMMAND's. Run as root; for
+# use from shell scripts and from Perl alike.
+#
+# Linux: setpriv. FreeBSD has no setpriv; its chroot(8) changes user and
+# groups when told to, and changing the root to / changes nothing else.
+set -eu
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/platform.sh"
+
+keep_env=0
+if [ "${1:-}" = --keep-env ]; then
+    keep_env=1
+    shift
+fi
+if [ "$#" -lt 1 ]; then
+    echo "usage: maia-as-maia [--keep-env] COMMAND [ARGS...]" >&2
+    exit 2
+fi
+if [ "$keep_env" = 0 ]; then
+    set -- env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH="$MAIA_USER_PATH" "$@"
+fi
+if [ "$MAIA_OS" = FreeBSD ]; then
+    exec chroot -u maia -g maia -G "$(id -Gn maia | tr ' ' ,)" / "$@"
+fi
+exec setpriv --reuid=maia --regid=maia --init-groups "$@"

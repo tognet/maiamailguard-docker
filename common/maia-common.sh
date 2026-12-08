@@ -1,5 +1,9 @@
 # Shell helpers shared by the Maia container entrypoints. Sourced, not run.
 
+# What differs between the Linux and FreeBSD images: MAIA_OS, locations, and
+# helpers in place of commands only one of them has.
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/platform.sh"
+
 # maia_file_env NAME
 #   Docker-secret style setting: if NAME_FILE is set, NAME becomes the contents
 #   of that file. Read here, as root, so the file need not be readable by the
@@ -177,9 +181,7 @@ maia_spamassassin_files() {
     fi
 
     if [ "$_maia_sa_lint" = 1 ] && [ "${MAIA_SA_LINT:-1}" != 0 ]; then
-        if ! _maia_sa_out=$(setpriv --reuid=maia --regid=maia --init-groups \
-                env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-                spamassassin --lint 2>&1); then
+        if ! _maia_sa_out=$(maia-as-maia spamassassin --lint 2>&1); then
             printf '%s\n' "$_maia_sa_out" | sed 's/^/maia: spamassassin --lint: /' >&2
             echo "maia: SpamAssassin has complaints about its configuration with your files (above). It runs with what it could read." >&2
         fi

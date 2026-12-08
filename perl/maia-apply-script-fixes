@@ -22,10 +22,12 @@ lib=${2:-/usr/local/lib/maia}
 
 for script in send-quarantine-digests.pl send-quarantine-reminders.pl maiadbtool.pl; do
     file=$dir/$script
-    sed -i \
-        -e 's/Net::SMTP->new(\$smtp_server, Port => \$smtp_port)/MaiaMail::connect($smtp_server, $smtp_port)/' \
-        -e "s|^[[:space:]]*use Net::SMTP;\$|&\nuse lib '$lib'; use MaiaMail;|" \
-        "$file"
+    # Perl and not sed -i: the same on Linux and FreeBSD, whose sed has a
+    # different -i and no \n in a replacement.
+    MAIA_FIX_LIB=$lib perl -pi -e '
+        s/Net::SMTP->new\(\$smtp_server, Port => \$smtp_port\)/MaiaMail::connect(\$smtp_server, \$smtp_port)/;
+        s/^[[:space:]]*use Net::SMTP;$/$&\nuse lib \x27$ENV{MAIA_FIX_LIB}\x27; use MaiaMail;/;
+    ' "$file"
     connects=$(grep -c 'MaiaMail::connect(\$smtp_server, \$smtp_port)' "$file" || true)
     uses=$(grep -c 'use MaiaMail;' "$file" || true)
     if [ "$connects" != 1 ] || [ "$uses" != 1 ] || grep -q 'Net::SMTP->new' "$file"; then

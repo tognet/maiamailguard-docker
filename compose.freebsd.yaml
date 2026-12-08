@@ -1,0 +1,22 @@
+# What changes when Maia runs on FreeBSD, under Podman, on top of compose.yaml.
+# Used together with it, in this order:
+#   COMPOSE_FILE=compose.yaml:compose.freebsd.yaml
+# (maia-setup will write that on a FreeBSD host). freebsd/host-setup.sh
+# prepares the host.
+#
+# This grows with each image that is ported to FreeBSD.
+
+services:
+  # Podman starts again at boot only the containers marked "always": on
+  # FreeBSD its rc.d script asks for that policy alone, so "unless-stopped",
+  # compose.yaml's choice, would leave Maia down after a reboot.
+  maia-database:
+    restart: always
+  maia-mx:
+    restart: always
+  maia-scan:
+    restart: always
+  maia-web:
+    restart: always
+  maia-cron:
+    restart: always

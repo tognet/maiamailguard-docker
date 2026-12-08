@@ -1,8 +1,9 @@
 name: build
 
 # Builds the images and tests them end to end against MariaDB and PostgreSQL.
-# A change to nothing but Markdown, the license or the FreeBSD trial builds
-# nothing; it can still be started by hand.
+# A change to nothing but Markdown, the license or FreeBSD's own files (the
+# trial, Containerfile.freebsd and what only it uses) builds nothing; it can
+# still be started by hand.
 #
 # Another repository's workflow can run it too (workflow_call), to test a Maia
 # commit of its own: the Maia fork does that for its pull requests. It then
@@ -11,9 +12,9 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml']
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml']
   workflow_dispatch:
     inputs:
       maia_ref:

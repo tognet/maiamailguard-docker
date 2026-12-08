@@ -30,7 +30,7 @@ case "${MAIA_CLAMAV_CONCURRENT_RELOAD:-0}" in
     0) concurrent_reload=no ;;
     *) echo "maia: MAIA_CLAMAV_CONCURRENT_RELOAD must be 0 or 1" >&2; exit 1 ;;
 esac
-sed -i "s/^ConcurrentDatabaseReload .*/ConcurrentDatabaseReload $concurrent_reload/" /etc/clamav/clamd.conf
+maia_sed_i "s/^ConcurrentDatabaseReload .*/ConcurrentDatabaseReload $concurrent_reload/" /etc/clamav/clamd.conf
 
 # Your own files: /opt/maia/scan and /opt/maia/spamassassin on the host. What
 # is missing there is put there now; what is there is used.

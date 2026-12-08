@@ -35,6 +35,8 @@
 #                            runs every second time (default 30; for the tests)
 set -u
 
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/platform.sh"
+
 log() { echo "maia-scan: $*" >&2; }
 die() { log "$*"; exit 1; }
 
@@ -187,9 +189,7 @@ log "clamd is ready"
 # --- SpamAssassin rules ------------------------------------------------------------
 # Rule names and descriptions, copied into the database for the web interface.
 load_rule_names() {
-    setpriv --reuid=maia --regid=maia --init-groups \
-        env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-        /var/lib/maia/scripts/load-sa-rules.pl \
+    maia-as-maia /var/lib/maia/scripts/load-sa-rules.pl \
         || log "load-sa-rules.pl failed; the rules are in use all the same"
 }
 
@@ -256,12 +256,7 @@ fi
 # --- maiad ---------------------------------------------------------------------------
 # maiad_left: the process IDs of maiad processes that are still there.
 maiad_left() {
-    local comm
-    for comm in /proc/[0-9]*/comm; do
-        case "$(cat "$comm" 2>/dev/null)" in
-            maiad*) comm=${comm#/proc/}; echo "${comm%/comm}" ;;
-        esac
-    done
+    maia_pids_of maiad
 }
 
 # Started again in place when a reason has been left in $restart_flag; any
@@ -281,6 +276,7 @@ maiad_left() {
             # And if the container as a whole runs into its ceiling
             # (MAIA_SCAN_MEMORY), the kernel is to pick one of these processes
             # and not clamd, whose loss would take the whole filter down.
+            # (Linux only: FreeBSD has nothing like it, and this does nothing.)
             echo 700 >/proc/self/oom_score_adj 2>/dev/null || true
             exec /usr/local/sbin/maiad foreground 2>&3
         ) &
@@ -323,9 +319,9 @@ write_health() {
 # The next time the clock shows $restart_at.
 next_restart() {
     local at
-    at=$(date -d "today $restart_at" +%s)
+    at=$(maia_time_at "$restart_at")
     if [ "$at" -le "$(date +%s)" ]; then
-        at=$(date -d "tomorrow $restart_at" +%s)
+        at=$(maia_time_at "$restart_at" tomorrow)
     fi
     echo "$at"
 }
@@ -350,7 +346,7 @@ monitor() {
         if [ $((now - last_cause)) -lt 3600 ] && [ "$worked" = 0 ]; then
             if [ "$told" = 0 ]; then
                 log "$reason"
-                log "starting maiad again at $(date -d "@$last_cause" +%H:%M) did not help, so that is not repeated before $(date -d "@$((last_cause + 3600))" +%H:%M); the errors above say what is wrong"
+                log "starting maiad again at $(maia_clock "$last_cause") did not help, so that is not repeated before $(maia_clock "$((last_cause + 3600))"); the errors above say what is wrong"
                 told=1
             fi
             return 0
