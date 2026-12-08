@@ -6,7 +6,7 @@ use warnings;
 use Exporter 'import';
 
 our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                    local_file host_path);
+                    local_file host_path key_file_copy);
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.
 sub env_value {
@@ -61,13 +61,20 @@ sub local_file {
 # host_path PATH: a path in one of those folders as the person running Docker
 # knows it, under MAIA_DIR on the host. Any other path is returned as it is.
 # For messages and comments.
+# key_file_copy: where maiad, process-quarantine.pl and the web interface read
+# the key for mail stored encrypted (MAIA_KEY_FILE): each container's private
+# copy, made by maia_install_key in its entrypoint. undef without MAIA_KEY_FILE.
+sub key_file_copy {
+    return defined(env_value('MAIA_KEY_FILE')) ? '/run/maia-key/blowfish.key' : undef;
+}
+
 sub host_path {
     my ($path) = @_;
     my $etc  = env_value('MAIA_ETC_DIR', '/etc/maia');
     my $host = env_value('MAIA_DIR');
     return $path unless defined $host;
     $host =~ s{/+\z}{};
-    $path =~ s{^\Q$etc\E/(?=(?:web|cron|scan|mx|templates|spamassassin|tls)(?:/|\z))}{$host/};
+    $path =~ s{^\Q$etc\E/(?=(?:web|cron|scan|mx|templates|spamassassin|tls|keys)(?:/|\z))}{$host/};
     return $path;
 }
 

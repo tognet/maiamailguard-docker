@@ -584,6 +584,7 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
   [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) ·
   [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) ·
   [A Bayes database for each account](#a-bayes-database-for-each-account) ·
+  [Storing mail encrypted](#storing-mail-encrypted) ·
   [Outgoing mail](#outgoing-mail)
 - **Web interface:**
   [The web interface on port 6141](#the-web-interface-on-port-6141) ·
@@ -666,6 +667,8 @@ too. Each container is given its own part of the folder:
 ├── spamassassin/            maia-scan and maia-cron
 │   ├── local.cf               SpamAssassin settings of your own, with examples
 │   └── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
+├── keys/                    maia-scan, maia-cron and maia-web, read-only
+│   └── blowfish.key           the key for mail stored encrypted, if you want that
 ├── web/                     maia-web
 │   ├── config.local.php       Maia settings that have no line in .env (LDAP, ...)
 │   ├── php.ini                PHP settings
@@ -689,7 +692,8 @@ too. Each container is given its own part of the folder:
   container puts into its own whatever file is missing. The templates and the
   schedule are the stock ones, ready to edit. Every other file is a starter
   that holds only comments and examples, and changes nothing until you edit
-  it. `tls` stays empty until you put a certificate there.
+  it. `tls` stays empty until you put a certificate there, and `keys` until
+  you make a key.
 - **Never overwritten.** A file that is there is left as it is, by every
   start and by every later version of the images. To get a stock file back,
   delete yours and restart.
@@ -938,6 +942,53 @@ considers spam, not only what the site as a whole does.
   in your own `local.cf`, put the same numbers in
   `/opt/maia/web/config.local.php` as `$bayes_min_ham_num` and
   `$bayes_min_spam_num`, so the statistics page counts towards them.
+
+### Storing mail encrypted
+
+The filter can store the mail it keeps (the quarantine and the cache of
+legitimate mail) encrypted, with a key that only Maia's containers hold.
+Someone who gets hold of the database, or a backup of it, cannot read the mail
+in it. Users notice nothing: the web interface decrypts what it shows and what
+it releases.
+
+Make a key, once, and keep it to root:
+
+```
+docker compose run --rm -T --no-deps --entrypoint /var/lib/maia/scripts/generate-key.pl \
+    maia-cron >/opt/maia/keys/blowfish.key
+chmod 600 /opt/maia/keys/blowfish.key
+```
+
+Then add to `.env`, and restart with `docker compose up -d`:
+
+```
+MAIA_KEY_FILE=/etc/maia/keys/blowfish.key
+```
+
+- **New mail only.** Mail stored before stays as it is, and the two are read
+  side by side.
+- **Keep a copy of the key somewhere safe.** Without it, nobody can read the
+  mail stored with it, you included. A new key does not read mail stored with
+  the old one.
+- **Every host the same.** The filter encrypts with the key, `maia-cron`
+  decrypts the mail users confirm to learn from it, and the web interface
+  decrypts to show and release. On [several hosts](#running-part-of-it-or-on-several-hosts)
+  put the same file in each host's `keys` folder and the same line in each
+  `.env`. `maia-cron` points the web interface's key file setting (System
+  Configuration) at the containers' copy of the key.
+- **Checked at the start.** A key file a container cannot read stops it, and
+  a file that is not a key `generate-key.pl` makes stops the filter and
+  `maia-cron`, each with a message that says so. The web interface shows a
+  notice in place of a message it cannot decrypt, and never releases one
+  encrypted.
+- **Switching it off** (removing the line) stores new mail as it is again.
+  The web interface can then no longer show what was stored encrypted, so
+  keep the key until that mail has left the quarantine and the cache.
+- The key protects the database. Whoever can read the files on Maia's hosts
+  can read the key as well.
+- The web interface decrypts with phpseclib's mcrypt_compat, as upstream's
+  installers set it up. An image built with `--build-arg WITH_MCRYPT=1` has
+  PHP's mcrypt extension, which is then used instead.
 
 ### Outgoing mail
 
@@ -1348,6 +1399,7 @@ Also:
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
 | `MAIA_ADMIN_TOOLS` | `0` | `1` makes `admin/configtest.php` reachable |
 | `MAIA_PER_USER_BAYES` | `0` | `1` shows users how far their own Bayes database has learned; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
+| `MAIA_KEY_FILE` | | The key for mail stored encrypted, as a path in the container: `/etc/maia/keys/blowfish.key`; see [Storing mail encrypted](#storing-mail-encrypted) |
 | `MAIA_WEB_LISTEN` | `127.0.0.1:8080` | Read by Docker Compose: where the plain HTTP port is published on the host |
 | `MAIA_WEB_HTTPS_LISTEN` | `127.0.0.1:6141` (`0.0.0.0:6141` in `.env.example`) | Read by Docker Compose: where the HTTPS port is published on the host |
 
@@ -1373,6 +1425,7 @@ Your own files (`/opt/maia/web` and `/opt/maia/templates` on the host):
 | `/etc/maia/web/fullchain.pem`, `privkey.pem` | Your certificate for HTTPS on port 443, if you have one |
 | `/etc/maia/web/self-signed.pem`, `self-signed.key` | The certificate the container signs itself when you have none |
 | `/etc/maia/templates/` | `digest.tpl`, `digest-text.tpl`, `newuser.tpl`, `reminder.tpl` |
+| `/etc/maia/keys/` | The key for mail stored encrypted (`MAIA_KEY_FILE`), read-only; `/opt/maia/keys` on the host, shared with the others |
 
 The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 443, HTTPS, which `compose.yaml` publishes as port 6141. See
@@ -1391,7 +1444,7 @@ The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 | `MAIA_PER_USER_BAYES` | `0` | `1` teaches confirmed mail to each account's own Bayes database too; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl` |
 | `MAIA_AUTH_METHOD`, `MAIA_ADDRESS_REWRITING_TYPE`, `MAIA_ROUTING_DOMAIN` | | Same values as maia-web's main instance |
-| `MAIA_KEY_FILE` | | Only if the filter stores mail encrypted |
+| `MAIA_KEY_FILE` | | The key for mail stored encrypted, as a path in the container: `/etc/maia/keys/blowfish.key`; see [Storing mail encrypted](#storing-mail-encrypted) |
 
 Your own files (`/opt/maia/cron`, `/opt/maia/templates` and
 `/opt/maia/spamassassin` on the host):
@@ -1402,6 +1455,7 @@ Your own files (`/opt/maia/cron`, `/opt/maia/templates` and
 | `/etc/maia/cron/crontab` | The schedule in use; it starts as [`opt-maia/cron/crontab`](opt-maia/cron/crontab) |
 | `/etc/maia/spamassassin/` | Your own SpamAssassin files: every `.cf`, `.pre` and `.pm`; see [SpamAssassin: your own rules](#spamassassin-your-own-rules) |
 | `/etc/maia/templates/` | The mail templates |
+| `/etc/maia/keys/` | The key for mail stored encrypted (`MAIA_KEY_FILE`), read-only; `/opt/maia/keys` on the host, shared with the others |
 
 The schedule, and why expiry of Bayes and the sender reputation runs here, are
 under [Chores on a schedule: maia-cron](ARCHITECTURE.md#chores-on-a-schedule-maia-cron).
@@ -1430,6 +1484,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
 | `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
 | `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
+| `MAIA_KEY_FILE` | | The key to store mail encrypted with, as a path in the container: `/etc/maia/keys/blowfish.key`; set it alike for maia-cron and maia-web. See [Storing mail encrypted](#storing-mail-encrypted) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests, and the check of the DNS blocklists at the start |
 | `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
@@ -1446,6 +1501,7 @@ Files and volumes:
 | `/var/lib/maia/.razor` | Volume: the Razor identity |
 | `/etc/maia/scan/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold; `/opt/maia/scan` on the host |
 | `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
+| `/etc/maia/keys/` | The key for mail stored encrypted (`MAIA_KEY_FILE`), read-only; `/opt/maia/keys` on the host, shared with the others |
 
 How the filter is fenced in and watched is described under
 [The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).

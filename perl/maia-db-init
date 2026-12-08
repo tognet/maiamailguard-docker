@@ -19,6 +19,11 @@
 # it. "maia-db-init --txrep" does only that, and never loads the schema; the
 # maia-cron container runs it at its start.
 #
+# Whenever Maia's tables are there, the web interface's encryption key file
+# (key_file in Maia's configuration) follows MAIA_KEY_FILE: the web container's
+# copy of the key when it is set; none when it is unset again and the setting
+# still names that copy. A key file set by hand elsewhere is left alone.
+#
 # Starting values, written only when the schema is loaded (all optional; they
 # can be changed later under System Configuration in the web interface):
 #   MAIA_ADMIN_EMAIL     address Maia sends its mail from
@@ -45,7 +50,7 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer db_settings);
+use MaiaDocker qw(env_value env_bool env_integer db_settings key_file_copy);
 use DBI;
 
 $| = 1;
@@ -138,6 +143,20 @@ sub ensure_txrep {
     say_log('created the table "txrep" for SpamAssassin\'s sender reputation');
 }
 
+# --- the key for mail stored encrypted --------------------------------------------
+sub keep_key_file {
+    my $want = key_file_copy();
+    my ($have) = $dbh->selectrow_array("SELECT key_file FROM maia_config WHERE id = 0");
+    if (defined $want) {
+        return if defined $have && $have eq $want;
+    } else {
+        return if !defined $have || $have ne '/run/maia-key/blowfish.key';
+    }
+    $dbh->do("UPDATE maia_config SET key_file = ? WHERE id = 0", undef, $want);
+    say_log(defined $want ? "the web interface reads the key for encrypted mail from $want (MAIA_KEY_FILE)"
+                          : "MAIA_KEY_FILE is unset: the web interface no longer has a key for encrypted mail");
+}
+
 # --- what is there? ----------------------------------------------------------
 sub expected_tables {
     open(my $fh, '<', $schema) or die "maia-db-init: cannot read $schema: $!\n";
@@ -166,6 +185,7 @@ my @missing  = grep { !$present{$_} } @expected;
 my $txrep_only = grep { $_ eq '--txrep' } @ARGV;
 if (!@missing) {
     ensure_txrep(%present);
+    keep_key_file();
     say_log("the database already holds Maia's tables; nothing to do") unless $txrep_only;
     exit 0;
 }
@@ -218,6 +238,7 @@ die "maia-db-init: loading the schema failed; see the messages above\n" if $stat
 @missing = grep { !$present{$_} } @expected;
 die "maia-db-init: the schema was loaded but these tables are missing: @missing\n" if @missing;
 ensure_txrep(%present);
+keep_key_file();
 say_log("schema loaded (" . scalar(@expected) . " tables)");
 
 # --- starting values ------------------------------------------------------------

@@ -36,6 +36,9 @@ sed -i "s/^ConcurrentDatabaseReload .*/ConcurrentDatabaseReload $concurrent_relo
 # is missing there is put there now; what is there is used.
 maia_populate scan maiad.local.conf
 
+# The key for mail stored encrypted (MAIA_KEY_FILE), as maiad's own copy.
+maia_install_key maia
+
 # maia.conf and SpamAssassin's Bayes settings (shared with maia-cron), then
 # maiad.conf.
 maia-write-conf --filter

@@ -23,6 +23,25 @@ maia_file_env() {
 # spamassassin. The helpers below fill such a folder on first use and find the
 # files in it.
 
+# maia_install_key USER
+#   Mail stored encrypted (MAIA_KEY_FILE): maiad, process-quarantine.pl and the
+#   web interface read the key from /run/maia-key/blowfish.key, a copy made
+#   here, as root, that only USER can read. So the file can be root-only on the
+#   host, and each container's own user reads its copy. Without MAIA_KEY_FILE
+#   there is no copy. A key file that cannot be read stops the container; what
+#   is in it is checked by maiad and the others when they read it.
+maia_install_key() {
+    rm -rf /run/maia-key
+    [ -n "${MAIA_KEY_FILE:-}" ] || return 0
+    if [ ! -f "$MAIA_KEY_FILE" ] || [ ! -r "$MAIA_KEY_FILE" ]; then
+        echo "maia: MAIA_KEY_FILE: $(maia_host_path "$MAIA_KEY_FILE") is not a file this container can read" >&2
+        exit 1
+    fi
+    install -d -o "$1" -m 0500 /run/maia-key
+    install -o "$1" -m 0400 "$MAIA_KEY_FILE" /run/maia-key/blowfish.key
+    echo "maia: mail is stored encrypted, with the key in $(maia_host_path "$MAIA_KEY_FILE")" >&2
+}
+
 # maia_host_path PATH
 #   A path in one of those folders as the person running Docker knows it:
 #   under MAIA_DIR on the host. Any other path is printed as it is. Used in
@@ -30,7 +49,7 @@ maia_file_env() {
 maia_host_path() {
     _maia_etc=${MAIA_ETC_DIR:-/etc/maia}
     if [ -n "${MAIA_DIR:-}" ]; then
-        for _maia_folder in web cron scan mx templates spamassassin tls; do
+        for _maia_folder in web cron scan mx templates spamassassin tls keys; do
             case "$1" in
                 "$_maia_etc/$_maia_folder" | "$_maia_etc/$_maia_folder"/*)
                     printf '%s\n' "${MAIA_DIR%/}/${1#"$_maia_etc"/}"
