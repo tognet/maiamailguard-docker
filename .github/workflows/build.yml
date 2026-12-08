@@ -145,7 +145,7 @@ jobs:
           sevenzip=$(docker run --rm --entrypoint sh maia-scan:ci -c 'grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl' || true)
           bytea=$(docker run --rm --entrypoint sh maia-web:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php' || true)
           docker run --rm --entrypoint sh maia-scan:ci -c \
-            'ls -l /etc/alternatives/unrar; ls -l /usr/bin/7z* 2>/dev/null; file --version | head -n 1; perl -T -c /var/lib/maia/maiad; cat /usr/share/maia/upstream-source 2>/dev/null || true'
+            'ls -l /etc/alternatives/unrar; ls -l /usr/bin/7z* 2>/dev/null; file --version | head -n 1; perl -T -c /usr/local/sbin/maiad; cat /usr/share/maia/upstream-source 2>/dev/null || true'
           if [ "${sevenzip:-0}" -ge 1 ]; then
             echo "SCAN_7ZIP_IMAGE=maia-scan:ci" >> "$GITHUB_ENV"; echo "maiad has the 7-Zip decoder"
             docker run --rm --entrypoint sh maia-scan:ci -c 'unrar | sed -n 2p; grep -c -i unrar /usr/share/doc/unrar/copyright'
