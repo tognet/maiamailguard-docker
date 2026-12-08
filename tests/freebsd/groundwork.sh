@@ -11,6 +11,7 @@
 #   6  maia_healthchecks runs containers' health checks, each at its interval
 #   7  Docker Compose, through Podman's API socket, merges compose.freebsd.yaml
 #      and starts a service that waits for another to be healthy
+#   8  Podman's start at boot starts a "restart: always" container on a network
 #
 # ok or FAIL for each check; the exit status is the number of FAILs.
 set -u
@@ -34,7 +35,8 @@ timed() { times="$times
 
 cleanup() {
     (cd "$work/project" 2>/dev/null && timeout -k 10 60 podman compose down -v >/dev/null 2>&1)
-    podman rm -f hc-fine hc-broken hc-slow log-pipe >/dev/null 2>&1
+    podman rm -f hc-fine hc-broken hc-slow log-pipe boot-always >/dev/null 2>&1
+    podman network rm -f groundwork-boot >/dev/null 2>&1
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -66,15 +68,21 @@ grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -
 api_pid=$(pgrep -f 'podman.* system service' | head -n 1)
 api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
 echo "     Podman's API service (pid ${api_pid:-none}): ${api_path:-no PATH seen}"
+case "$api_path" in
+    *:/usr/local/sbin:* | *:/usr/local/sbin) ok "Podman's API service has /usr/local/sbin, where dnsmasq is, in its PATH" ;;
+    *) fail "Podman's API service lacks /usr/local/sbin in its PATH: '${api_path:-none}'" ;;
+esac
 pf_before=$(sha256 -q /etc/pf.conf)
 fstab_before=$(sha256 -q /etc/fstab)
+rcconfd_before=$(cat /etc/rc.conf.d/podman /etc/rc.conf.d/podman_service | sha256 -q)
 if sh "$root/freebsd/host-setup.sh" >"$work/setup2.log" 2>&1 \
         && [ "$(sha256 -q /etc/pf.conf)" = "$pf_before" ] && [ "$(sha256 -q /etc/fstab)" = "$fstab_before" ] \
+        && [ "$(cat /etc/rc.conf.d/podman /etc/rc.conf.d/podman_service | sha256 -q)" = "$rcconfd_before" ] \
         && [ "$(grep -c '^net.pf.filter_local=1' /etc/sysctl.conf)" = 1 ]; then
     ok "a second run changes nothing"
 else
     show <"$work/setup2.log"
-    fail "a second run of host-setup.sh fails or changes pf.conf, fstab or sysctl.conf"
+    fail "a second run of host-setup.sh fails or changes pf.conf, fstab, sysctl.conf or rc.conf.d"
 fi
 # An /etc/pf.conf of someone's own, without Podman's lines, is left alone.
 cp /etc/pf.conf "$work/pf.conf.saved"
@@ -222,6 +230,25 @@ fi
 timed "podman compose up -d, waiting for a health check" "$t"
 podman ps -a --format '{{.Names}}  {{.Status}}' | grep groundwork | show
 (cd "$work/project" && timeout -k 10 60 podman compose down -v) >/dev/null 2>&1
+
+# --- 8 ------------------------------------------------------------------------------------
+note "8. Podman's start at boot"
+# A container made but not started stands in for one that ran when the host
+# went down; "service podman start" is what boot runs. On a network, so that
+# cni-dnsname has to find dnsmasq from rc.d.
+podman network create groundwork-boot >/dev/null
+podman create --name boot-always --restart always --network groundwork-boot "$image" sleep 600 >/dev/null
+service podman start >"$work/boot.log" 2>&1
+sleep 3
+state=$(podman inspect -f '{{.State.Status}}' boot-always 2>/dev/null)
+if [ "$state" = running ]; then
+    ok "service podman start, as at boot, starts a restart: always container on a network"
+else
+    show <"$work/boot.log"
+    fail "after service podman start, the restart: always container is '$state'"
+fi
+podman rm -f boot-always >/dev/null 2>&1
+podman network rm -f groundwork-boot >/dev/null 2>&1
 
 note "time"
 printf '%s\n' "$times" | sed '/^$/d'

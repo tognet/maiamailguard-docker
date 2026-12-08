@@ -14,9 +14,10 @@
 #      published ports: /etc/pf.conf from Podman's sample when there is none.
 #      An /etc/pf.conf of your own is never changed; if it lacks Podman's
 #      lines, this says which and stops before anything else is changed.
-#   5  Podman's own PATH, in containers.conf.d: rc.d starts services with a
-#      PATH without /usr/local/sbin, where dnsmasq is, and cni-dnsname could
-#      not run it for containers started by Podman's API service or at boot
+#   5  the PATH of Podman's rc.d services (in /etc/rc.conf.d): rc.d starts
+#      services with a PATH without /usr/local/sbin, where dnsmasq is, and
+#      cni-dnsname could not run it for containers that Podman's API service
+#      or its start at boot start on a network
 #   6  services, now and at boot: Podman's API socket, which Docker Compose
 #      talks to; Podman's start of containers marked "restart: always" at
 #      boot; maia_healthchecks, which runs the containers' health checks
@@ -107,25 +108,26 @@ else
 fi
 say "pf is on"
 
-# --- 5 Podman's PATH ------------------------------------------------------------------------
-engine_conf=/usr/local/etc/containers/containers.conf.d/maia-path.conf
-mkdir -p "${engine_conf%/*}"
-cat >"$engine_conf.new" <<'CONF'
-# Written by Maia's freebsd/host-setup.sh. rc.d starts services with a PATH
-# that lacks /usr/local/sbin, where dnsmasq is; cni-dnsname runs it for the
-# names of containers on a network. Podman takes this PATH however it is
-# started: Podman's API service, its start at boot, a shell.
-[engine]
-env = ["PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"]
-CONF
+# --- 5 the PATH of Podman's services ----------------------------------------------------------
+# rc.subr sources /etc/rc.conf.d/NAME in the service's own shell before it
+# starts it, so a PATH exported there reaches the service whatever its rc.d
+# script does (Podman's start their daemons with start functions of their own,
+# which rc.subr's NAME_env does not reach). A file of yours there keeps what it
+# holds; these lines are added once.
+marker="# Maia's freebsd/host-setup.sh: Podman runs dnsmasq, in /usr/local/sbin"
 path_changed=0
-if cmp -s "$engine_conf.new" "$engine_conf"; then
-    rm -f "$engine_conf.new"
-else
-    mv -f "$engine_conf.new" "$engine_conf"
-    path_changed=1
-    say "Podman's PATH includes /usr/local/sbin ($engine_conf)"
-fi
+mkdir -p /etc/rc.conf.d
+for service in podman podman_service; do
+    if ! grep -qxF "$marker" "/etc/rc.conf.d/$service" 2>/dev/null; then
+        {
+            echo "$marker"
+            echo "PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+            echo "export PATH"
+        } >>"/etc/rc.conf.d/$service"
+        path_changed=1
+    fi
+done
+[ "$path_changed" = 0 ] || say "Podman's services run with /usr/local/sbin in their PATH (/etc/rc.conf.d)"
 
 # --- 6 services ----------------------------------------------------------------------------
 install -m 0755 "$here/maia-healthchecks" /usr/local/libexec/maia-healthchecks
