@@ -2480,7 +2480,8 @@ SQL
             if [ "$db_type" = pgsql ]; then
                 spam_b64=$(echo "SELECT encode(contents, 'base64') FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
             else
-                spam_b64=$(echo "SELECT TO_BASE64(contents) FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
+                # (TO_BASE64 breaks its lines, which the client prints as "\n" in batch mode)
+                spam_b64=$(echo "SELECT REPLACE(TO_BASE64(contents), CHAR(10), '') FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
             fi
             printf '%s' "$spam_b64" | docker exec -i -w /var/www/maia "$web" php -r '
                 require "./encrypt.php";
@@ -2503,9 +2504,9 @@ SQL
             cron_extra=()
             if [ -n "$crypt_msgid" ] && [ "$seen_before" = 0 ] && [ "$(seen_as "$crypt_msgid")" = 1 ] \
                     && grep -q 'Email is encrypted' <<<"$pq_out"; then
-                ok "process-quarantine.pl decrypts a confirmed spam, and SpamAssassin learns it as it was sent"
+                ok "process-quarantine.pl decrypts a confirmed spam, and SpamAssassin learns the message as it was stored"
             else
-                fail "process-quarantine.pl did not learn the confirmed spam as it was sent (seen as $crypt_msgid: $seen_before before, $(seen_as "$crypt_msgid") after)"
+                fail "process-quarantine.pl did not learn the stored spam as it was stored (seen as $crypt_msgid: $seen_before before, $(seen_as "$crypt_msgid") after)"
                 echo "     newly seen: $(comm -13 <(echo "$seen_list_before") <(seen_all) | tr '\n' ' ')"
                 echo "     the message as sent would be: $(sa_name "$crypt_dir/spam.eml")"
                 diff <(tr -d '\r' <"$crypt_dir/spam.eml") <(tr -d '\r' <"$crypt_dir/spam-stored.eml") | head -n 12 || true
