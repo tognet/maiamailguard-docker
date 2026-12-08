@@ -49,12 +49,14 @@ jails=""
 epairs=""
 stub_pid=""
 api_pid=""
+runner_pid=""
 
 cleanup() {
     for _j in $jails; do jail -r "$_j" >/dev/null 2>&1; done
     for _e in $epairs; do ifconfig "$_e" destroy >/dev/null 2>&1; done
     [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null
     [ -z "$api_pid" ] || kill "$api_pid" 2>/dev/null
+    [ -z "$runner_pid" ] || kill "$runner_pid" 2>/dev/null
     if [ -f /etc/pf.conf.features ]; then
         mv -f /etc/pf.conf.features /etc/pf.conf
         pfctl -f /etc/pf.conf >/dev/null 2>&1
@@ -525,6 +527,18 @@ compose_down() {
     podman network ls -q | grep maiatrial | xargs podman network rm -f >/dev/null 2>&1
 }
 
+# Nothing runs health checks on FreeBSD (C), so "depends_on: service_healthy"
+# would wait for ever. A FreeBSD port would need a job on the host that runs
+# them; this loop stands in for it, every 3 seconds.
+(
+    while :; do
+        for _c in $(podman ps -q 2>/dev/null); do podman healthcheck run "$_c" >/dev/null 2>&1; done
+        sleep 3
+    done
+) &
+runner_pid=$!
+echo "     a stand-in for a host job runs \"podman healthcheck run\" on every running container every 3 s"
+
 for provider in $providers; do
     name=${provider##*/}
     note "I. Compose with $name"
@@ -555,6 +569,25 @@ for provider in $providers; do
         timed "$name up -d, settings exported" "$t"
         echo "     up -d: exit $status; what it printed (last lines):"
         tail -n 15 "$work/up.log" | show
+        if [ -z "$(cid db)$(cid app)" ]; then
+            say_no "$name: with COMPOSE_PROFILES and COMPOSE_FILE exported, nothing is started either"
+            echo "     every container there is now:"
+            podman ps -a --format '{{.Names}}  {{.Status}}  {{.Labels}}' | cut -c1-200 | show
+            compose_down
+            exported=""
+            echo "     again, with --profile and -f on the command line:"
+            t=$(now)
+            run_compose -f compose.yaml -f "$project/compose.dns.yaml" --profile database --profile app up -d >"$work/up.log" 2>&1
+            status=$?
+            timed "$name up -d, --profile and -f" "$t"
+            echo "     up -d: exit $status; what it printed:"
+            show <"$work/up.log"
+            if [ -n "$(cid db)$(cid app)" ]; then
+                say_yes "$name: starts with --profile and -f on the command line"
+            else
+                say_no "$name: starts nothing even with --profile and -f on the command line"
+            fi
+        fi
     else
         say_yes "$name: reads COMPOSE_PROFILES and COMPOSE_FILE from .env"
     fi
