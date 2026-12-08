@@ -8,6 +8,7 @@
 #   STUB_ADDRESS      what whoami.maia-test answers, so that a test can tell
 #                     which resolver a container asked
 #   STUB_PORT         53 unless set
+#   STUB_LISTEN       the address to listen on, 0.0.0.0 unless set
 use strict;
 use warnings;
 use Net::DNS;
@@ -35,7 +36,7 @@ sub reply {
 }
 
 my $server = Net::DNS::Nameserver->new(
-    LocalAddr => ['0.0.0.0'], LocalPort => $ENV{STUB_PORT} // 53,
+    LocalAddr => [$ENV{STUB_LISTEN} // '0.0.0.0'], LocalPort => $ENV{STUB_PORT} // 53,
     ReplyHandler => \&reply, Verbose => 0) or die "the stub resolver could not start\n";
 print "stub resolver ($mode) is listening\n";
 if ($server->can('start_server')) {
