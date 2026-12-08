@@ -423,7 +423,7 @@ for _pattern in '*podman-compose*' 'docker-compose*'; do
 done
 timed "installing Compose" "$t"
 # Docker Compose is installed as a plugin of the docker command, not on PATH.
-for _bin in podman-compose docker-compose /usr/local/lib/docker/cli-plugins/docker-compose; do
+for _bin in docker-compose /usr/local/lib/docker/cli-plugins/docker-compose podman-compose; do
     if command -v "$_bin" >/dev/null 2>&1 || [ -x "$_bin" ]; then
         case "$providers" in *docker-compose*) [ "${_bin##*/}" = docker-compose ] && continue ;; esac
         providers="$providers $_bin"
@@ -504,7 +504,7 @@ cid() {
     podman ps -a -q --filter label=com.docker.compose.project=maiatrial --filter "label=com.docker.compose.service=$1" | head -n 1
 }
 # run_compose ARGS...: the current Compose program in the project's folder,
-# given at most 2 minutes. With $exported set, COMPOSE_PROFILES and
+# given at most 2 minutes, then killed. With $exported set, COMPOSE_PROFILES and
 # COMPOSE_FILE are also in the environment, not only in .env.
 run_compose() {
     (
@@ -515,8 +515,14 @@ run_compose() {
             export COMPOSE_PROFILES COMPOSE_FILE
         fi
         # shellcheck disable=SC2086
-        env $compose_env timeout 120 "$provider" "$@"
+        env $compose_env timeout -k 10 120 "$provider" "$@"
     )
+    _status=$?
+    if [ "$_status" -ge 124 ]; then
+        echo "     (stopped after 2 minutes; what was still running:)"
+        ps -ax -o pid,etime,command | grep -e podman -e compose | grep -v -e grep -e 'system service' | cut -c1-160 | show
+    fi
+    return "$_status"
 }
 compose_down() {
     run_compose down -v >"$work/down.log" 2>&1 || tail -n 5 "$work/down.log" | show
