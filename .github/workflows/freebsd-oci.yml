@@ -1,7 +1,10 @@
 name: freebsd-oci
 
 # A trial, not a build: can FreeBSD OCI containers under Podman do what Maia's
-# five images need? tests/freebsd-oci/trial.sh says what it checks.
+# five images need? tests/freebsd-oci/trial.sh checks the ground (Podman,
+# images, builds, networks, ports, volumes); tests/freebsd-oci/features.sh
+# then looks for a FreeBSD counterpart of each Linux feature Maia uses, and
+# reports what it finds without failing on a "no".
 #
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
@@ -9,6 +12,7 @@ on:
   pull_request:
     paths:
       - 'tests/freebsd-oci/**'
+      - 'tests/dns-stub.pl'
       - '.github/workflows/freebsd-oci.yml'
   workflow_dispatch:
 
@@ -37,4 +41,6 @@ jobs:
           release: ${{ matrix.release }}
           copyback: false
           run: |
-            FREEBSD_OCI_RELEASE=${{ matrix.release }} sh tests/freebsd-oci/trial.sh
+            FREEBSD_OCI_RELEASE=${{ matrix.release }} sh tests/freebsd-oci/trial.sh; trial=$?
+            FREEBSD_OCI_RELEASE=${{ matrix.release }} sh tests/freebsd-oci/features.sh; features=$?
+            exit $((trial + features))
