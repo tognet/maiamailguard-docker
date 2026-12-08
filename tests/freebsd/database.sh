@@ -86,6 +86,10 @@ if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfi
     grep -E -e '^MariaDB client:' -e '^DBD::mysql ' -e 'libmariadb|libmysqlclient' -e 'mariadbd +Ver' \
         "$work/build.log" | sort -u | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+    echo "     where the size is (the build's own report):"
+    sed -n '/^largest packages:/,/^[^ ].*[^B]$/p' "$work/build.log" | head -n 13 | show
+    grep -E '^[0-9.]+[KMG]?[[:space:]]+/' "$work/build.log" | show
+    podman history --format '{{.Size}}  {{.CreatedBy}}' "$image" | cut -c1-110 | head -n 12 | show
 else
     tail -n 40 "$work/build.log" | show
     fail "maia-database does not build"
@@ -160,7 +164,7 @@ set -- $vars
 case "$1" in 12.3.*) ok "MariaDB 12.3 ($1)" ;; *) fail "MariaDB is '$1', not 12.3" ;; esac
 [ "$2" = utf8mb4 ] && ok "utf8mb4 by default" || fail "character_set_server is '$2'"
 [ "$4" = 0.0.0.0 ] && ok "it listens on every address, for the other containers" || fail "bind_address is '$4'"
-[ "$5" = 1 ] && ok "no reverse lookups (skip-name-resolve)" || fail "skip_name_resolve is '$5'"
+case "$5" in ON|1) ok "no reverse lookups (skip-name-resolve)" ;; *) fail "skip_name_resolve is '$5'" ;; esac
 [ "$6" = 67108864 ] && ok "max_allowed_packet is 64M, Maia's setting" || fail "max_allowed_packet is '$6'"
 [ "$7" = /var/lib/mysql/ ] && ok "its data is in the volume, /var/lib/mysql" || fail "datadir is '$7'"
 [ "$8" = /run/mysqld/mysqld.sock ] && ok "its socket is /run/mysqld/mysqld.sock, as on Linux" || fail "socket is '$8'"
