@@ -2466,15 +2466,19 @@ SQL
             # SpamAssassin learns must be the message as it was sent: it
             # names a learned message by its To and Date headers and body
             # (bayes_seen), and that name is worked out here from the file sent.
-            crypt_msgid=$(cron perl -MMail::SpamAssassin -e '
+            # (worked out in the running filter, whose SpamAssassin is the same:
+            # "docker exec" runs no entrypoint that could read standard input first)
+            crypt_msgid=$(docker exec -i "$scan_crypt" perl -MMail::SpamAssassin -e '
                 my $sa = Mail::SpamAssassin->new({ dont_copy_prefs => 1, local_tests_only => 1 });
                 my $m = $sa->parse(do { local $/; <STDIN> });
                 print $m->generate_msgid(), "\n"; $m->finish;' <"$crypt_dir/spam.eml" 2>/dev/null | tail -n 1 || true)
             seen_as() { echo "SELECT COUNT(*) FROM bayes_seen WHERE msgid = '$1';" | sql | tr -d '[:space:]'; }
+            seen_all() { echo "SELECT msgid FROM bayes_seen ORDER BY msgid;" | sql; }
             cron_extra=("${crypt_key_env[@]}")
             # first whatever earlier tests left confirmed
             cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
             seen_before=$(seen_as "$crypt_msgid")
+            seen_list_before=$(seen_all)
             echo "UPDATE maia_mail_recipients SET type = 'C' WHERE recipient_id = $crypt_admin AND mail_id = ${crypt_spam:-0};" | sql
             cron_extra=("${crypt_key_env[@]}" -e MAIA_PQ_LOG_LEVEL=debug-email)
             pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
@@ -2484,18 +2488,20 @@ SQL
                 ok "process-quarantine.pl decrypts a confirmed spam, and SpamAssassin learns it as it was sent"
             else
                 fail "process-quarantine.pl did not learn the confirmed spam as it was sent (seen as $crypt_msgid: $seen_before before, $(seen_as "$crypt_msgid") after)"
-                grep -i -e encrypt -e decrypt -e error -e "email ${crypt_spam:-0}" <<<"$pq_out" | tail -n 8
+                echo "     newly seen: $(comm -13 <(echo "$seen_list_before") <(seen_all) | tr '\n' ' ')"
+                tail -n 15 <<<"$pq_out"
             fi
 
             # Unset again: maia-cron takes the setting back, and the web
             # interface's copy goes.
             key_init=$(cron maia-db-init --txrep </dev/null 2>&1) || true
             docker exec "$web" rm -rf /run/maia-key /tmp/maia-test.key
-            if grep -q 'MAIA_KEY_FILE is unset' <<<"$key_init" \
-                    && [ -z "$(echo "SELECT key_file FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')" ]; then
+            key_setting=$(echo "SELECT COALESCE(key_file, '') FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+            if grep -q 'MAIA_KEY_FILE is unset' <<<"$key_init" && [ -z "$key_setting" ]; then
                 ok "without MAIA_KEY_FILE, maia-cron takes the web interface's key file setting back"
             else
-                fail "without MAIA_KEY_FILE the web interface's key file setting stays"
+                fail "without MAIA_KEY_FILE the web interface's key file setting stays ('$key_setting')"
+                tail -n 3 <<<"$key_init"
             fi
             # Without the key, the web interface says so instead of showing ciphertext.
             crypt_jar=$(mktemp)
