@@ -244,6 +244,72 @@ else
 fi
 podman rm -f maia-trial-loopback >/dev/null 2>&1
 
+# --- 6b. Why a published port once gave no answer --------------------------------------
+# In one run the port on 127.0.0.1 gave nothing, 2 ms after the same port had
+# answered on the host's address. Two suspects: pf's redirect for 127.0.0.1,
+# or this trial's own listener, which serves one connection and then has to
+# start again. Told apart here:
+#   - the one-shot listener, asked several times with no pause and with a
+#     pause, at the container's own address (no redirect), at 127.0.0.1 and at
+#     the host's address (both redirected);
+#   - a listener that never stops listening (nc -lk), asked many times with
+#     no pause at the same three.
+note "6b. The published port, asked many times"
+podman run -d --name maia-trial-oneshot --network maia-trial -p 18082:8080 "$tools" sh -c "$listen" >/dev/null 2>&1
+podman run -d --name maia-trial-always --network maia-trial -p 18083:8080 "$tools" sh -c 'nc -lk 8080 </dev/null >/dev/null' >/dev/null 2>&1
+sleep 3
+oneshot_ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' maia-trial-oneshot 2>/dev/null)
+always_ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' maia-trial-always 2>/dev/null)
+# ask_oneshot LABEL ADDRESS PORT PAUSE: six times; what each try got.
+ask_oneshot() {
+    _good=0; _line=""
+    for _i in 1 2 3 4 5 6; do
+        _out=$(nc -v -w 3 "$2" "$3" </dev/null 2>"$work/nc.err"); _status=$?
+        if [ "$_out" = maia-trial-answer ]; then
+            _good=$((_good + 1)); _line="$_line ok"
+        else
+            _line="$_line [exit $_status: $(tr '\n' ' ' <"$work/nc.err" | sed 's/^nc: //; s/ *$//')]"
+        fi
+        [ "$4" = 0 ] || sleep "$4"
+    done
+    echo "     one-shot listener, $1, pause ${4}s: $_good of 6 answered:$_line"
+    eval "oneshot_$5=$_good"
+}
+ask_oneshot "the container's own address $oneshot_ip:8080 (no redirect)" "$oneshot_ip" 8080 0 direct_fast
+ask_oneshot "127.0.0.1:18082 (redirected)" 127.0.0.1 18082 0 loop_fast
+ask_oneshot "$host_ip:18082 (redirected)" "$host_ip" 18082 0 host_fast
+sleep 1
+ask_oneshot "the container's own address $oneshot_ip:8080 (no redirect)" "$oneshot_ip" 8080 1 direct_slow
+ask_oneshot "127.0.0.1:18082 (redirected)" 127.0.0.1 18082 1 loop_slow
+ask_oneshot "$host_ip:18082 (redirected)" "$host_ip" 18082 1 host_slow
+# ask_always LABEL ADDRESS PORT: forty connections with no pause.
+ask_always() {
+    _good=0; _bad=""
+    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+        if nc -z -w 3 "$2" "$3" >/dev/null 2>"$work/nc.err"; then
+            _good=$((_good + 1))
+        else
+            _bad="$_bad [try $_i: $(tr '\n' ' ' <"$work/nc.err" | sed 's/^nc: //; s/ *$//')]"
+        fi
+    done
+    if [ "$_good" = 40 ]; then
+        ok "a listener that never stops: 40 of 40 connections with no pause, $1"
+    else
+        fail "a listener that never stops: only $_good of 40 connections, $1:$_bad"
+    fi
+}
+ask_always "at the container's own address (no redirect)" "$always_ip" 8080
+ask_always "at 127.0.0.1 (redirected)" 127.0.0.1 18083
+ask_always "at $host_ip (redirected)" "$host_ip" 18083
+if [ "$oneshot_direct_slow$oneshot_loop_slow$oneshot_host_slow" = 666 ]; then
+    ok "the one-shot listener answers every time when given a second to start again"
+else
+    fail "the one-shot listener misses answers even with a pause: $oneshot_direct_slow, $oneshot_loop_slow, $oneshot_host_slow of 6"
+fi
+echo "     pf's rules for the one-shot listener's port:"
+for _anchor in $(pfctl -a cni-rdr -s Anchors 2>/dev/null); do pfctl -a "$_anchor" -s nat 2>/dev/null | grep -e 18082 -e "$oneshot_ip"; done | show
+podman rm -f maia-trial-oneshot maia-trial-always >/dev/null 2>&1
+
 # --- 7. A named volume ---------------------------------------------------------------------
 note "7. A named volume"
 podman volume create maia-trial-data >/dev/null 2>&1 || fail "podman volume create"
