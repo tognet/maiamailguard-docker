@@ -158,7 +158,9 @@ RUN set -eux; \
     pkg install -y "${MARIADB_PKG}-server" p5-DBI; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
-    echo "largest packages:"; pkg info -sa | sort -k2 -h | tail -n 12; \
+    # The largest packages, for the build's log.
+    pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
+        | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
     rm -rf /usr/local/etc/mysql /usr/local/etc/my.cnf; \
     mkdir -p /usr/local/etc/mysql/conf.d; \
     install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld; \
@@ -193,7 +195,8 @@ RUN set -eux; \
     mariadbd --print-defaults | grep -q -e '--bind-address=0.0.0.0'; \
     mariadbd --print-defaults | grep -q -e '--skip-name-resolve'; \
     mariadbd --user=mysql --help --verbose >/dev/null; \
-    du -sh /usr/local/lib /usr/local/libexec /usr/local/share /usr/local/lib/perl5 /var/db/pkg 2>/dev/null
+    du -sh /usr/local/lib /usr/local/libexec /usr/local/share /usr/local/lib/perl5 /var/db/pkg 2>/dev/null \
+        | sed 's/^/size: /'
 
 EXPOSE 3306
 VOLUME ["/var/lib/mysql"]

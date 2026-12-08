@@ -87,9 +87,9 @@ if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfi
         "$work/build.log" | sort -u | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
     echo "     where the size is (the build's own report):"
-    sed -n '/^largest packages:/,/^[^ ].*[^B]$/p' "$work/build.log" | head -n 13 | show
-    grep -E '^[0-9.]+[KMG]?[[:space:]]+/' "$work/build.log" | show
-    podman history --format '{{.Size}}  {{.CreatedBy}}' "$image" | cut -c1-110 | head -n 12 | show
+    grep '^size: ' "$work/build.log" | sed 's/^size: //' | show
+    echo "     its layers, largest first:"
+    podman history --format '{{.Size}}  {{.CreatedBy}}' "$image" | grep -v '^0B' | sort -h -r | cut -c1-110 | head -n 8 | show
 else
     tail -n 40 "$work/build.log" | show
     fail "maia-database does not build"
