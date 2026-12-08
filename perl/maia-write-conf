@@ -19,7 +19,7 @@ use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                  local_file host_path);
+                  local_file host_path key_file_copy);
 
 my $filter     = grep { $_ eq '--filter' } @ARGV;
 my $folder     = $filter ? 'scan' : 'cron';
@@ -77,7 +77,7 @@ my %set = (
     pid_dir                => perl_quote('/run/maia'),
     log_dir                => perl_quote('console'),     # process-quarantine logs to stdout
     pq_log_level           => perl_quote(pq_log_level()),
-    key_file               => perl_quote(env_value('MAIA_KEY_FILE')),
+    key_file               => perl_quote(key_file_copy()),     # MAIA_KEY_FILE
     base_url               => perl_quote(defined $base_url ? $base_url : 'http://example.com/'),
     template_dir           => perl_quote('/var/lib/maia/templates/'),
     sa_per_user_bayes      => ($per_user_bayes ? 1 : 0),

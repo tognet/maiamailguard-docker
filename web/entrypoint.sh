@@ -65,6 +65,10 @@ for dir in "$APACHE_RUN_DIR" "$APACHE_LOCK_DIR"; do
     mkdir -p "$dir"
     chown "$APACHE_RUN_USER:$APACHE_RUN_GROUP" "$dir"
 done
+
+# The key for mail stored encrypted (MAIA_KEY_FILE), as Apache's own copy:
+# the web interface decrypts quarantined mail to show and release it.
+maia_install_key "$APACHE_RUN_USER"
 rm -f "$APACHE_PID_FILE"
 
 # HTTPS on port 443, beside plain HTTP on port 80: with your certificate from

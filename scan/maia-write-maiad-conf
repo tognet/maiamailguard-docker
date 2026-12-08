@@ -12,7 +12,7 @@ use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
 use MaiaDocker qw(env_value env_bool env_integer db_settings perl_quote write_private
-                  local_file host_path);
+                  local_file host_path key_file_copy);
 use Sys::Hostname qw(hostname);
 
 my $template = '/usr/share/maia/maiad.conf.tmpl';
@@ -141,6 +141,12 @@ my @lines = (
     '# it has learned enough (MAIA_PER_USER_BAYES).',
     '$sa_per_user_bayes = ' . ($per_user_bayes ? 1 : 0) . ';',
 );
+if (defined(my $key_file = key_file_copy())) {
+    push @lines, '',
+        '# Mail is stored encrypted, with this key (MAIA_KEY_FILE; the entrypoint',
+        '# made this copy of it, readable by maiad alone).',
+        "\$key_file = " . perl_quote($key_file) . ';';
+}
 if (@local_domains) {
     push @lines, '',
         '# Domains whose recipients count as local (MAIA_LOCAL_DOMAINS).',

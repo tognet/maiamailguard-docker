@@ -51,6 +51,7 @@ scan3=maia-test-$kind-scan3
 scan_dcc=maia-test-$kind-scan-dcc
 scan_7zip=maia-test-$kind-scan-7zip
 scan_bayes=maia-test-$kind-scan-bayes
+scan_crypt=maia-test-$kind-scan-crypt
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 dns_a=maia-test-$kind-dns-a
@@ -81,7 +82,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$web_fork" \
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$web_fork" \
         "$dns_a" "$dns_b" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
@@ -2302,6 +2303,263 @@ SQL
         rm -rf "$bayes_dir"
     else
         skipped "this Maia source has no \$sa_per_user_bayes, so a Bayes database for each account is not tested"
+    fi
+
+    # --- mail stored encrypted ($key_file, MAIA_KEY_FILE) -----------------------
+    # One more filter, started with a key. What it stores must be encrypted in
+    # the database; the web interface must show it and release it as it was
+    # sent; process-quarantine.pl must decrypt a confirmed spam before
+    # SpamAssassin learns it; and mail stored encrypted by the old code
+    # (Crypt::CBC 2.x, which 3.x refuses) must still be read.
+    if docker exec "$scan" grep -q 'must hold a 56-byte key' /var/lib/maia/maiad; then
+        crypt_dir=$(mktemp -d)
+        mkdir "$crypt_dir/keys" "$crypt_dir/scan" "$crypt_dir/spamassassin"
+        # A fixed key: the old-format message below was encrypted with it.
+        printf '%s' 'maia-docker-test-key-for-mail-stored-encrypted-012345678' >"$crypt_dir/keys/blowfish.key"
+        chmod 0600 "$crypt_dir/keys/blowfish.key"
+        # SpamAssassin learns nothing by itself here: what it learns from the
+        # spam below is learned by process-quarantine.pl.
+        echo 'bayes_auto_learn 0' >"$crypt_dir/spamassassin/maia-crypt-test.cf"
+        chmod -R go+rX "$crypt_dir/scan" "$crypt_dir/spamassassin"
+        crypt_key_env=(-e MAIA_KEY_FILE=/etc/maia/keys/blowfish.key -v "$crypt_dir/keys:/etc/maia/keys:ro")
+
+        # generate-key.pl makes a key maiad accepts: 56 base64 characters, a new one each time
+        # (after a marker: the entrypoint may print to standard output first)
+        new_key() { cron sh -c 'printf "KEY:"; /var/lib/maia/scripts/generate-key.pl' </dev/null 2>/dev/null | sed -n 's/^.*KEY://p'; }
+        key_a=$(new_key || true)
+        key_b=$(new_key || true)
+        if [ "${#key_a}" = 56 ] && grep -qE '^[A-Za-z0-9+/]{56}$' <<<"$key_a" && [ "$key_a" != "$key_b" ]; then
+            ok "generate-key.pl makes a 56-byte key, a different one each time"
+        else
+            fail "generate-key.pl did not make a 56-byte key (${#key_a} bytes), or made the same twice"
+        fi
+
+        docker rm -f -v "$scan_crypt" >/dev/null 2>&1 || true
+        docker run -d --name "$scan_crypt" --network "$net" "${scan_env[@]}" "${crypt_key_env[@]}" \
+            -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
+            -v "$crypt_dir/scan:/etc/maia/scan" -v "$crypt_dir/spamassassin:/etc/maia/spamassassin" \
+            "$SCAN_IMAGE" >/dev/null
+        if wait_for_scan "$scan_crypt"; then
+            crypt_log=$(docker logs "$scan_crypt" 2>&1)
+            if grep -q 'mail is stored encrypted, with the key in' <<<"$crypt_log" \
+                    && docker exec "$scan_crypt" grep -q "^\$key_file = '/run/maia-key/blowfish.key';" /etc/maia/maiad.conf \
+                    && [ "$(docker exec "$scan_crypt" stat -c '%U %a' /run/maia-key/blowfish.key)" = "maia 400" ]; then
+                ok "with MAIA_KEY_FILE the filter reads its own copy of the key, readable by maiad alone"
+            else
+                fail "the filter with MAIA_KEY_FILE has no copy of the key, or maiad.conf does not name it"
+                grep -i 'key' <<<"$crypt_log" | tail -n 5
+            fi
+
+            # The spam is written to a file first and sent from there: the
+            # id SpamAssassin gives a message it learned is made from that file.
+            docker exec "$sink" sh -c "python /send-mail.py --host x --to '$admin' --kind spam \
+                --subject 'Maia encrypted spam test' --print >/tmp/crypt-spam.eml"
+            docker exec "$sink" cat /tmp/crypt-spam.eml >"$crypt_dir/spam.eml"
+            docker exec "$sink" python -c "import smtplib; smtplib.LMTP('$scan_crypt', 10024).sendmail('sender@example.net', ['$admin'], open('/tmp/crypt-spam.eml', 'rb').read())" \
+                || fail "the spam could not be handed to the filter with the key"
+            docker exec "$sink" python /send-mail.py --host "$scan_crypt" --to "$admin" \
+                --kind 8bit-virus --subject "Maia encrypted bytes test" \
+                || fail "the virus with 8-bit text could not be handed to the filter with the key"
+            crypt_stored() { [ "$(quarantined 'Maia encrypted spam test' "'S'")" = 1 ] \
+                             && [ "$(quarantined 'Maia encrypted bytes test' "'V'")" = 1 ]; }
+            wait_until 60 crypt_stored || true
+
+            # stored_encrypted SUBJECT TEXT: is it stored encrypted, without TEXT in clear?
+            stored_encrypted() {
+                if [ "$db_type" = pgsql ]; then
+                    echo "SELECT COUNT(*) FROM maia_mail WHERE subject = '$1'
+                          AND substring(contents from 1 for 8) = 'RandomIV'::bytea
+                          AND position('$2'::bytea in contents) = 0;" | sql | tr -d '[:space:]'
+                else
+                    echo "SELECT COUNT(*) FROM maia_mail WHERE subject = '$1'
+                          AND LEFT(contents, 8) = 'RandomIV' AND LOCATE('$2', contents) = 0;" | sql | tr -d '[:space:]'
+                fi
+            }
+            if [ "$(stored_encrypted 'Maia encrypted spam test' 'XJS*C4JDBQADN1')" = 1 ] \
+                    && [ "$(stored_encrypted 'Maia encrypted bytes test' 'MAIA-BYTES')" = 1 ]; then
+                ok "the quarantined spam and virus are stored encrypted"
+            else
+                fail "the spam and virus are not both stored encrypted (spam $(quarantined 'Maia encrypted spam test' "'S'"), virus $(quarantined 'Maia encrypted bytes test' "'V'") quarantined)"
+                docker logs "$scan_crypt" 2>&1 | grep -i -e error -e TROUBLE -e encrypt | tail -n 5
+            fi
+            crypt_admin=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+            crypt_virus=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia encrypted bytes test';" | sql | tr -d '[:space:]')
+            crypt_spam=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia encrypted spam test';" | sql | tr -d '[:space:]')
+
+            # The old format: a message Crypt::CBC 2.33 encrypted with maiad's
+            # old options and this key, stored as a virus for the administrator.
+            old_b64='UmFuZG9tSVaI8sSj1YVMDAvzx43cl6fjDhDc7tCVExjlzUzMxtqbRhMCUjusn97hOW9gOSrCGWw0ONecf7iOoZ7dVl3P7fqABJpuDqz5Mp/eG08tWJdDzPbk1udnydo//jjYg8BaljZoaGwDIUljTlpwZ/7nT9Tg/s25zdROEVl0sbcXjXlI+MHlmqwQdkBZxd2Ajv2Jtx65QbdfkLpkuxGsRtgQLpK6uFOzLEMC2tsPVX89qWthntJwC6deZZKVx+ETHknlYXlyEuhrZz63TK7EGyEYJl/P1r7TMDS8cPU='
+            if [ "$db_type" = pgsql ]; then old_contents="decode('$old_b64', 'base64')"; else old_contents="FROM_BASE64('$old_b64')"; fi
+            sql <<SQL
+INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents)
+  SELECT received_date, size, sender_email, envelope_to, 'Maia old encrypted test', $old_contents
+  FROM maia_mail WHERE id = ${crypt_virus:-0};
+INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+  SELECT id, $crypt_admin, 'V', 'maia-old-encrypted-test-token' FROM maia_mail WHERE subject = 'Maia old encrypted test';
+SQL
+            crypt_old=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia old encrypted test';" | sql | tr -d '[:space:]')
+
+            # The web interface: its own copy of the key, as its entrypoint
+            # makes it, and maia-cron points the key file setting at it.
+            docker cp "$crypt_dir/keys/blowfish.key" "$web:/tmp/maia-test.key"
+            docker exec -e MAIA_KEY_FILE=/tmp/maia-test.key "$web" \
+                sh -c '. /usr/local/lib/maia/common.sh; maia_install_key www-data' >/dev/null 2>&1 || true
+            cron_extra=("${crypt_key_env[@]}")
+            key_init=$(cron maia-db-init --txrep </dev/null 2>&1) || true
+            cron_extra=()
+            if grep -q 'reads the key for encrypted mail from /run/maia-key/blowfish.key' <<<"$key_init" \
+                    && [ "$(echo "SELECT key_file FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')" = /run/maia-key/blowfish.key ]; then
+                ok "maia-cron points the web interface's key file setting at the containers' copy of the key"
+            else
+                fail "the web interface's key file setting was not set from MAIA_KEY_FILE"
+                tail -n 5 <<<"$key_init"
+            fi
+
+            crypt_jar=$(mktemp)
+            curl -s -o /dev/null -c "$crypt_jar" -b "$crypt_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            view_page() { curl -s -b "$crypt_jar" "$base/hosted-mail/view.php?id=$1&cache_type=virus" || true; }
+            page=$(view_page "${crypt_virus:-0}")
+            if grep -q -F 'MAIA-BYTES' <<<"$page" && ! grep -q -F 'cannot be decrypted' <<<"$page"; then
+                ok "the web interface decrypts and shows a message stored encrypted"
+            else
+                fail "the web interface does not show the message stored encrypted"
+                { grep -i -o -e 'cannot be decrypted[^<]*' -e 'RandomIV.\{0,20\}' <<<"$page" | head -n 3; } || true
+                { docker logs "$web" 2>&1 | grep -i -e decrypt -e mcrypt -e 'PHP Fatal' | tail -n 5; } || true
+            fi
+            page=$(view_page "${crypt_old:-0}")
+            if grep -q -F 'MAIA-OLD-FORMAT stored by Crypt::CBC 2.x' <<<"$page"; then
+                ok "and one stored encrypted by the old code (Crypt::CBC 2.x)"
+            else
+                fail "the web interface does not show the message stored encrypted by the old code"
+            fi
+
+            # Release it, the way the link in a digest does: it must arrive
+            # with the bytes that were sent, not encrypted.
+            crypt_token=$(echo "SELECT token FROM maia_mail_recipients WHERE mail_id = ${crypt_virus:-0};" | sql | tr -d '[:space:]')
+            crypt_answer=$(curl -s -i -c "$crypt_jar" -b "$crypt_jar" \
+                "$base/hosted-mail/rescue.php?id=$crypt_admin&euid=$crypt_admin&token=$crypt_token&type=virus" || true)
+            if grep -q 'name="digestconfirm"' <<<"$crypt_answer"; then
+                crypt_ufid=$(sed -n 's/.*name="ufid" value="\([^"]*\)".*/\1/p' <<<"$crypt_answer" | head -n 1)
+                crypt_action=$(sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' <<<"$crypt_answer" | head -n 1 | sed 's/&amp;/\&/g')
+                crypt_answer=$(curl -s -i -c "$crypt_jar" -b "$crypt_jar" --data-urlencode "ufid=$crypt_ufid" -d 'digest_confirm=x' \
+                    "$base/hosted-mail/$crypt_action" || true)
+            fi
+            crypt_bytes_json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' 'MAIA-BYTES C:\Users\tog let’s café')
+            # (logs read into a variable first: with pipefail, a grep -q that stops
+            # reading early makes "docker logs" fail)
+            crypt_released() {
+                local sink_log
+                sink_log=$(docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia encrypted bytes test"' || true)
+                grep -q -F "\"marked\": [$crypt_bytes_json]" <<<"$sink_log"
+            }
+            if wait_until 30 crypt_released; then
+                ok "released from the quarantine, it arrives decrypted, with the bytes that were sent"
+            else
+                fail "the released message did not arrive decrypted with its bytes intact"
+                { docker logs "$sink" 2>/dev/null | grep -F 'Maia encrypted bytes test' | tail -n 2; } || true
+            fi
+            rm -f "$crypt_jar"
+
+            # process-quarantine.pl: the administrator confirms the spam. What
+            # SpamAssassin learns must be the stored message itself, decrypted:
+            # SpamAssassin names a learned message by its To and Date headers
+            # and its body (bayes_seen). The name expected is worked out from
+            # the stored message as the web interface's own code decrypts it,
+            # which the release above shows to be exact.
+            # sa_name FILE: SpamAssassin's name for the message in FILE (worked out
+            # in the running filter: "docker exec" runs no entrypoint, which
+            # could read standard input first)
+            sa_name() {
+                docker exec -i "$scan_crypt" perl -MMail::SpamAssassin -e '
+                    my $sa = Mail::SpamAssassin->new({ dont_copy_prefs => 1, local_tests_only => 1 });
+                    my $m = $sa->parse(do { local $/; <STDIN> });
+                    print $m->generate_msgid(), "\n"; $m->finish;' <"$1" 2>/dev/null | tail -n 1 || true
+            }
+            if [ "$db_type" = pgsql ]; then
+                spam_b64=$(echo "SELECT encode(contents, 'base64') FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
+            else
+                # (TO_BASE64 breaks its lines, which the client prints as "\n" in batch mode)
+                spam_b64=$(echo "SELECT REPLACE(TO_BASE64(contents), CHAR(10), '') FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
+            fi
+            printf '%s' "$spam_b64" | docker exec -i -w /var/www/maia "$web" php -r '
+                require "./encrypt.php";
+                echo decrypt_text("maia-docker-test-key-for-mail-stored-encrypted-012345678",
+                                  base64_decode(stream_get_contents(STDIN)));' >"$crypt_dir/spam-stored.eml" 2>/dev/null || true
+            crypt_msgid=$(sa_name "$crypt_dir/spam-stored.eml")
+            if ! grep -q 'XJS\*C4JDBQADN1' "$crypt_dir/spam-stored.eml"; then
+                fail "the web interface's code does not decrypt the stored spam (${#spam_b64} base64 characters)"
+            fi
+            seen_as() { echo "SELECT COUNT(*) FROM bayes_seen WHERE msgid = '$1';" | sql | tr -d '[:space:]'; }
+            seen_all() { echo "SELECT msgid FROM bayes_seen ORDER BY msgid;" | sql; }
+            cron_extra=("${crypt_key_env[@]}")
+            # first whatever earlier tests left confirmed
+            cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
+            seen_before=$(seen_as "$crypt_msgid")
+            seen_list_before=$(seen_all)
+            echo "UPDATE maia_mail_recipients SET type = 'C' WHERE recipient_id = $crypt_admin AND mail_id = ${crypt_spam:-0};" | sql
+            cron_extra=("${crypt_key_env[@]}" -e MAIA_PQ_LOG_LEVEL=debug-email)
+            pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
+            cron_extra=()
+            if [ -n "$crypt_msgid" ] && [ "$seen_before" = 0 ] && [ "$(seen_as "$crypt_msgid")" = 1 ] \
+                    && grep -q 'Email is encrypted' <<<"$pq_out"; then
+                ok "process-quarantine.pl decrypts a confirmed spam, and SpamAssassin learns the message as it was stored"
+            else
+                fail "process-quarantine.pl did not learn the stored spam as it was stored (seen as $crypt_msgid: $seen_before before, $(seen_as "$crypt_msgid") after)"
+                echo "     newly seen: $(comm -13 <(echo "$seen_list_before") <(seen_all) | tr '\n' ' ')"
+                echo "     the message as sent would be: $(sa_name "$crypt_dir/spam.eml")"
+                diff <(tr -d '\r' <"$crypt_dir/spam.eml") <(tr -d '\r' <"$crypt_dir/spam-stored.eml") | head -n 12 || true
+                tail -n 15 <<<"$pq_out"
+            fi
+
+            # Unset again: maia-cron takes the setting back, and the web
+            # interface's copy goes.
+            key_init=$(cron maia-db-init --txrep </dev/null 2>&1) || true
+            docker exec "$web" rm -rf /run/maia-key /tmp/maia-test.key
+            key_setting=$(echo "SELECT COALESCE(key_file, '') FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+            if grep -q 'MAIA_KEY_FILE is unset' <<<"$key_init" && [ -z "$key_setting" ]; then
+                ok "without MAIA_KEY_FILE, maia-cron takes the web interface's key file setting back"
+            else
+                fail "without MAIA_KEY_FILE the web interface's key file setting stays ('$key_setting')"
+                tail -n 3 <<<"$key_init"
+            fi
+            # Without the key, the web interface says so instead of showing ciphertext.
+            crypt_jar=$(mktemp)
+            curl -s -o /dev/null -c "$crypt_jar" -b "$crypt_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            page=$(view_page "${crypt_old:-0}")
+            rm -f "$crypt_jar"
+            if grep -q -F 'cannot be decrypted' <<<"$page" && ! grep -q -F 'RandomIV' <<<"$page"; then
+                ok "without the key, the web interface shows a notice instead of the encrypted text"
+            else
+                fail "without the key, the web interface does not say it cannot decrypt the message"
+            fi
+        else
+            fail "the filter with MAIA_KEY_FILE did not start"
+            docker logs "$scan_crypt" 2>&1 | tail -n 12
+        fi
+        docker rm -f -v "$scan_crypt" >/dev/null 2>&1 || true
+
+        # A key file that is not a key: the filter must refuse to start, and say why.
+        head -c 45 "$crypt_dir/keys/blowfish.key" >"$crypt_dir/keys/short.key"
+        chmod 0600 "$crypt_dir/keys/short.key"
+        docker run -d --name "$scan_crypt" --network "$net" "${scan_env[@]}" \
+            -e MAIA_KEY_FILE=/etc/maia/keys/short.key -v "$crypt_dir/keys:/etc/maia/keys:ro" \
+            -e MAIA_SCAN_ALLOW="$test_subnet" "$SCAN_IMAGE" >/dev/null
+        short_key_said() { grep -q 'must hold a 56-byte key' <<<"$(docker logs "$scan_crypt" 2>&1)"; }
+        if wait_until 180 short_key_said && ! docker exec "$scan_crypt" maia-scan-healthcheck >/dev/null 2>&1; then
+            ok "a key file that is not a 56-byte key stops the filter, with a message that says so"
+        else
+            fail "the filter with a 45-byte key did not refuse it with a message"
+            docker logs "$scan_crypt" 2>&1 | tail -n 8
+        fi
+        docker rm -f -v "$scan_crypt" >/dev/null 2>&1 || true
+        docker run --rm -v "$crypt_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rm -rf "$crypt_dir" 2>/dev/null || true
+    else
+        skipped "this Maia source's maiad does not check its key file, so mail stored encrypted is not tested"
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates

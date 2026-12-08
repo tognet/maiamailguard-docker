@@ -29,7 +29,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=a05a3010f517980003a65e7fa4dff559d5915420
+ARG MAIA_REF=cb36a6f25757288c39c078c444eda9a23b5535e7
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -65,6 +65,11 @@ ARG MAIA_REF
 # fixup-Mail_mimeDecode.sh installs, pinned to a commit and checksum.
 ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
 ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
+# phpseclib's mcrypt_compat 2.0.6 (lib/mcrypt.php), the file upstream's
+# supply-mcrypt.sh installs: the web interface decrypts mail stored encrypted
+# with it where PHP has no mcrypt extension. Pinned to a commit and checksum.
+ARG MCRYPT_COMPAT_REF=e5924504997b4f90772034cefd89dc2f4ec189dc
+ARG MCRYPT_COMPAT_SHA256=9553f048309180dd1bbfba08c43859ff0830a8fa74b158976be7adce23472ea6
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -79,7 +84,10 @@ RUN set -eux; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
     curl -fsSL -o /out/mimeDecode.php \
         "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
+    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -; \
+    curl -fsSL -o /out/mcrypt.php \
+        "https://raw.githubusercontent.com/phpseclib/mcrypt_compat/${MCRYPT_COMPAT_REF}/lib/mcrypt.php"; \
+    echo "${MCRYPT_COMPAT_SHA256}  /out/mcrypt.php" | sha256sum -c -
 
 # ---------------------------------------------------------------------------
 # base: what every Maia image shares
@@ -232,9 +240,10 @@ ARG PHP_REPO=sury
 ARG PHP_VERSION=8.6
 # maia-smoke-test at the end of the build: fail | warn | skip
 ARG SMOKE_TEST=fail
-# mcrypt is only used to decrypt mail that maiad stored encrypted ($key_file, a
-# feature Maia labels deprecated). Like upstream's web-only installer, the image
-# leaves it out; build with --build-arg WITH_MCRYPT=1 if you need it.
+# Mail that maiad stored encrypted (MAIA_KEY_FILE) is decrypted with
+# phpseclib's mcrypt_compat, as upstream's installers set it up: Debian's
+# php-phpseclib3 and mcrypt_compat's one file. --build-arg WITH_MCRYPT=1 adds
+# the mcrypt extension, which is then used instead.
 ARG WITH_MCRYPT=0
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -258,7 +267,7 @@ RUN set -eux; \
         "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
         "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
         "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
-        php-pear smarty3; \
+        php-pear smarty3 php-phpseclib3; \
     if [ "${WITH_MCRYPT}" = "1" ]; then \
         apt-get install -y --no-install-recommends "php${PHP_VERSION}-mcrypt"; \
     fi; \
@@ -282,6 +291,7 @@ RUN set -ux; \
     php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
 
 COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+COPY --from=source /out/mcrypt.php /usr/share/php/phpseclib/mcrypt_compat/mcrypt.php
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
@@ -298,6 +308,7 @@ COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-ap
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
+COPY web/maia-mcrypt-check.php /usr/local/lib/maia/mcrypt-check.php
 COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
 
 RUN set -eux; \
@@ -362,6 +373,7 @@ RUN set -eux; \
         php -m | grep -qix "${mod}"; \
     done; \
     if [ "${WITH_MCRYPT}" = "1" ]; then php -m | grep -qix mcrypt; fi; \
+    php /usr/local/lib/maia/mcrypt-check.php; \
     test -f /var/htmlpurifier/library/HTMLPurifier.auto.php; \
     apache2ctl configtest; \
     # The same with HTTPS, on a certificate made for the test and removed again:
@@ -399,7 +411,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Mail::SpamAssassin          process-quarantine.pl, load-sa-rules.pl, sa-learn
 #   Template, Data::UUID        send-quarantine-digests.pl
 #   Text::CSV, Net::LDAP        maiadbtool.pl
-#   Crypt::CBC + Blowfish       process-quarantine.pl, only with $key_file
+#   Crypt::Blowfish             maiad and process-quarantine.pl, only with
+#                               $key_file (Maia no longer uses Crypt::CBC)
 #   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
 #   Encode::HanExtra            decoders for GB18030 and other Chinese charsets
 #                               Perl lacks, for SpamAssassin and maiad alike
@@ -416,7 +429,7 @@ RUN set -eux; \
         spamassassin \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
-        libcrypt-cbc-perl libcrypt-blowfish-perl \
+        libcrypt-blowfish-perl \
         libencode-hanextra-perl; \
     rm -rf /var/lib/apt/lists/*; \
     # Scripts run as an unprivileged "maia" user, as in upstream's installers.
@@ -449,7 +462,7 @@ RUN set -eux; \
     command -v mariadb psql; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
-             Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
+             Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
              IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
         perl -M"$m" -e 1; \
     done; \

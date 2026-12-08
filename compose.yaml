@@ -166,6 +166,8 @@ services:
       - ${MAIA_DIR:-/opt/maia}/scan:/etc/maia/scan
       # local.cf, shared with maia-cron
       - ${MAIA_DIR:-/opt/maia}/spamassassin:/etc/maia/spamassassin
+      # the key for mail stored encrypted (MAIA_KEY_FILE), shared with the others
+      - ${MAIA_DIR:-/opt/maia}/keys:/etc/maia/keys:ro
     depends_on: *maia-needs-database
 
   maia-web:
@@ -190,6 +192,8 @@ services:
       - ${MAIA_DIR:-/opt/maia}/web:/etc/maia/web
       # digest.tpl, reminder.tpl, newuser.tpl, shared with maia-cron
       - ${MAIA_DIR:-/opt/maia}/templates:/etc/maia/templates
+      # the key for mail stored encrypted (MAIA_KEY_FILE), shared with the others
+      - ${MAIA_DIR:-/opt/maia}/keys:/etc/maia/keys:ro
     depends_on: *maia-needs-database
 
   # Run this one on exactly one host: two would send every digest twice.
@@ -208,6 +212,8 @@ services:
       - ${MAIA_DIR:-/opt/maia}/cron:/etc/maia/cron
       - ${MAIA_DIR:-/opt/maia}/templates:/etc/maia/templates
       - ${MAIA_DIR:-/opt/maia}/spamassassin:/etc/maia/spamassassin
+      # the key for mail stored encrypted (MAIA_KEY_FILE), shared with the others
+      - ${MAIA_DIR:-/opt/maia}/keys:/etc/maia/keys:ro
     depends_on: *maia-needs-database
 
 networks:

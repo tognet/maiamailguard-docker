@@ -25,6 +25,10 @@ install -d -o maia -g maia -m 0755 /run/maia
 maia_populate cron maia.local.conf
 maia_populate cron crontab
 
+# The key for mail stored encrypted (MAIA_KEY_FILE), as the maia user's own
+# copy: process-quarantine.pl reads the mail it learns from.
+maia_install_key maia
+
 # maia.conf, and SpamAssassin's Bayes settings (the Maia database by default).
 maia-write-conf
 
@@ -40,9 +44,11 @@ fi
 # SpamAssassin's sender reputation (TxRep) lives in a table that upstream's
 # schema does not have. A database that was set up before gets it now. Without
 # a database to reach, that waits for the next start.
-if [ "${MAIA_TXREP_SQL:-1}" != 0 ]; then
+# The same run points the web interface at the key for mail stored encrypted
+# (MAIA_KEY_FILE), or at none when it is unset again.
+if [ "${MAIA_TXREP_SQL:-1}" != 0 ] || [ -n "${MAIA_KEY_FILE:-}" ]; then
     MAIA_DB_WAIT=30 maia-db-init --txrep \
-        || echo "maia: could not look for the txrep table (above); SpamAssassin's sender reputation needs it" >&2
+        || echo "maia: could not reach the database to look for the txrep table and the key file setting (above)" >&2
 fi
 # Senders not seen for this many days are dropped from it, once a week.
 # SpamAssassin itself never removes any. This job is the image's own, beside
