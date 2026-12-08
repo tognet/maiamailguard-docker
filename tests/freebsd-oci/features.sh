@@ -149,7 +149,7 @@ note "B. Tools in the runtime images"
 for _img in "$image" "$tools"; do
     _have=""; _lack=""
     for _tool in sh bash cron newsyslog syslogd logger daemon pw su install getent awk sed find xargs \
-                 tr env chown id hostname date stat mktemp timeout nc openssl fetch curl pkg sysrc service; do
+                 tr env chown id hostname date stat mktemp timeout nc openssl fetch curl pkg sysrc service local-unbound perl; do
         if podman run --rm "$_img" sh -c "command -v $_tool" >/dev/null 2>&1; then _have="$_have $_tool"; else _lack="$_lack $_tool"; fi
     done
     echo "     $_img"
@@ -414,14 +414,21 @@ for _pattern in '*podman-compose*' 'docker-compose*'; do
     [ -n "$_name" ] || continue
     if pkg install -y "$_name" >"$work/compose-pkg.log" 2>&1; then
         echo "     installed $_name $(pkg query '%v' "$_name")"
-        case "$_name" in *podman-compose*) providers="$providers podman-compose" ;; *) providers="$providers docker-compose" ;; esac
     else
         tail -n 5 "$work/compose-pkg.log" | show
         broken "pkg install $_name"
     fi
 done
 timed "installing Compose" "$t"
-[ -n "$providers" ] || say_no "no Compose for Podman in FreeBSD's packages"
+# Docker Compose is installed as a plugin of the docker command, not on PATH.
+for _bin in podman-compose docker-compose /usr/local/lib/docker/cli-plugins/docker-compose; do
+    if command -v "$_bin" >/dev/null 2>&1 || [ -x "$_bin" ]; then
+        case "$providers" in *docker-compose*) [ "${_bin##*/}" = docker-compose ] && continue ;; esac
+        providers="$providers $_bin"
+    fi
+done
+echo "     Compose programs found:${providers:- none}"
+[ -n "$providers" ] || say_no "no Compose program for Podman in FreeBSD's packages"
 echo "     podman compose picks: $(timeout 30 podman compose version 2>&1 | head -n 3 | tr '\n' ' ')"
 
 project=$work/compose
@@ -491,93 +498,123 @@ TRIAL_IMAGE=$tools
 MAIA_TRIAL=from-env-file
 EOF
 # cid SERVICE: the container Compose made for that service.
-cid() { podman ps -a -q --filter label=com.docker.compose.project=maiatrial --filter "label=com.docker.compose.service=$1" | head -n 1; }
+cid() {
+    podman ps -a -q --filter label=com.docker.compose.project=maiatrial --filter "label=com.docker.compose.service=$1" | head -n 1
+}
+# run_compose ARGS...: the current Compose program in the project's folder,
+# given at most 2 minutes. With $exported set, COMPOSE_PROFILES and
+# COMPOSE_FILE are also in the environment, not only in .env.
+run_compose() {
+    (
+        cd "$project" || exit 1
+        if [ -n "$exported" ]; then
+            COMPOSE_PROFILES=database,app
+            COMPOSE_FILE=compose.yaml:$project/compose.dns.yaml
+            export COMPOSE_PROFILES COMPOSE_FILE
+        fi
+        # shellcheck disable=SC2086
+        env $compose_env timeout 120 "$provider" "$@"
+    )
+}
+compose_down() {
+    run_compose down -v >"$work/down.log" 2>&1 || tail -n 5 "$work/down.log" | show
+    _left=$(podman ps -a -q --filter label=com.docker.compose.project=maiatrial)
+    # shellcheck disable=SC2086
+    [ -z "$_left" ] || podman rm -f $_left >/dev/null 2>&1
+    podman volume ls -q | grep maiatrial | xargs podman volume rm -f >/dev/null 2>&1
+    podman network ls -q | grep maiatrial | xargs podman network rm -f >/dev/null 2>&1
+}
 
 for provider in $providers; do
-    note "I. Compose with $provider"
+    name=${provider##*/}
+    note "I. Compose with $name"
     compose_env=""
-    if [ "$provider" = docker-compose ]; then
+    if [ "$name" = docker-compose ]; then
         mkdir -p /var/run/podman
         podman system service --time 0 unix:///var/run/podman/podman.sock >"$work/api.log" 2>&1 &
         api_pid=$!
         sleep 3
         compose_env=DOCKER_HOST=unix:///var/run/podman/podman.sock
     fi
-    # run_compose ARGS...: in the project's folder, given at most 2 minutes.
-    # shellcheck disable=SC2086
-    run_compose() { (cd "$project" && env $compose_env timeout 120 "$provider" "$@"); }
+    exported=""
     run_compose version 2>&1 | head -n 2 | show
     t=$(now)
-    if run_compose up -d >"$work/up.log" 2>&1; then
-        say_yes "$provider: up -d works"
+    run_compose up -d >"$work/up.log" 2>&1
+    status=$?
+    timed "$name up -d" "$t"
+    echo "     up -d: exit $status; what it printed (last lines):"
+    tail -n 15 "$work/up.log" | show
+    if [ -z "$(cid db)$(cid app)" ]; then
+        say_no "$name: with COMPOSE_PROFILES and COMPOSE_FILE in .env only, nothing is started"
+        compose_down
+        exported=yes
+        echo "     again, with COMPOSE_PROFILES and COMPOSE_FILE exported as well:"
+        t=$(now)
+        run_compose up -d >"$work/up.log" 2>&1
+        status=$?
+        timed "$name up -d, settings exported" "$t"
+        echo "     up -d: exit $status; what it printed (last lines):"
+        tail -n 15 "$work/up.log" | show
     else
-        tail -n 25 "$work/up.log" | show
-        say_no "$provider: up -d fails, or waited over 2 minutes"
+        say_yes "$name: reads COMPOSE_PROFILES and COMPOSE_FILE from .env"
     fi
-    timed "$provider up -d" "$t"
     sleep 5
-    podman ps -a --filter label=com.docker.compose.project=maiatrial --format '{{.Names}}  {{.Status}}' | show
+    echo "     containers:"
+    podman ps -a --format '{{.Names}}  {{.Status}}  {{.Labels}}' | grep -i maiatrial | cut -c1-160 | show
     db=$(cid db); app=$(cid app); other=$(cid other)
+    if [ "$status" = 0 ]; then say_yes "$name: up -d works${exported:+ (settings exported)}"; else say_no "$name: up -d exits $status${exported:+ (settings exported)}"; fi
     if [ -n "$db" ] && [ -n "$app" ] && [ -z "$other" ]; then
-        say_yes "$provider: COMPOSE_PROFILES in .env starts db and app and leaves other out"
+        say_yes "$name: profiles start db and app and leave other out"
     else
-        say_no "$provider: profiles from .env: db '${db:-none}', app '${app:-none}', other '${other:-none}'"
+        say_no "$name: profiles: db '${db:-none}', app '${app:-none}', other '${other:-none}'"
     fi
     if [ -n "$app" ]; then
         if [ "$(podman exec "$app" printenv MAIA_TRIAL 2>/dev/null)" = from-env-file ]; then
-            say_yes "$provider: env_file hands .env to the container"
+            say_yes "$name: env_file hands .env to the container"
         else
-            say_no "$provider: env_file does not hand .env to the container"
+            say_no "$name: env_file does not hand .env to the container"
         fi
         if podman exec "$app" cat /etc/resolv.conf 2>/dev/null | grep -q 192.0.2.53; then
-            say_yes "$provider: COMPOSE_FILE in .env, with a file named by its full path, is read (dns: from it is there)"
+            say_yes "$name: the second file in COMPOSE_FILE, named by its full path, is used (dns: from it is there)"
         else
-            podman exec "$app" cat /etc/resolv.conf 2>/dev/null | show
-            say_no "$provider: the second file in COMPOSE_FILE was not used (no dns: from it)"
+            podman exec "$app" cat /etc/resolv.conf 2>&1 | show
+            say_no "$name: the second file in COMPOSE_FILE was not used (no dns: from it)"
         fi
         memory=$(podman inspect -f '{{.HostConfig.Memory}}' "$app" 2>/dev/null)
-        if [ "$memory" = 268435456 ]; then say_yes "$provider: mem_limit reaches the container (not enforced without racct; see D)"; else say_no "$provider: mem_limit is not set on the container ($memory)"; fi
+        if [ "$memory" = 268435456 ]; then say_yes "$name: mem_limit reaches the container (not enforced without racct; see D)"; else say_no "$name: mem_limit is not set on the container ($memory)"; fi
         echo "     app's log: $(podman inspect -f '{{.HostConfig.LogConfig.Type}} size {{.HostConfig.LogConfig.Size}}' "$app" 2>/dev/null)"
         echo "     app's restart policy: $(podman inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$app" 2>/dev/null)"
-        if nc -z -w 3 "$host_ip" 18090 >/dev/null 2>&1; then say_yes "$provider: the published port answers"; else say_no "$provider: the published port does not answer"; fi
+        if nc -z -w 3 "$host_ip" 18090 >/dev/null 2>&1; then say_yes "$name: the published port answers"; else say_no "$name: the published port does not answer"; fi
     fi
     if [ -n "$db" ]; then
         health=$(podman inspect -f '{{.State.Health.Status}}' "$db" 2>/dev/null)
         app_state=$(podman inspect -f '{{.State.Status}}' "$app" 2>/dev/null)
         echo "     db's health: ${health:-none}; app: ${app_state:-not made}"
         if [ "$health" = healthy ] && [ "$app_state" = running ]; then
-            say_yes "$provider: db reports healthy and app, which waits for that, runs"
+            say_yes "$name: db reports healthy and app, which waits for that, runs"
         else
-            say_no "$provider: depends_on with service_healthy: db '${health:-no health}', app '${app_state:-not made}'"
+            say_no "$name: depends_on with service_healthy: db '${health:-no health}', app '${app_state:-not made}'"
         fi
         if [ -n "$app" ] && podman exec "$db" nc -z -w 3 app 8080 >/dev/null 2>&1; then
-            say_yes "$provider: a service reaches another by its service name"
+            say_yes "$name: a service reaches another by its service name"
         else
-            say_no "$provider: a service does not reach another by its service name"
+            say_no "$name: a service does not reach another by its service name"
         fi
-        echo "     app finds db by name with its own dns: $(podman exec "$app" getent hosts db 2>/dev/null | awk '{print $1}')"
+        echo "     app, with its own dns:, finds db at: '$(podman exec "$app" getent hosts db 2>/dev/null | awk '{print $1}')'"
         net=$(podman inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$db" 2>/dev/null)
         if podman network inspect "$net" 2>/dev/null | grep -q '10.25.25.0/24'; then
-            say_yes "$provider: the network gets the fixed subnet 10.25.25.0/24"
+            say_yes "$name: the network gets the fixed subnet 10.25.25.0/24"
         else
-            say_no "$provider: the network does not get the fixed subnet ($net)"
+            say_no "$name: the network does not get the fixed subnet ($net)"
         fi
     fi
     if podman volume ls --format '{{.Name}}' | grep -q 'maiatrial.data'; then
-        say_yes "$provider: the named volume is made ($(podman volume ls --format '{{.Name}}' | grep maiatrial | tr '\n' ' '))"
+        say_yes "$name: the named volume is made ($(podman volume ls --format '{{.Name}}' | grep maiatrial | tr '\n' ' '))"
     else
-        say_no "$provider: no named volume"
+        say_no "$name: no named volume"
     fi
-    run_compose down -v >"$work/down.log" 2>&1 || tail -n 5 "$work/down.log" | show
-    if [ -z "$(podman ps -a -q --filter label=com.docker.compose.project=maiatrial)" ]; then
-        echo "     down -v removes the containers"
-    else
-        podman ps -a --filter label=com.docker.compose.project=maiatrial --format '{{.Names}}' | show
-        # shellcheck disable=SC2046
-        podman rm -f $(podman ps -a -q --filter label=com.docker.compose.project=maiatrial) >/dev/null 2>&1
-    fi
-    podman network prune -f >/dev/null 2>&1
-    if [ "$provider" = docker-compose ] && [ -n "$api_pid" ]; then kill "$api_pid" 2>/dev/null; api_pid=""; fi
+    compose_down
+    if [ "$name" = docker-compose ] && [ -n "$api_pid" ]; then kill "$api_pid" 2>/dev/null; api_pid=""; fi
 done
 
 note "Time"
