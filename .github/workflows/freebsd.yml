@@ -67,7 +67,9 @@ jobs:
         with:
           release: ${{ matrix.release }}
           copyback: false
+          # The action runs this with "sh -e": a failing test must not stop
+          # the ones after it.
           run: |
-            sh tests/freebsd/groundwork.sh; groundwork=$?
-            sh tests/freebsd/database.sh; database=$?
+            groundwork=0; sh tests/freebsd/groundwork.sh || groundwork=$?
+            database=0; sh tests/freebsd/database.sh || database=$?
             exit $((groundwork + database))

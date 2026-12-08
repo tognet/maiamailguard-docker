@@ -65,8 +65,16 @@ check "maia_healthchecks is running" service maia_healthchecks status
 check "dnsmasq, which cni-dnsname runs, is installed" pkg info -e dnsmasq
 # What rc.d's services are started with, and what Podman's API service has.
 grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -e command -e _cmd -e daemon | show
-api_pid=$(pgrep -f 'podman.* system service' | head -n 1)
-api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
+# (Read a few times: just after the service starts, procstat sometimes
+# shows no environment for it yet.)
+api_pid=""; api_path=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    api_pid=$(pgrep -f '/podman system service' | head -n 1)
+    api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
+    [ -n "$api_path" ] && break
+    sleep 1
+done
+[ -n "$api_path" ] || ps -ax -o pid,args | grep -e podman -e daemon | grep -v grep | show
 echo "     Podman's API service (pid ${api_pid:-none}): ${api_path:-no PATH seen}"
 case "$api_path" in
     *:/usr/local/sbin:* | *:/usr/local/sbin) ok "Podman's API service has /usr/local/sbin, where dnsmasq is, in its PATH" ;;
