@@ -20,6 +20,9 @@ case "$MAIA_OS" in
         MAIA_MARIADB_ETC=/usr/local/etc/mysql
         MAIA_WEB_USER=www
         MAIA_CA_BUNDLE=/etc/ssl/cert.pem
+        # mariadb-install-db, told where MariaDB is installed: on FreeBSD its
+        # server is in /usr/local/libexec, not next to the script.
+        MAIA_MARIADB_INSTALL_DB_OPTS=--basedir=/usr/local
         ;;
     *)
         MAIA_SPAMASSASSIN_ETC=/etc/spamassassin
@@ -29,6 +32,7 @@ case "$MAIA_OS" in
         MAIA_MARIADB_ETC=/etc/mysql
         MAIA_WEB_USER=www-data
         MAIA_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+        MAIA_MARIADB_INSTALL_DB_OPTS=
         ;;
 esac
 # The PATH Maia's scripts run with as the maia user (maia-as-maia).

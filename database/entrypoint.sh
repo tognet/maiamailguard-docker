@@ -60,7 +60,8 @@ if [ ! -d "$datadir/mysql" ]; then
         exit 1
     fi
     log "empty data volume: creating a new MariaDB data directory"
-    if ! mariadb-install-db --user=mysql --datadir="$datadir" --skip-test-db \
+    # shellcheck disable=SC2086 # nothing on Linux, --basedir on FreeBSD
+    if ! mariadb-install-db $MAIA_MARIADB_INSTALL_DB_OPTS --user=mysql --datadir="$datadir" --skip-test-db \
             --auth-root-authentication-method=socket >/tmp/maia-install-db.log 2>&1; then
         cat /tmp/maia-install-db.log >&2
         log "could not create the data directory"

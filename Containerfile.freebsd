@@ -4,11 +4,12 @@
 # same Maia source and the same start-up scripts, on FreeBSD's own base image
 # and packages. It is being built up one image at a time; so far it holds:
 #
-#   base          FreeBSD, Maia's shared data, start-up helpers
+#   base             FreeBSD, Maia's shared data, start-up helpers
+#   └─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
 #
-# Build a stage with Podman, in Docker's image format (Podman's own format
+# Build an image with Podman, in Docker's image format (Podman's own format
 # drops HEALTHCHECK):
-#   podman build --format docker -f Containerfile.freebsd --target base -t maia-base .
+#   podman build --format docker -f Containerfile.freebsd --target maia-database -t maia-database .
 #
 # freebsd/host-setup.sh prepares a FreeBSD host for these images; the README
 # will say more once there are images to run.
@@ -19,6 +20,20 @@ ARG FREEBSD_RELEASE=15.1
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
 ARG MAIA_REF=621fbb0a7a8731bb3653dc4e0d6c144437201846
+
+# MariaDB's package series: 12.3, the current long-term release. The Linux
+# image has Debian's MariaDB, 11.8.
+ARG MARIADB_PKG=mariadb123
+
+# Perl's DBD::mysql, which Maia's Perl code uses, from its authors'
+# repository, pinned to the commit of a release (see the dbd-mysql stage):
+# 4.055, the current release of the 4.x series that Debian's images have
+# (4.053). 4.053 as released calls mysql_real_escape_string_quote(), which
+# MariaDB's client library does not have, when it quotes placeholders; 4.054
+# fixed that, and 4.055 two more things with MariaDB's client library.
+ARG DBD_MYSQL_REPO=https://github.com/perl5-dbi/DBD-mysql
+ARG DBD_MYSQL_REF=2c884e8ebd0cd7d72a118d9ed7e17c09bab2aaa1
+ARG DBD_MYSQL_VERSION=4.055
 
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
@@ -62,7 +77,10 @@ ARG MAIA_REF
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg install -y bash perl5; \
+    # Neither the downloaded packages nor the repository's catalogue are
+    # needed in an image; pkg fetches the catalogue again when it runs.
     pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
     ln -s /usr/local/bin/bash /bin/bash; \
     ln -s /usr/local/bin/perl /usr/bin/perl; \
     mkdir -p /run; \
@@ -92,3 +110,102 @@ RUN set -eux; \
     test -r /var/lib/maia/templates/digest.tpl; \
     test -s /usr/share/maia/schema/maia-mysql.sql; \
     test -s /usr/share/maia/schema/maia-pgsql.sql
+
+# ---------------------------------------------------------------------------
+# dbd-mysql: Perl's DBD::mysql, built against MariaDB's client library
+# ---------------------------------------------------------------------------
+# FreeBSD's packages of DBD::mysql (and of DBD::MariaDB) are built against
+# MySQL 8.4's client library, which cannot be installed next to MariaDB's.
+# Debian builds DBD::mysql against MariaDB's (libmariadb3); this stage does
+# the same, with FreeBSD's compiler image. Only the built module leaves it;
+# the compiler stays here.
+FROM ghcr.io/freebsd/freebsd-toolchain:${FREEBSD_RELEASE} AS dbd-mysql
+
+ARG MARIADB_PKG
+ARG DBD_MYSQL_REPO
+ARG DBD_MYSQL_REF
+ARG DBD_MYSQL_VERSION
+
+RUN set -eux; \
+    env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    pkg install -y perl5 p5-DBI p5-Devel-CheckLib "${MARIADB_PKG}-client"; \
+    mkdir -p /src /out; \
+    fetch -q -o /tmp/dbd-mysql.tar.gz "${DBD_MYSQL_REPO}/archive/${DBD_MYSQL_REF}.tar.gz"; \
+    tar -xzf /tmp/dbd-mysql.tar.gz -C /src --strip-components=1; \
+    cd /src; \
+    grep -q "^our \$VERSION = '${DBD_MYSQL_VERSION}';" lib/DBD/mysql.pm; \
+    config=$(command -v mariadb_config || command -v mysql_config); \
+    echo "MariaDB client: $($config --version), $($config --libs)"; \
+    perl Makefile.PL --mysql_config="$config"; \
+    make; \
+    make install DESTDIR=/out; \
+    find /out -name mysql.so
+
+# ---------------------------------------------------------------------------
+# maia-database: MariaDB, prepared for Maia
+# ---------------------------------------------------------------------------
+FROM base AS maia-database
+
+ARG MARIADB_PKG
+ARG DBD_MYSQL_VERSION
+
+# The server, and Perl's DBI for maia-db-init, which this container runs by
+# itself at every start. The package's settings are replaced by ours
+# (freebsd/database/my.cnf), which put data and socket where the Linux image
+# has them. Its server is in /usr/local/libexec; the link lets the entrypoint
+# start it by name, as on Linux.
+RUN set -eux; \
+    pkg install -y "${MARIADB_PKG}-server" p5-DBI; \
+    pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    # The largest packages, for the build's log.
+    pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
+        | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
+    rm -rf /usr/local/etc/mysql /usr/local/etc/my.cnf; \
+    mkdir -p /usr/local/etc/mysql/conf.d; \
+    install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld; \
+    if ! command -v mariadbd >/dev/null; then ln -s /usr/local/libexec/mariadbd /usr/local/bin/mariadbd; fi
+
+COPY --from=dbd-mysql /out/usr/local/lib/perl5/ /usr/local/lib/perl5/
+COPY perl/MaiaDocker.pm /usr/local/lib/maia/MaiaDocker.pm
+COPY perl/maia-db-init /usr/local/bin/maia-db-init
+COPY freebsd/database/my.cnf /usr/local/etc/mysql/my.cnf
+COPY database/maia.cnf /usr/local/etc/mysql/conf.d/99-maia.cnf
+COPY database/entrypoint.sh /usr/local/bin/maia-database-entrypoint
+COPY database/maia-database-healthcheck /usr/local/bin/maia-database-healthcheck
+
+RUN set -eux; \
+    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/etc/mysql/my.cnf \
+               /usr/local/etc/mysql/conf.d/99-maia.cnf; \
+    chmod 0755 /usr/local/bin/maia-db-init /usr/local/bin/maia-database-entrypoint \
+               /usr/local/bin/maia-database-healthcheck; \
+    perl -c /usr/local/bin/maia-db-init; \
+    # DBD::mysql is the one built above, against MariaDB's client library.
+    # LD_BIND_NOW: every function it calls must be there now, not only when
+    # a query first needs it (4.053 lacked one only at its first query).
+    LD_BIND_NOW=1 perl -MDBD::mysql -e 'print "DBD::mysql $DBD::mysql::VERSION\n"; exit($DBD::mysql::VERSION eq $ARGV[0] ? 0 : 1)' \
+        "${DBD_MYSQL_VERSION}"; \
+    dbd_so=$(find /usr/local/lib/perl5 -path '*auto/DBD/mysql/mysql.so'); \
+    ldd "$dbd_so" | grep -e mariadb -e mysqlclient; \
+    ! ldd "$dbd_so" | grep -q 'not found'; \
+    mariadbd --version; \
+    # Our settings are the ones the server reads, and they parse.
+    mariadbd --print-defaults; \
+    mariadbd --print-defaults | grep -q -e '--datadir=/var/lib/mysql'; \
+    mariadbd --print-defaults | grep -q -e '--bind-address=0.0.0.0'; \
+    mariadbd --print-defaults | grep -q -e '--skip-name-resolve'; \
+    mariadbd --user=mysql --help --verbose >/dev/null; \
+    du -sh /usr/local/lib /usr/local/libexec /usr/local/share /usr/local/lib/perl5 /var/db/pkg 2>/dev/null \
+        | sed 's/^/size: /'
+
+EXPOSE 3306
+VOLUME ["/var/lib/mysql"]
+STOPSIGNAL SIGTERM
+
+# Healthy only once the server is up for real and Maia's schema is in place.
+# Podman on FreeBSD does not run this by itself: the host's maia_healthchecks
+# service does (freebsd/host-setup.sh).
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
+    CMD ["maia-database-healthcheck"]
+
+ENTRYPOINT ["maia-database-entrypoint"]
