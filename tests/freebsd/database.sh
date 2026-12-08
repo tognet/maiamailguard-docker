@@ -27,6 +27,9 @@ results=""
 failures=0
 times=""
 password=test-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+# "podman compose" announces, in color, that it hands over to Docker Compose.
+PODMAN_COMPOSE_WARNING_LOGS=false
+export PODMAN_COMPOSE_WARNING_LOGS
 
 note() { printf '\n=== %s\n' "$*"; }
 ok()   { printf 'ok   - %s\n' "$*"; results="$results
@@ -250,7 +253,7 @@ echo "     restart policy: $(podman inspect -f '{{.HostConfig.RestartPolicy.Name
 [ "$(podman inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid" 2>/dev/null)" = always ] \
     && ok "restart: always, from compose.freebsd.yaml" || fail "the restart policy is not always"
 got=$(cd "$work/compose" && timeout -k 5 60 podman compose exec -T maia-database mariadb --batch --skip-column-names \
-    -e 'SELECT COUNT(*) FROM maia.maia_config' 2>&1 | tail -n 1)
+    -e 'SELECT COUNT(*) FROM maia.maia_config' 2>/dev/null | sed "s/$(printf '\033')\\[[0-9;]*m//g" | tail -n 1)
 [ "$got" = 1 ] && ok "podman compose exec maia-database mariadb works, as the README says" \
     || fail "compose exec mariadb: '$got'"
 (cd "$work/compose" && timeout -k 10 120 podman compose down -v) >/dev/null 2>&1

@@ -25,12 +25,15 @@ ARG MAIA_REF=621fbb0a7a8731bb3653dc4e0d6c144437201846
 # image has Debian's MariaDB, 11.8.
 ARG MARIADB_PKG=mariadb123
 
-# Perl's DBD::mysql, which Maia's Perl code uses: 4.053, the version in
-# Debian's images, from its authors' repository, pinned to the commit of that
-# release (see the dbd-mysql stage).
+# Perl's DBD::mysql, which Maia's Perl code uses, from its authors'
+# repository, pinned to the commit of a release (see the dbd-mysql stage):
+# 4.055, the current release of the 4.x series that Debian's images have
+# (4.053). 4.053 as released calls mysql_real_escape_string_quote(), which
+# MariaDB's client library does not have, when it quotes placeholders; 4.054
+# fixed that, and 4.055 two more things with MariaDB's client library.
 ARG DBD_MYSQL_REPO=https://github.com/perl5-dbi/DBD-mysql
-ARG DBD_MYSQL_REF=0325e991bc0b50167510dd680c10d8500af0757e
-ARG DBD_MYSQL_VERSION=4.053
+ARG DBD_MYSQL_REF=2c884e8ebd0cd7d72a118d9ed7e17c09bab2aaa1
+ARG DBD_MYSQL_VERSION=4.055
 
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
@@ -74,7 +77,10 @@ ARG MAIA_REF
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg install -y bash perl5; \
+    # Neither the downloaded packages nor the repository's catalogue are
+    # needed in an image; pkg fetches the catalogue again when it runs.
     pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
     ln -s /usr/local/bin/bash /bin/bash; \
     ln -s /usr/local/bin/perl /usr/bin/perl; \
     mkdir -p /run; \
@@ -110,9 +116,9 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 # FreeBSD's packages of DBD::mysql (and of DBD::MariaDB) are built against
 # MySQL 8.4's client library, which cannot be installed next to MariaDB's.
-# Debian builds DBD::mysql 4.053 against MariaDB's (libmariadb3); this stage
-# does the same, with FreeBSD's compiler image. Only the built module leaves
-# it; the compiler stays here.
+# Debian builds DBD::mysql against MariaDB's (libmariadb3); this stage does
+# the same, with FreeBSD's compiler image. Only the built module leaves it;
+# the compiler stays here.
 FROM ghcr.io/freebsd/freebsd-toolchain:${FREEBSD_RELEASE} AS dbd-mysql
 
 ARG MARIADB_PKG
@@ -151,6 +157,8 @@ ARG DBD_MYSQL_VERSION
 RUN set -eux; \
     pkg install -y "${MARIADB_PKG}-server" p5-DBI; \
     pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    echo "largest packages:"; pkg info -sa | sort -k2 -h | tail -n 12; \
     rm -rf /usr/local/etc/mysql /usr/local/etc/my.cnf; \
     mkdir -p /usr/local/etc/mysql/conf.d; \
     install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld; \
@@ -171,7 +179,9 @@ RUN set -eux; \
                /usr/local/bin/maia-database-healthcheck; \
     perl -c /usr/local/bin/maia-db-init; \
     # DBD::mysql is the one built above, against MariaDB's client library.
-    perl -MDBD::mysql -e 'print "DBD::mysql $DBD::mysql::VERSION\n"; exit($DBD::mysql::VERSION eq $ARGV[0] ? 0 : 1)' \
+    # LD_BIND_NOW: every function it calls must be there now, not only when
+    # a query first needs it (4.053 lacked one only at its first query).
+    LD_BIND_NOW=1 perl -MDBD::mysql -e 'print "DBD::mysql $DBD::mysql::VERSION\n"; exit($DBD::mysql::VERSION eq $ARGV[0] ? 0 : 1)' \
         "${DBD_MYSQL_VERSION}"; \
     dbd_so=$(find /usr/local/lib/perl5 -path '*auto/DBD/mysql/mysql.so'); \
     ldd "$dbd_so" | grep -e mariadb -e mysqlclient; \
@@ -182,7 +192,8 @@ RUN set -eux; \
     mariadbd --print-defaults | grep -q -e '--datadir=/var/lib/mysql'; \
     mariadbd --print-defaults | grep -q -e '--bind-address=0.0.0.0'; \
     mariadbd --print-defaults | grep -q -e '--skip-name-resolve'; \
-    mariadbd --user=mysql --help --verbose >/dev/null
+    mariadbd --user=mysql --help --verbose >/dev/null; \
+    du -sh /usr/local/lib /usr/local/libexec /usr/local/share /usr/local/lib/perl5 /var/db/pkg 2>/dev/null
 
 EXPOSE 3306
 VOLUME ["/var/lib/mysql"]
