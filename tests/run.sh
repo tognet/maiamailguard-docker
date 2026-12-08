@@ -2463,15 +2463,33 @@ SQL
             rm -f "$crypt_jar"
 
             # process-quarantine.pl: the administrator confirms the spam. What
-            # SpamAssassin learns must be the message as it was sent: it
-            # names a learned message by its To and Date headers and body
-            # (bayes_seen), and that name is worked out here from the file sent.
-            # (worked out in the running filter, whose SpamAssassin is the same:
-            # "docker exec" runs no entrypoint that could read standard input first)
-            crypt_msgid=$(docker exec -i "$scan_crypt" perl -MMail::SpamAssassin -e '
-                my $sa = Mail::SpamAssassin->new({ dont_copy_prefs => 1, local_tests_only => 1 });
-                my $m = $sa->parse(do { local $/; <STDIN> });
-                print $m->generate_msgid(), "\n"; $m->finish;' <"$crypt_dir/spam.eml" 2>/dev/null | tail -n 1 || true)
+            # SpamAssassin learns must be the stored message itself, decrypted:
+            # SpamAssassin names a learned message by its To and Date headers
+            # and its body (bayes_seen). The name expected is worked out from
+            # the stored message as the web interface's own code decrypts it,
+            # which the release above shows to be exact.
+            # sa_name FILE: SpamAssassin's name for the message in FILE (worked out
+            # in the running filter: "docker exec" runs no entrypoint, which
+            # could read standard input first)
+            sa_name() {
+                docker exec -i "$scan_crypt" perl -MMail::SpamAssassin -e '
+                    my $sa = Mail::SpamAssassin->new({ dont_copy_prefs => 1, local_tests_only => 1 });
+                    my $m = $sa->parse(do { local $/; <STDIN> });
+                    print $m->generate_msgid(), "\n"; $m->finish;' <"$1" 2>/dev/null | tail -n 1 || true
+            }
+            if [ "$db_type" = pgsql ]; then
+                spam_b64=$(echo "SELECT encode(contents, 'base64') FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
+            else
+                spam_b64=$(echo "SELECT TO_BASE64(contents) FROM maia_mail WHERE id = ${crypt_spam:-0};" | sql | tr -d '[:space:]')
+            fi
+            printf '%s' "$spam_b64" | docker exec -i -w /var/www/maia "$web" php -r '
+                require "./encrypt.php";
+                echo decrypt_text("maia-docker-test-key-for-mail-stored-encrypted-012345678",
+                                  base64_decode(stream_get_contents(STDIN)));' >"$crypt_dir/spam-stored.eml" 2>/dev/null || true
+            crypt_msgid=$(sa_name "$crypt_dir/spam-stored.eml")
+            if ! grep -q 'XJS\*C4JDBQADN1' "$crypt_dir/spam-stored.eml"; then
+                fail "the web interface's code does not decrypt the stored spam (${#spam_b64} base64 characters)"
+            fi
             seen_as() { echo "SELECT COUNT(*) FROM bayes_seen WHERE msgid = '$1';" | sql | tr -d '[:space:]'; }
             seen_all() { echo "SELECT msgid FROM bayes_seen ORDER BY msgid;" | sql; }
             cron_extra=("${crypt_key_env[@]}")
@@ -2489,6 +2507,8 @@ SQL
             else
                 fail "process-quarantine.pl did not learn the confirmed spam as it was sent (seen as $crypt_msgid: $seen_before before, $(seen_as "$crypt_msgid") after)"
                 echo "     newly seen: $(comm -13 <(echo "$seen_list_before") <(seen_all) | tr '\n' ' ')"
+                echo "     the message as sent would be: $(sa_name "$crypt_dir/spam.eml")"
+                diff <(tr -d '\r' <"$crypt_dir/spam.eml") <(tr -d '\r' <"$crypt_dir/spam-stored.eml") | head -n 12 || true
                 tail -n 15 <<<"$pq_out"
             fi
 
