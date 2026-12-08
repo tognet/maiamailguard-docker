@@ -370,9 +370,7 @@ $dbh->disconnect;
 my $rules_script = '/var/lib/maia/scripts/load-sa-rules.pl';
 if (-x $rules_script) {
     say_log("loading SpamAssassin's rule names (load-sa-rules.pl)");
-    my $rules = system('setpriv', '--reuid=maia', '--regid=maia', '--init-groups',
-                       'env', '-i', 'HOME=/var/lib/maia', 'LANG=C.UTF-8',
-                       'PATH=/usr/local/bin:/usr/bin:/bin', $rules_script);
+    my $rules = system('maia-as-maia', $rules_script);
     if ($rules != 0) {
         warn "maia-db-init: load-sa-rules.pl failed. The database is ready all the same; run\n"
            . "  maia-cron-run load-sa-rules.pl\n"

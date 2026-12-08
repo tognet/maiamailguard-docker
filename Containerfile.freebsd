@@ -1,0 +1,94 @@
+# Maia Mailguard 1.0.5 container images for FreeBSD, run with Podman.
+#
+# The FreeBSD counterpart of the Dockerfile: the same images, built from the
+# same Maia source and the same start-up scripts, on FreeBSD's own base image
+# and packages. It is being built up one image at a time; so far it holds:
+#
+#   base          FreeBSD, Maia's shared data, start-up helpers
+#
+# Build a stage with Podman, in Docker's image format (Podman's own format
+# drops HEALTHCHECK):
+#   podman build --format docker -f Containerfile.freebsd --target base -t maia-base .
+#
+# freebsd/host-setup.sh prepares a FreeBSD host for these images; the README
+# will say more once there are images to run.
+
+ARG FREEBSD_RELEASE=15.1
+
+# Maia's source, pinned to a commit: the same two values as in the
+# Dockerfile, and they are changed together (the FreeBSD workflow checks it).
+ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
+ARG MAIA_REF=621fbb0a7a8731bb3653dc4e0d6c144437201846
+
+# ---------------------------------------------------------------------------
+# source: fetch pinned sources (nothing from this stage ships as a layer)
+# ---------------------------------------------------------------------------
+FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS source
+
+ARG MAIA_REPO
+ARG MAIA_REF
+
+# PHP 8 replacement for PEAR Mail_mimeDecode, as in the Dockerfile.
+ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
+ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
+
+# fetch(1) and tar(1) are part of FreeBSD's base system.
+RUN set -eux; \
+    mkdir -p /src /out; \
+    fetch -q -o /tmp/maia.tar.gz "${MAIA_REPO}/archive/${MAIA_REF}.tar.gz"; \
+    tar -xzf /tmp/maia.tar.gz -C /src --strip-components=1; \
+    rm /tmp/maia.tar.gz; \
+    tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
+    mv /out/htmlpurifier-* /out/htmlpurifier; \
+    fetch -q -o /out/mimeDecode.php \
+        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
+    [ "$(sha256 -q /out/mimeDecode.php)" = "${MIMEDECODE_FIX_SHA256}" ]
+
+# ---------------------------------------------------------------------------
+# base: what every Maia image shares
+# ---------------------------------------------------------------------------
+# freebsd-notoolchain and not the smaller freebsd-runtime: the start-up
+# scripts use awk, getent, stat, timeout, nc, su and cron, which only this one
+# of the two has. Its layers are shared by all the images on a host.
+FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS base
+
+ARG MAIA_REPO
+ARG MAIA_REF
+
+# bash for the entrypoints written in it, Perl for Maia. Both live under
+# /usr/local on FreeBSD; the links let the scripts name them as they do on
+# Linux (#!/bin/bash, #!/usr/bin/perl), Maia's own scripts included. /run is
+# where the scripts keep sockets, PID files and the key copy, as on Linux.
+RUN set -eux; \
+    env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    pkg install -y bash perl5; \
+    pkg clean -ay; \
+    ln -s /usr/local/bin/bash /bin/bash; \
+    ln -s /usr/local/bin/perl /usr/bin/perl; \
+    mkdir -p /run; \
+    /bin/bash -c 'echo "bash $BASH_VERSION"'; \
+    /usr/bin/perl -e 'print "perl $^V\n"'
+
+COPY --from=source /src/maia_templates/ /usr/share/maia/templates/
+COPY opt-maia/ /usr/share/maia/local/
+COPY --from=source /src/files/maia-mysql-linux.sql /usr/share/maia/schema/maia-mysql.sql
+COPY --from=source /src/files/maia-pgsql.sql /usr/share/maia/schema/maia-pgsql.sql
+COPY --from=source /src/LICENSE.txt /usr/share/doc/maia/LICENSE.txt
+
+COPY common/maia-common.sh /usr/local/lib/maia/common.sh
+COPY common/maia-platform.sh /usr/local/lib/maia/platform.sh
+COPY common/maia-install-templates common/maia-as-maia /usr/local/bin/
+
+RUN set -eux; \
+    chmod 0644 /usr/local/lib/maia/common.sh /usr/local/lib/maia/platform.sh; \
+    chmod 0755 /usr/local/bin/maia-install-templates /usr/local/bin/maia-as-maia; \
+    chmod -R u=rwX,go=rX /usr/share/maia/local; \
+    # The shell helpers load in both shells the entrypoints use, and know
+    # where they are.
+    sh -c '. /usr/local/lib/maia/common.sh; [ "$MAIA_OS" = FreeBSD ]'; \
+    bash -c '. /usr/local/lib/maia/common.sh; [ "$MAIA_OS" = FreeBSD ]'; \
+    printf '%s %s\n' "${MAIA_REPO}" "${MAIA_REF}" >/usr/share/maia/upstream-source; \
+    maia-install-templates; \
+    test -r /var/lib/maia/templates/digest.tpl; \
+    test -s /usr/share/maia/schema/maia-mysql.sql; \
+    test -s /usr/share/maia/schema/maia-pgsql.sql

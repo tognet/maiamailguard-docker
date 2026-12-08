@@ -28,7 +28,7 @@ my $CONF = $ENV{MAIA_CONF} || '/etc/maia/maia.conf';
 
 # Run as the user the cron jobs run as, so file permission checks mean something.
 if ($< == 0 && !$ENV{MAIA_MAIL_CHECK_NO_SETPRIV}) {
-    exec('setpriv', '--reuid=maia', '--regid=maia', '--init-groups', $0, @ARGV)
+    exec('maia-as-maia', '--keep-env', $0, @ARGV)
         or die "maia-mail-check: cannot switch to user maia: $!\n";
 }
 

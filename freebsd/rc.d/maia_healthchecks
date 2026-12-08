@@ -1,0 +1,28 @@
+#!/bin/sh
+#
+# PROVIDE: maia_healthchecks
+# REQUIRE: podman
+# KEYWORD: shutdown
+#
+# Runs the health checks of this host's Podman containers, which FreeBSD has
+# nothing else to do (see /usr/local/libexec/maia-healthchecks).
+#
+# maia_healthchecks_enable (bool):  YES to run them. Default: NO
+# maia_healthchecks_tick (int):     how often, in seconds, to look for checks
+#                                   that are due. Default: 5
+
+. /etc/rc.subr
+
+name=maia_healthchecks
+rcvar=maia_healthchecks_enable
+
+load_rc_config $name
+
+: "${maia_healthchecks_enable:=NO}"
+: "${maia_healthchecks_tick:=5}"
+
+pidfile=/var/run/${name}.pid
+command=/usr/sbin/daemon
+command_args="-f -P ${pidfile} -r /usr/local/libexec/maia-healthchecks ${maia_healthchecks_tick}"
+
+run_rc_command "$1"

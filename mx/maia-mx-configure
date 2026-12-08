@@ -137,7 +137,7 @@ fi
 # is kept to IPv4 so it does not try addresses it cannot reach.
 protocols=${MAIA_MX_INET_PROTOCOLS:-}
 if [ -z "$protocols" ]; then
-    if [ -r /proc/net/if_inet6 ] && grep -qv ' lo$' /proc/net/if_inet6; then
+    if maia_has_ipv6; then
         protocols=all
     else
         protocols=ipv4

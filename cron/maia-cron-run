@@ -22,9 +22,14 @@ if [ ! -f "$script" ]; then
     exit 2
 fi
 
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/platform.sh"
+
 # Not on a terminal: we were started by cron, so write to the container log.
-if [ ! -t 1 ] && [ -w /proc/1/fd/1 ]; then
-    exec >/proc/1/fd/1 2>&1
+if [ ! -t 1 ]; then
+    log_target=$(maia_container_log_target)
+    if [ -n "$log_target" ]; then
+        exec >"$log_target" 2>&1
+    fi
 fi
 
 # send-quarantine-reminders.pl opens its template by the name stored in Maia's
@@ -33,9 +38,7 @@ cd /var/lib/maia/templates
 
 status_file=$(mktemp)
 {
-    setpriv --reuid=maia --regid=maia --init-groups \
-        env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-        "$script" "$@" 2>&1
+    maia-as-maia "$script" "$@" 2>&1
     echo "$?" >"$status_file"
 } | sed -u "s|^|[$name] |"
 status=$(cat "$status_file")

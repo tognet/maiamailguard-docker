@@ -102,10 +102,15 @@ mx|Postfix|postfix*
 web|Apache|apache24
 web|PHP versions|php8?
 web|PHP for Apache|mod_php8?
-web|PHP 8.3 modules|php83-[bcdgilmopsx]*
-web|mcrypt for PHP 8.3|php83-*mcrypt*
-web|PEAR for PHP 8.3|php83-pear
-web|PEAR modules Maia installs|php83-pear-[ALMNP]*
+web|PHP 8.5 (the newest PHP that FreeBSD builds mcrypt for)|php85 mod_php85
+web|PHP 8.5's mcrypt|php85-mcrypt
+web|PHP 8.5 modules for the databases|php85-mysqli php85-pdo_mysql php85-pgsql php85-pdo_pgsql
+web|PHP 8.5 modules Debian's packages hold|php85-mbstring php85-bcmath php85-gd php85-ldap php85-xml php85-dom php85-simplexml php85-xmlreader php85-xmlwriter
+web|PHP 8.5 modules Debian builds into PHP|php85-session php85-ctype php85-iconv php85-filter php85-tokenizer php85-fileinfo php85-zlib php85-openssl
+web|PEAR for PHP 8.5|php85-pear
+web|PEAR modules Maia installs, for PHP 8.5|php85-pear-Mail_Mime php85-pear-Mail_mimeDecode php85-pear-Pager php85-pear-Net_Socket php85-pear-Net_SMTP php85-pear-Net_POP3 php85-pear-Auth_SASL php85-pear-Log
+web|Smarty 3 for PHP 8.5|smarty3-php85
+web|PHP 8.6's mcrypt (not built by FreeBSD's port when last checked)|php86-mcrypt
 web|Smarty 3|*smarty3*
 perl-base|Perl|perl5*
 perl-base|DBI and DBD::Pg|p5-DBI p5-DBD-Pg

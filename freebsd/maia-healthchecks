@@ -1,0 +1,63 @@
+#!/bin/sh
+# maia-healthchecks [SECONDS]
+#
+# Runs the health checks of this host's Podman containers, each at the
+# interval its image or Compose file gives. On Linux, Podman has systemd
+# timers do that; FreeBSD has no systemd, and without this a container with a
+# health check stays "starting" for ever, so whatever waits for it to become
+# healthy (Compose's depends_on: service_healthy) waits for ever too.
+#
+# Looks for checks that are due every SECONDS (default 5). Started by the
+# rc.d service maia_healthchecks; freebsd/host-setup.sh installs both.
+set -u
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+
+tick=${1:-5}
+state=/var/run/maia-healthchecks
+rm -rf "$state"
+mkdir -p "$state"
+
+# seconds_of DURATION: Podman's interval ("30s", "1m30s", "500ms") in whole
+# seconds, at least 1; 30 when there is none.
+seconds_of() {
+    printf '%s\n' "$1" | awk '{
+        s = $0; t = 0
+        while (match(s, /^[0-9.]+(h|ms|m|s|us|ns)/)) {
+            part = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+            n = part + 0; unit = part; sub(/^[0-9.]+/, "", unit)
+            if (unit == "h") t += n * 3600
+            else if (unit == "m") t += n * 60
+            else if (unit == "s") t += n
+            else if (unit == "ms") t += n / 1000
+        }
+        if (t == 0) t = 30
+        else if (t < 1) t = 1
+        printf "%d\n", t
+    }'
+}
+
+while :; do
+    now=$(date +%s)
+    running=$(podman ps -q --no-trunc --filter health=starting --filter health=healthy \
+        --filter health=unhealthy 2>/dev/null)
+    for id in $running; do
+        if [ ! -f "$state/$id.interval" ]; then
+            seconds_of "$(podman inspect -f '{{.Config.Healthcheck.Interval}}' "$id" 2>/dev/null)" \
+                >"$state/$id.interval"
+        fi
+        next=$(cat "$state/$id.next" 2>/dev/null || echo 0)
+        if [ "$now" -ge "$next" ]; then
+            echo $((now + $(cat "$state/$id.interval"))) >"$state/$id.next"
+            podman healthcheck run "$id" >/dev/null 2>&1 &
+        fi
+    done
+    wait
+    # Forget containers that are gone.
+    for f in "$state"/*.next; do
+        [ -f "$f" ] || continue
+        id=${f##*/}; id=${id%.next}
+        case " $(echo $running) " in *" $id "*) ;; *) rm -f "$state/$id.next" "$state/$id.interval" ;; esac
+    done
+    sleep "$tick"
+done
