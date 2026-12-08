@@ -27,6 +27,10 @@ SCAN_7ZIP_IMAGE=${SCAN_7ZIP_IMAGE:-}
 # A maia-web image built from a Maia source whose web interface reads
 # PostgreSQL's bytea columns, if there is one to test (PostgreSQL only).
 WEB_FORK_IMAGE=${WEB_FORK_IMAGE:-}
+# 1: a test left out because the Maia source lacks what it tests counts as a
+# failure. The build workflow sets it for the pinned source, which has
+# everything, and when another repository's workflow asks for it.
+MAIA_TESTS_STRICT=${MAIA_TESTS_STRICT:-0}
 MX_IMAGE=${MX_IMAGE:-maia-mx:ci}
 DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
@@ -65,6 +69,10 @@ failures=0
 note() { printf '\n=== %s\n' "$*"; }
 ok()   { printf 'ok   - %s\n' "$*"; }
 fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
+# skipped WHAT: a test left out because the Maia source lacks what it tests.
+# Listed again at the end; with MAIA_TESTS_STRICT=1 each one is a failure.
+skipped_tests=()
+skipped() { printf 'note - %s\n' "$*"; skipped_tests+=("$*"); }
 
 secret=""
 certs=""
@@ -799,7 +807,7 @@ else
 fi
 
 else
-    echo "note - this Maia source sends the digest as HTML only; its plain-text part is not tested"
+    skipped "this Maia source sends the digest as HTML only; its plain-text part is not tested"
 fi
 
 # The links in that digest. Opening one must change nothing: it shows a page
@@ -822,7 +830,7 @@ form_field() { sed -n "s/.*name=\"$1\" value=\"\([^\"]*\)\".*/\1/p" | head -n 1;
 form_action() { sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' | head -n 1 | sed 's/&amp;/\&/g'; }
 show_page() { { head -c 3000 <<<"$1" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 30; } || true; }
 if [ "$has_confirm_page" != 1 ]; then
-    echo "note - this Maia source acts on a digest link as soon as it is opened; the confirmation page is not tested"
+    skipped "this Maia source acts on a digest link as soon as it is opened; the confirmation page is not tested"
 elif [ -z "$admin_id" ] || [ -z "$digest_token" ]; then
     fail "no digest token was stored for $admin (user '$admin_id')"
 else
@@ -1043,7 +1051,7 @@ DELETE FROM policy WHERE id IN (SELECT policy_id FROM users WHERE id BETWEEN 900
 DELETE FROM users WHERE id BETWEEN 900101 AND 900206;
 SQL
 else
-    echo "note - this Maia source's maiadbtool.pl --link-address is not tested (it has not got the fix)"
+    skipped "this Maia source's maiadbtool.pl --link-address is not tested (it has not got the fix)"
 fi
 
 # --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
@@ -1851,7 +1859,7 @@ SQL
                     fi
                     docker rm -f -v "$web_fork" >/dev/null 2>&1 || true
                 else
-                    echo "note - there is no image for WEB_FORK_IMAGE, so reading stored mail back through the web interface is not tested"
+                    skipped "there is no image for WEB_FORK_IMAGE, so reading stored mail back through the web interface is not tested"
                 fi
                 rm -f "$pg_jar"
             fi
@@ -2066,7 +2074,7 @@ SQL
                     grep 'uninitialized value' <<<"$pq_out" | sort -u
                 fi
             else
-                echo "note - this Maia source's process-quarantine.pl has no \$sa_per_user_bayes, so confirmations are not tested"
+                skipped "this Maia source's process-quarantine.pl has no \$sa_per_user_bayes, so confirmations are not tested"
             fi
 
             # maiadbtool.pl --expire-bayes expires every account's own Bayes
@@ -2088,7 +2096,7 @@ SQL
                     echo "$expire_out" | tail -n 8
                 fi
             else
-                echo "note - this Maia source's maiadbtool.pl does not expire accounts' Bayes databases"
+                skipped "this Maia source's maiadbtool.pl does not expire accounts' Bayes databases"
             fi
 
             # The statistics page shows how far a user's own Bayes database has
@@ -2158,7 +2166,7 @@ SQL
                 fi
                 rm -f "$stats_jar"
             else
-                echo "note - this Maia source's web interface has no personal spam filter line"
+                skipped "this Maia source's web interface has no personal spam filter line"
             fi
 
             # Deleting an account deletes its own Bayes database; merging one
@@ -2280,7 +2288,7 @@ SQL
                     fail "the other accounts' Bayes databases changed"
                 fi
             else
-                echo "note - this Maia source does not clean up an account's own Bayes database"
+                skipped "this Maia source does not clean up an account's own Bayes database"
             fi
 
             # Back to how the rest of the tests expect things.
@@ -2293,7 +2301,7 @@ SQL
         docker rm -f -v "$scan_bayes" >/dev/null 2>&1 || true
         rm -rf "$bayes_dir"
     else
-        echo "note - this Maia source has no \$sa_per_user_bayes, so a Bayes database for each account is not tested"
+        skipped "this Maia source has no \$sa_per_user_bayes, so a Bayes database for each account is not tested"
     fi
 
     # For information only: can this container fetch SpamAssassin rule updates
@@ -2480,12 +2488,16 @@ if [ "$scan_up" = 1 ]; then
         else
             fail "SpamAssassin's dns_server: $out"
         fi
-        if docker logs "$dns_b" 2>&1 | grep -q 'maia-dns-direct-check.com'; then
+        # (logs read into a variable first: with pipefail, a grep -q that stops
+        # reading early makes "docker logs" fail)
+        dns_b_log=$(docker logs "$dns_b" 2>&1)
+        if grep -q 'maia-dns-direct-check.com' <<<"$dns_b_log"; then
             ok "SpamAssassin looks up a message's link at the resolver named"
         else
             fail "the link was not looked up at $dns_b_ip: $(docker logs "$dns_b" 2>&1 | tail -n 5)"
         fi
-        if docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))" | grep -q 'maia-dns-direct-check.com'; then
+        dns_a_log=$(docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))")
+        if grep -q 'maia-dns-direct-check.com' <<<"$dns_a_log"; then
             fail "SpamAssassin's lookup of the link also went through the container's resolver"
         else
             ok "past the container's resolver, which never saw it"
@@ -2507,7 +2519,7 @@ if [ "$scan_up" = 1 ]; then
                 -e MAIA_DELIVER_HOST=mail.example.com -e MAIA_MX_RBLS=zen.spamhaus.org "$MX_IMAGE" \
                 -c 'maia-mx-configure 2>&1 >/dev/null' 2>&1) || true
         if grep -q 'zen.spamhaus.org answers 127.255.255.254 to this container' <<<"$out" && grep -q 'MAIA_DNS_RESOLVERS' <<<"$out" \
-                && docker logs "$dns_b" 2>&1 | grep -q '2.0.0.127.zen.spamhaus.org'; then
+                && grep -q '2.0.0.127.zen.spamhaus.org' <<<"$(docker logs "$dns_b" 2>&1)"; then
             ok "the mail server asks the resolver it is given, and a refusal there names MAIA_DNS_RESOLVERS"
         else
             fail "the mail server with a refused resolver: $out"
@@ -2687,6 +2699,21 @@ fi
 
 # --- result --------------------------------------------------------------------
 note "result for $kind"
+if [ "${#skipped_tests[@]}" -gt 0 ]; then
+    echo "left out, because this Maia source lacks what they test:"
+    printf '  - %s\n' "${skipped_tests[@]}"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        {
+            echo "**Tests left out with $kind** (the Maia source lacks what they test):"
+            printf -- '- %s\n' "${skipped_tests[@]}"
+            echo
+        } >>"$GITHUB_STEP_SUMMARY"
+    fi
+    if [ "$MAIA_TESTS_STRICT" = 1 ]; then
+        echo "MAIA_TESTS_STRICT=1: each of them counts as a failed check"
+        failures=$((failures + ${#skipped_tests[@]}))
+    fi
+fi
 if [ "$failures" -gt 0 ]; then
     echo "$failures check(s) failed"
     echo "--- last lines of the maia-web log"
