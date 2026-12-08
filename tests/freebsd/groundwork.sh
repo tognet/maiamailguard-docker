@@ -60,6 +60,12 @@ check "fdescfs is on /dev/fd, now and at boot" sh -c 'mount -t fdescfs | grep -q
 check "Podman's API socket is there" test -S /var/run/podman/podman.sock
 check "podman, podman_service and maia_healthchecks start at boot" sh -c '[ "$(sysrc -n podman_enable podman_service_enable maia_healthchecks_enable | tr "\n" " ")" = "YES YES YES " ]'
 check "maia_healthchecks is running" service maia_healthchecks status
+check "dnsmasq, which cni-dnsname runs, is installed" pkg info -e dnsmasq
+# What rc.d's services are started with, and what Podman's API service has.
+grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -e command -e _cmd -e daemon | show
+api_pid=$(pgrep -f 'podman.* system service' | head -n 1)
+api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
+echo "     Podman's API service (pid ${api_pid:-none}): ${api_path:-no PATH seen}"
 pf_before=$(sha256 -q /etc/pf.conf)
 fstab_before=$(sha256 -q /etc/fstab)
 if sh "$root/freebsd/host-setup.sh" >"$work/setup2.log" 2>&1 \
@@ -211,7 +217,7 @@ if (cd "$work/project" && timeout -k 10 120 podman compose up -d) >"$work/up.log
     ok "podman compose up -d returns once the first service is healthy and the second has started"
 else
     tail -n 20 "$work/up.log" | show
-    fail "podman compose up -d did not finish within 2 minutes"
+    fail "podman compose up -d fails, or takes over 2 minutes"
 fi
 timed "podman compose up -d, waiting for a health check" "$t"
 podman ps -a --format '{{.Names}}  {{.Status}}' | grep groundwork | show

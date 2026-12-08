@@ -37,7 +37,8 @@ unset TZ
 # --- processes -----------------------------------------------------------------------
 # maiad is a Perl script, so on FreeBSD its command name may be perl's.
 mkdir -p /tmp/fake
-printf '#!/usr/bin/perl\nsleep 30;\n' >/tmp/fake/maiad
+# As maiad starts: #!/usr/bin/perl -T
+printf '#!/usr/bin/perl -T\nsleep 30;\n' >/tmp/fake/maiad
 printf '#!/bin/sh\nsleep 30\n' >/tmp/fake/maiad-helper
 printf '#!/bin/sh\nsleep 30\n' >/tmp/fake/other
 chmod 0755 /tmp/fake/*
@@ -48,7 +49,7 @@ sleep 1
 found=$(maia_pids_of maiad | sort -n | tr '\n' ' ')
 echo "     maiad $a, maiad-helper $b, other $c; maia_pids_of maiad: $found"
 ps -ax -o pid,comm,args | grep -e "$a " -e "$b " -e "$c " | grep -v grep | sed 's/^/     /'
-check "maia_pids_of finds a Perl script named maiad" sh -c "echo ' $found' | grep -q ' $a '"
+check "maia_pids_of finds a Perl script named maiad, started as perl -T" sh -c "echo ' $found' | grep -q ' $a '"
 check "maia_pids_of finds a shell script whose name starts with maiad" sh -c "echo ' $found' | grep -q ' $b '"
 check "maia_pids_of leaves other processes out" sh -c "! echo ' $found' | grep -q ' $c '"
 kill "$a" "$b" "$c" 2>/dev/null

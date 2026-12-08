@@ -6,7 +6,7 @@
 # place already is left as it is.
 #
 #   1  packages: Podman, its name service for container networks
-#      (cni-dnsname), Docker Compose
+#      (cni-dnsname and the dnsmasq it runs), Docker Compose
 #   2  fdescfs on /dev/fd, which Podman needs, now and at boot
 #   3  where Podman keeps images: a ZFS dataset when the root is on ZFS,
 #      otherwise plain directories
@@ -14,7 +14,10 @@
 #      published ports: /etc/pf.conf from Podman's sample when there is none.
 #      An /etc/pf.conf of your own is never changed; if it lacks Podman's
 #      lines, this says which and stops before anything else is changed.
-#   5  services, now and at boot: Podman's API socket, which Docker Compose
+#   5  Podman's own PATH, in containers.conf.d: rc.d starts services with a
+#      PATH without /usr/local/sbin, where dnsmasq is, and cni-dnsname could
+#      not run it for containers started by Podman's API service or at boot
+#   6  services, now and at boot: Podman's API socket, which Docker Compose
 #      talks to; Podman's start of containers marked "restart: always" at
 #      boot; maia_healthchecks, which runs the containers' health checks
 #      (nothing else does on FreeBSD)
@@ -58,8 +61,8 @@ else
 fi
 
 # --- 1 packages ------------------------------------------------------------------------
-say "installing Podman, cni-dnsname and Docker Compose"
-env ASSUME_ALWAYS_YES=yes pkg install -y podman-suite cni-dnsname docker-compose >/dev/null
+say "installing Podman, cni-dnsname, dnsmasq and Docker Compose"
+env ASSUME_ALWAYS_YES=yes pkg install -y podman-suite cni-dnsname dnsmasq docker-compose >/dev/null
 
 # --- 2 fdescfs --------------------------------------------------------------------------
 if ! mount -t fdescfs | grep -q ' on /dev/fd '; then
@@ -104,13 +107,37 @@ else
 fi
 say "pf is on"
 
-# --- 5 services ----------------------------------------------------------------------------
+# --- 5 Podman's PATH ------------------------------------------------------------------------
+engine_conf=/usr/local/etc/containers/containers.conf.d/maia-path.conf
+mkdir -p "${engine_conf%/*}"
+cat >"$engine_conf.new" <<'CONF'
+# Written by Maia's freebsd/host-setup.sh. rc.d starts services with a PATH
+# that lacks /usr/local/sbin, where dnsmasq is; cni-dnsname runs it for the
+# names of containers on a network. Podman takes this PATH however it is
+# started: Podman's API service, its start at boot, a shell.
+[engine]
+env = ["PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"]
+CONF
+path_changed=0
+if cmp -s "$engine_conf.new" "$engine_conf"; then
+    rm -f "$engine_conf.new"
+else
+    mv -f "$engine_conf.new" "$engine_conf"
+    path_changed=1
+    say "Podman's PATH includes /usr/local/sbin ($engine_conf)"
+fi
+
+# --- 6 services ----------------------------------------------------------------------------
 install -m 0755 "$here/maia-healthchecks" /usr/local/libexec/maia-healthchecks
 install -m 0555 "$here/rc.d/maia_healthchecks" /usr/local/etc/rc.d/maia_healthchecks
 sysrc -q podman_enable=YES maia_healthchecks_enable=YES >/dev/null
 if [ -x /usr/local/etc/rc.d/podman_service ]; then
     sysrc -q podman_service_enable=YES >/dev/null
-    service podman_service status >/dev/null 2>&1 || service podman_service start >/dev/null
+    if ! service podman_service status >/dev/null 2>&1; then
+        service podman_service start >/dev/null
+    elif [ "$path_changed" = 1 ]; then
+        service podman_service restart >/dev/null
+    fi
 else
     die "Podman's API service (rc.d/podman_service) is not installed; Docker Compose needs it"
 fi

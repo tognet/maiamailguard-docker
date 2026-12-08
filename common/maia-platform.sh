@@ -72,18 +72,24 @@ maia_clock() {
 # maia_pids_of NAME
 #   The process IDs, one per line, of the processes in this container whose
 #   command name starts with NAME: on Linux from /proc (Debian's images have
-#   no ps); on FreeBSD from ps, where a script's command name is often its
-#   interpreter's, so the program's name in its arguments counts too.
+#   no ps); on FreeBSD from ps, where a script's command name is its
+#   interpreter's (perl, sh, bash), so the script's name in the arguments
+#   counts too.
 maia_pids_of() {
     if [ "$MAIA_OS" = FreeBSD ]; then
         ps -ax -o pid= -o comm= -o args= 2>/dev/null | awk -v name="$1" '
             {
                 pid = $1; comm = $2
                 args = $0; sub(/^[ \t]*[0-9]+[ \t]+[^ \t]+[ \t]+/, "", args)
-                split(args, word, /[ \t]+/)
+                n = split(args, word, /[ \t]+/)
                 prog = word[1]; sub(/.*\//, "", prog)
-                arg1 = word[2]; sub(/.*\//, "", arg1)
-                if (index(comm, name) == 1 || index(prog, name) == 1 || (prog ~ /^perl/ && index(arg1, name) == 1))
+                # The script an interpreter runs: its first argument that is
+                # not an option (maiad starts as "perl -T .../maiad").
+                script = ""
+                for (i = 2; i <= n; i++) if (word[i] !~ /^-/) { script = word[i]; break }
+                sub(/.*\//, "", script)
+                if (index(comm, name) == 1 || index(prog, name) == 1 ||
+                    (prog ~ /^(perl|sh$|bash$)/ && index(script, name) == 1))
                     print pid
             }'
     else
