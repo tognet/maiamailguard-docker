@@ -613,11 +613,17 @@ done
 
 if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     text=$(printf '%s\n' "$page" | sed -e 's/<\/tr>/\n/g' | sed -e 's/<[^>]*>/ /g' -e 's/[[:space:]]\+/ /g')
-    # The image leaves mcrypt out on purpose (see WITH_MCRYPT in the Dockerfile).
-    if grep 'FAILED' <<<"$text" | grep -v -i 'mcrypt' | sed 's/^/       /' | grep .; then
+    if grep 'FAILED' <<<"$text" | sed 's/^/       /' | grep .; then
         fail "admin/configtest.php reports failures (above)"
     else
         ok "admin/configtest.php reports no failures"
+    fi
+    # PHP's mcrypt extension, which decrypts mail stored encrypted
+    if grep -q -i 'mcrypt [a-z ]*version [0-9]' <<<"$text"; then
+        ok "admin/configtest.php finds PHP's mcrypt extension"
+    else
+        fail "admin/configtest.php does not find PHP's mcrypt extension"
+        grep -i -o 'mcrypt.\{0,120\}' <<<"$text" | head -n 2
     fi
 else
     fail "admin/configtest.php could not be fetched"

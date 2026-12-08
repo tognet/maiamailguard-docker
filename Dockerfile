@@ -65,11 +65,6 @@ ARG MAIA_REF
 # fixup-Mail_mimeDecode.sh installs, pinned to a commit and checksum.
 ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
 ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
-# phpseclib's mcrypt_compat 2.0.6 (lib/mcrypt.php), the file upstream's
-# supply-mcrypt.sh installs: the web interface decrypts mail stored encrypted
-# with it where PHP has no mcrypt extension. Pinned to a commit and checksum.
-ARG MCRYPT_COMPAT_REF=e5924504997b4f90772034cefd89dc2f4ec189dc
-ARG MCRYPT_COMPAT_SHA256=9553f048309180dd1bbfba08c43859ff0830a8fa74b158976be7adce23472ea6
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -84,10 +79,7 @@ RUN set -eux; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
     curl -fsSL -o /out/mimeDecode.php \
         "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -; \
-    curl -fsSL -o /out/mcrypt.php \
-        "https://raw.githubusercontent.com/phpseclib/mcrypt_compat/${MCRYPT_COMPAT_REF}/lib/mcrypt.php"; \
-    echo "${MCRYPT_COMPAT_SHA256}  /out/mcrypt.php" | sha256sum -c -
+    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
 
 # ---------------------------------------------------------------------------
 # base: what every Maia image shares
@@ -240,11 +232,6 @@ ARG PHP_REPO=sury
 ARG PHP_VERSION=8.6
 # maia-smoke-test at the end of the build: fail | warn | skip
 ARG SMOKE_TEST=fail
-# Mail that maiad stored encrypted (MAIA_KEY_FILE) is decrypted with
-# phpseclib's mcrypt_compat, as upstream's installers set it up: Debian's
-# php-phpseclib3 and mcrypt_compat's one file. --build-arg WITH_MCRYPT=1 adds
-# the mcrypt extension, which is then used instead.
-ARG WITH_MCRYPT=0
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN set -eux; \
@@ -258,8 +245,9 @@ RUN set -eux; \
             . /etc/os-release; \
             echo "deb [signed-by=/usr/share/keyrings/debsuryorg-archive-keyring.gpg] https://packages.sury.org/php/ ${VERSION_CODENAME} main" \
                 > /etc/apt/sources.list.d/php.list; \
-            apt-get update ;; \
-        debian) ;; \
+            apt-get update; \
+            mcrypt=php${PHP_VERSION}-mcrypt ;; \
+        debian) mcrypt=php-mcrypt ;; \
         *) echo "PHP_REPO must be sury or debian, not '${PHP_REPO}'" >&2; exit 1 ;; \
     esac; \
     apt-get install -y --no-install-recommends \
@@ -267,10 +255,10 @@ RUN set -eux; \
         "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
         "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
         "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
-        php-pear smarty3 php-phpseclib3; \
-    if [ "${WITH_MCRYPT}" = "1" ]; then \
-        apt-get install -y --no-install-recommends "php${PHP_VERSION}-mcrypt"; \
-    fi; \
+        php-pear smarty3 \
+        # PHP's mcrypt extension: the web interface decrypts mail that maiad
+        # stored encrypted (MAIA_KEY_FILE) with it.
+        "$mcrypt"; \
     rm -rf /var/lib/apt/lists/*; \
     # php-pear and smarty3 may pull in another PHP version's command line; make
     # "php" the chosen version, and prove it.
@@ -291,7 +279,6 @@ RUN set -ux; \
     php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
 
 COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
-COPY --from=source /out/mcrypt.php /usr/share/php/phpseclib/mcrypt_compat/mcrypt.php
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
@@ -372,7 +359,6 @@ RUN set -eux; \
     for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml; do \
         php -m | grep -qix "${mod}"; \
     done; \
-    if [ "${WITH_MCRYPT}" = "1" ]; then php -m | grep -qix mcrypt; fi; \
     php /usr/local/lib/maia/mcrypt-check.php; \
     test -f /var/htmlpurifier/library/HTMLPurifier.auto.php; \
     apache2ctl configtest; \

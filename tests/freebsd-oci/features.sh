@@ -104,7 +104,6 @@ web|PHP versions|php8?
 web|PHP for Apache|mod_php8?
 web|PHP 8.3 modules|php83-[bcdgilmopsx]*
 web|mcrypt for PHP 8.3|php83-*mcrypt*
-web|phpseclib 3 for PHP 8.3|php83-*phpseclib*
 web|PEAR for PHP 8.3|php83-pear
 web|PEAR modules Maia installs|php83-pear-[ALMNP]*
 web|Smarty 3|*smarty3*
