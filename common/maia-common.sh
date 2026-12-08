@@ -116,8 +116,9 @@ maia_has_settings() {
 # maia_spamassassin_files
 #   maia-cron and maia-scan: your own SpamAssassin files. Every .cf (settings
 #   and rules), .pre (which plugins are loaded) and .pm (plugins) in the shared
-#   spamassassin folder is copied to /etc/spamassassin, where SpamAssassin
-#   reads it.
+#   spamassassin folder is copied to SpamAssassin's own folder
+#   ($MAIA_SPAMASSASSIN_ETC: /etc/spamassassin on Linux,
+#   /usr/local/etc/mail/spamassassin on FreeBSD), where SpamAssassin reads it.
 #
 #   - A file of yours replaces the image's file of the same name; the log
 #     names it. When your file is gone again, the image's comes back.
@@ -131,7 +132,7 @@ maia_spamassassin_files() {
     maia_populate spamassassin local.cf
     _maia_sa_dir=${MAIA_ETC_DIR:-/etc/maia}/spamassassin
     _maia_sa_dist=/usr/share/maia/spamassassin-dist
-    _maia_sa_list=/etc/spamassassin/.maia-yours
+    _maia_sa_list=$MAIA_SPAMASSASSIN_ETC/.maia-yours
     _maia_sa_lint=0
 
     # Take back what the last start put there, so that a file removed from
@@ -139,9 +140,9 @@ maia_spamassassin_files() {
     if [ -f "$_maia_sa_list" ]; then
         while IFS= read -r _maia_sa_name; do
             [ -n "$_maia_sa_name" ] || continue
-            rm -f "/etc/spamassassin/$_maia_sa_name"
+            rm -f "$MAIA_SPAMASSASSIN_ETC/$_maia_sa_name"
             if [ -f "$_maia_sa_dist/$_maia_sa_name" ]; then
-                cp -p "$_maia_sa_dist/$_maia_sa_name" "/etc/spamassassin/$_maia_sa_name"
+                cp -p "$_maia_sa_dist/$_maia_sa_name" "$MAIA_SPAMASSASSIN_ETC/$_maia_sa_name"
             fi
         done <"$_maia_sa_list"
     fi
@@ -158,7 +159,7 @@ maia_spamassassin_files() {
                 echo "maia: $(maia_host_path "$_maia_sa") is not used: file names here may hold letters, digits and . _ - only" >&2
                 continue ;;
         esac
-        install -o root -g maia -m 0640 "$_maia_sa" "/etc/spamassassin/$_maia_sa_name"
+        install -o root -g maia -m 0640 "$_maia_sa" "$MAIA_SPAMASSASSIN_ETC/$_maia_sa_name"
         echo "$_maia_sa_name" >>"$_maia_sa_list"
         # The starter local.cf holds only comments: nothing to report.
         if [ "$_maia_sa_name" = local.cf ] && ! maia_has_settings "$_maia_sa"; then
@@ -174,7 +175,7 @@ maia_spamassassin_files() {
 
     # A local.cf mounted by itself, from before the folders existed.
     if [ ! -f "$_maia_sa_dir/local.cf" ] && [ -f "${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" ]; then
-        install -o root -g maia -m 0640 "${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" /etc/spamassassin/local.cf
+        install -o root -g maia -m 0640 "${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" "$MAIA_SPAMASSASSIN_ETC/local.cf"
         echo local.cf >>"$_maia_sa_list"
         _maia_sa_lint=1
         echo "maia: using your SpamAssassin settings, ${MAIA_ETC_DIR:-/etc/maia}/spamassassin-local.cf" >&2

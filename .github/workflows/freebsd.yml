@@ -4,7 +4,8 @@ name: freebsd
 # time. freebsd/host-setup.sh prepares a fresh FreeBSD host, the base stage
 # builds, and the start-up helpers, the health-check service and Docker
 # Compose through Podman work there (tests/freebsd/groundwork.sh); then each
-# image that is ported is built and tested (tests/freebsd/database.sh, ...).
+# image that is ported is built and tested (tests/freebsd/database.sh,
+# tests/freebsd/cron.sh, ...).
 #
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
@@ -19,7 +20,9 @@ on:
       - 'freebsd/**'
       - 'common/**'
       - 'database/**'
+      - 'cron/**'
       - 'perl/**'
+      - 'tests/smtp-sink.py'
       - 'opt-maia/**'
       - 'tests/freebsd/**'
       - '.github/workflows/freebsd.yml'
@@ -33,7 +36,9 @@ on:
       - 'freebsd/**'
       - 'common/**'
       - 'database/**'
+      - 'cron/**'
       - 'perl/**'
+      - 'tests/smtp-sink.py'
       - 'opt-maia/**'
       - 'tests/freebsd/**'
       - '.github/workflows/freebsd.yml'
@@ -62,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Host, base image, helpers and maia-database, in a FreeBSD virtual machine
+      - name: Host, base image, helpers, maia-database and maia-cron, in a FreeBSD virtual machine
         uses: vmactions/freebsd-vm@v1
         with:
           release: ${{ matrix.release }}
@@ -72,4 +77,5 @@ jobs:
           run: |
             groundwork=0; sh tests/freebsd/groundwork.sh || groundwork=$?
             database=0; sh tests/freebsd/database.sh || database=$?
-            exit $((groundwork + database))
+            cron=0; sh tests/freebsd/cron.sh || cron=$?
+            exit $((groundwork + database + cron))

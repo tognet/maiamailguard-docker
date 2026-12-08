@@ -5,7 +5,9 @@
 # and packages. It is being built up one image at a time; so far it holds:
 #
 #   base             FreeBSD, Maia's shared data, start-up helpers
-#   └─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
+#   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
+#   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
+#      └─ maia-cron     runs those scripts on a schedule
 #
 # Build an image with Podman, in Docker's image format (Podman's own format
 # drops HEALTHCHECK):
@@ -209,3 +211,124 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
     CMD ["maia-database-healthcheck"]
 
 ENTRYPOINT ["maia-database-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# perl-base: Perl, SpamAssassin and Maia's scripts, for maia-cron and maia-scan
+# ---------------------------------------------------------------------------
+FROM base AS perl-base
+
+ARG MARIADB_PKG
+ARG DBD_MYSQL_VERSION
+
+# The Perl modules Maia's scripts load, as in the Dockerfile's perl-base, from
+# FreeBSD's packages; DBD::mysql is the one built in the dbd-mysql stage
+# (FreeBSD's own is built against MySQL's client library). The mariadb and
+# psql command-line clients load upstream's schema into an empty database.
+RUN set -eux; \
+    pkg install -y \
+        p5-DBI p5-DBD-Pg "${MARIADB_PKG}-client" \
+        p5-IO-Socket-SSL p5-Authen-SASL \
+        spamassassin \
+        p5-Template-Toolkit p5-Data-UUID \
+        p5-Text-CSV p5-perl-ldap \
+        p5-Crypt-Blowfish \
+        p5-Encode-HanExtra; \
+    pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    # Scripts run as an unprivileged "maia" user, as in upstream's installers.
+    pw groupadd maia; \
+    pw useradd maia -g maia -d /var/lib/maia -s /usr/sbin/nologin -c 'Maia Mailguard'; \
+    install -d -o maia -g maia -m 0755 /var/lib/maia /var/lib/maia/.spamassassin; \
+    # /var/lib/maia already exists (the base stage put templates in it).
+    chown maia:maia /var/lib/maia; \
+    install -d -m 0755 /etc/maia; \
+    test -d /usr/local/etc/mail/spamassassin; \
+    # SpamAssassin's rules. Debian's package has them; FreeBSD's leaves them
+    # to sa-update, which fetches the current ones and checks their signature
+    # (status 1 is "nothing newer", which cannot be on a first run).
+    sa-update -v; \
+    ls -d /var/db/spamassassin/*/updates_spamassassin_org
+
+COPY --from=dbd-mysql /out/usr/local/lib/perl5/ /usr/local/lib/perl5/
+COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
+COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
+COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
+COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
+COPY perl/maia-db-init /usr/local/bin/maia-db-init
+# A SpamAssassin plugin of this image's own, which loads Encode::HanExtra when
+# SpamAssassin starts: SpamAssassin does not load it by itself.
+COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
+COPY perl/maia-encodings.pre /usr/local/etc/mail/spamassassin/maia-encodings.pre
+
+RUN set -eux; \
+    chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
+               /usr/local/lib/maia/MaiaSAEncodings.pm /usr/local/etc/mail/spamassassin/maia-encodings.pre; \
+    chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
+               /usr/local/lib/maia/maia-apply-script-fixes; \
+    # This image's one change to upstream's scripts (described in the script).
+    /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
+    perl -c /usr/local/sbin/maia-write-conf; \
+    perl -c /usr/local/bin/maia-db-init; \
+    command -v mariadb psql; \
+    # The Perl side and the shell side agree on SpamAssassin's folder.
+    [ "$(perl -I/usr/local/lib/maia -MMaiaDocker=spamassassin_etc -e 'print spamassassin_etc()')" \
+        = "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_SPAMASSASSIN_ETC")" ]; \
+    # Fail the build if a module the scripts need is missing; with
+    # LD_BIND_NOW, also if a compiled one lacks a function it calls.
+    for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
+             Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
+             IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
+        LD_BIND_NOW=1 perl -M"$m" -e 1; \
+    done; \
+    perl -MDBD::mysql -e 'exit($DBD::mysql::VERSION eq $ARGV[0] ? 0 : 1)' "${DBD_MYSQL_VERSION}"; \
+    perl -c /usr/local/lib/maia/MaiaSAEncodings.pm; \
+    # With the module loaded, Perl has a decoder for GB18030.
+    perl -MEncode -MEncode::HanExtra -e 'Encode::find_encoding("gb18030") or die "no GB18030 decoder\n"'; \
+    perl -I/usr/local/lib/maia -MMaiaMail -e 1; \
+    command -v sa-learn; \
+    spamassassin -V
+
+# One script of this image's own beside upstream's: the weekly clean-up of
+# SpamAssassin's sender reputation.
+COPY perl/maia-txrep-expire.pl /var/lib/maia/scripts/maia-txrep-expire.pl
+RUN set -eux; \
+    chmod 0755 /var/lib/maia/scripts/maia-txrep-expire.pl; \
+    perl -c /var/lib/maia/scripts/maia-txrep-expire.pl; \
+    # SpamAssassin can do what the generated settings ask of it.
+    perl -MMail::SpamAssassin::Plugin::TxRep -MMail::SpamAssassin::SQLBasedAddrList -e 1
+
+# ---------------------------------------------------------------------------
+# maia-cron: Maia's maintenance scripts on a schedule
+# ---------------------------------------------------------------------------
+FROM perl-base AS maia-cron
+
+# FreeBSD's own cron, from the base system. Only Maia's jobs run here: the
+# base system's (periodic, newsyslog, atrun, ...) are dropped.
+RUN set -eux; \
+    printf '# Maia: only root'"'"'s crontab and /etc/cron.d run in this container.\n' >/etc/crontab; \
+    rm -f /etc/cron.d/* /usr/local/etc/cron.d/*
+
+COPY cron/maia-cron-run cron/maia-mail-check /usr/local/bin/
+COPY cron/entrypoint.sh /usr/local/bin/maia-cron-entrypoint
+
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/maia-cron-run /usr/local/bin/maia-mail-check \
+               /usr/local/bin/maia-cron-entrypoint; \
+    perl -c /usr/local/bin/maia-mail-check; \
+    # The stock schedule is one cron accepts.
+    crontab -u root /usr/share/maia/local/cron/crontab; \
+    crontab -u root -r -f; \
+    # SpamAssassin's files as this image has them. A file of your own may take
+    # the place of one of these; when yours is gone, this copy comes back.
+    install -d /usr/share/maia/spamassassin-dist; \
+    find /usr/local/etc/mail/spamassassin -maxdepth 1 -type f -exec cp -p {} /usr/share/maia/spamassassin-dist/ \; ; \
+    # Compile the scheduled scripts against the installed modules (no database needed).
+    cd /var/lib/maia/scripts; \
+    for s in maiadbtool.pl expire-quarantine-cache.pl stats-snapshot.pl process-quarantine.pl \
+             send-quarantine-reminders.pl send-quarantine-digests.pl; do \
+        perl -c "$s"; \
+    done
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["maia-cron-entrypoint"]
+CMD ["cron"]

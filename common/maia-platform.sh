@@ -23,6 +23,8 @@ case "$MAIA_OS" in
         # mariadb-install-db, told where MariaDB is installed: on FreeBSD its
         # server is in /usr/local/libexec, not next to the script.
         MAIA_MARIADB_INSTALL_DB_OPTS=--basedir=/usr/local
+        # cron in the foreground: FreeBSD's says -n, Debian's -f.
+        MAIA_CRON_FOREGROUND=-n
         ;;
     *)
         MAIA_SPAMASSASSIN_ETC=/etc/spamassassin
@@ -33,6 +35,7 @@ case "$MAIA_OS" in
         MAIA_WEB_USER=www-data
         MAIA_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
         MAIA_MARIADB_INSTALL_DB_OPTS=
+        MAIA_CRON_FOREGROUND=-f
         ;;
 esac
 # The PATH Maia's scripts run with as the maia user (maia-as-maia).

@@ -6,9 +6,16 @@ use warnings;
 use Exporter 'import';
 
 our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                    local_file host_path key_file_copy);
+                    local_file host_path key_file_copy
+                    spamassassin_etc);
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.
+# SpamAssassin's own folder, where it reads its settings and plugins: the
+# same place as MAIA_SPAMASSASSIN_ETC in /usr/local/lib/maia/platform.sh.
+sub spamassassin_etc {
+    return $^O eq 'freebsd' ? '/usr/local/etc/mail/spamassassin' : '/etc/spamassassin';
+}
+
 sub env_value {
     my ($name, $default) = @_;
     my $v = $ENV{$name};

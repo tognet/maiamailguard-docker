@@ -4,6 +4,8 @@
 #   /etc/maia/maia.conf                  for Maia's scripts, starting from
 #                                        upstream's template so every other
 #                                        default is kept
+#   (SpamAssassin's folder: /etc/spamassassin on Linux,
+#   /usr/local/etc/mail/spamassassin on FreeBSD)
 #   /etc/spamassassin/10_maia_bayes.cf   SpamAssassin's Bayes data in the Maia
 #                                        database (unless MAIA_BAYES_SQL=0)
 #   /etc/spamassassin/10_maia_txrep.cf   SpamAssassin's sender reputation
@@ -19,7 +21,7 @@ use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                  local_file host_path key_file_copy);
+                  local_file host_path key_file_copy spamassassin_etc);
 
 my $filter     = grep { $_ eq '--filter' } @ARGV;
 my $folder     = $filter ? 'scan' : 'cron';
@@ -27,10 +29,11 @@ my $template   = '/usr/share/maia/maia.conf.tmpl';
 my $target     = '/etc/maia/maia.conf';
 my $local      = local_file($folder, 'maia.local.conf', 'maia.local.conf');
 my $local_hint = host_path("/etc/maia/$folder/maia.local.conf");
-my $bayes_file = '/etc/spamassassin/10_maia_bayes.cf';
-my $txrep_file = '/etc/spamassassin/10_maia_txrep.cf';
-my $pre_file   = '/etc/spamassassin/maia.pre';
-my $dns_file   = '/etc/spamassassin/10_maia_dns.cf';
+my $sa_etc     = spamassassin_etc();
+my $bayes_file = "$sa_etc/10_maia_bayes.cf";
+my $txrep_file = "$sa_etc/10_maia_txrep.cf";
+my $pre_file   = "$sa_etc/maia.pre";
+my $dns_file   = "$sa_etc/10_maia_dns.cf";
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {

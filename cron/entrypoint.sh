@@ -85,4 +85,5 @@ fi
 # writes to so its output reaches the container log (nothing on Linux).
 maia_container_log_pipe
 
-exec cron -f
+# shellcheck disable=SC2086 # -f on Linux, -n on FreeBSD
+exec cron $MAIA_CRON_FOREGROUND
