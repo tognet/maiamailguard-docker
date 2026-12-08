@@ -104,6 +104,7 @@ web|PHP versions|php8?
 web|PHP for Apache|mod_php8?
 web|PHP 8.3 modules|php83-[bcdgilmopsx]*
 web|mcrypt for PHP 8.3|php83-*mcrypt*
+web|phpseclib 3 for PHP 8.3|php83-*phpseclib*
 web|PEAR for PHP 8.3|php83-pear
 web|PEAR modules Maia installs|php83-pear-[ALMNP]*
 web|Smarty 3|*smarty3*
@@ -114,7 +115,7 @@ perl-base|IO::Socket::SSL, Authen::SASL|p5-IO-Socket-SSL p5-Authen-SASL
 perl-base|SpamAssassin|spamassassin
 perl-base|Template Toolkit, Data::UUID|p5-Template-Toolkit p5-Data-UUID
 perl-base|Text::CSV, Net::LDAP|p5-Text-CSV p5-perl-ldap
-perl-base|Crypt::CBC, Crypt::Blowfish|p5-Crypt-CBC p5-Crypt-Blowfish
+perl-base|Crypt::Blowfish|p5-Crypt-Blowfish
 perl-base|Encode::HanExtra|p5-Encode-HanExtra
 scan|MIME::Tools, Net::Server, Archive::Zip|p5-MIME-Tools p5-Net-Server p5-Archive-Zip
 scan|Convert::TNEF, Convert::UUlib, Unix::Syslog|p5-Convert-TNEF p5-Convert-UUlib p5-Unix-Syslog

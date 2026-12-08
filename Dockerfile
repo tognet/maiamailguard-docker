@@ -29,7 +29,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=a05a3010f517980003a65e7fa4dff559d5915420
+ARG MAIA_REF=cb36a6f25757288c39c078c444eda9a23b5535e7
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -411,7 +411,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Mail::SpamAssassin          process-quarantine.pl, load-sa-rules.pl, sa-learn
 #   Template, Data::UUID        send-quarantine-digests.pl
 #   Text::CSV, Net::LDAP        maiadbtool.pl
-#   Crypt::CBC + Blowfish       process-quarantine.pl, only with $key_file
+#   Crypt::Blowfish             maiad and process-quarantine.pl, only with
+#                               $key_file (Maia no longer uses Crypt::CBC)
 #   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
 #   Encode::HanExtra            decoders for GB18030 and other Chinese charsets
 #                               Perl lacks, for SpamAssassin and maiad alike
@@ -428,7 +429,7 @@ RUN set -eux; \
         spamassassin \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
-        libcrypt-cbc-perl libcrypt-blowfish-perl \
+        libcrypt-blowfish-perl \
         libencode-hanextra-perl; \
     rm -rf /var/lib/apt/lists/*; \
     # Scripts run as an unprivileged "maia" user, as in upstream's installers.
@@ -461,7 +462,7 @@ RUN set -eux; \
     command -v mariadb psql; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
-             Net::LDAP::LDIF Crypt::CBC Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
+             Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
              IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
         perl -M"$m" -e 1; \
     done; \
