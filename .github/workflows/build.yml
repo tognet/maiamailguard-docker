@@ -3,6 +3,11 @@ name: build
 # Builds the images and tests them end to end against MariaDB and PostgreSQL.
 # A change to nothing but Markdown or the license builds nothing; it can still
 # be started by hand.
+#
+# Another repository's workflow can run it too (workflow_call), to test a Maia
+# commit of its own: the Maia fork does that for its pull requests. It then
+# names the Maia commit and repository, and the branch of this repository
+# whose tests to use.
 on:
   push:
     branches: [main]
@@ -21,6 +26,24 @@ on:
         description: "Also run the filter with real ClamAV and SpamAssassin downloads"
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      maia_ref:
+        description: "Maia commit to build every image from"
+        type: string
+        required: true
+      maia_repo:
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME"
+        type: string
+        required: true
+      docker_ref:
+        description: "Branch of maiamailguard-docker whose Dockerfile and tests to use"
+        type: string
+        default: main
+      strict:
+        description: "A test left out because the Maia source lacks what it tests fails the run"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -34,15 +57,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # Run from another repository's workflow, the default would check out
+      # that repository; this repository's files are wanted, at docker_ref.
       - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.docker_ref && 'tognet/maiamailguard-docker' || '' }}
+          ref: ${{ inputs.docker_ref || '' }}
 
       # A run started by hand can name another Maia source: every image is then
       # built from it, and the same tests run. Without one, MAIA_SOURCE stays
       # empty and the builds use the source pinned in the Dockerfile.
+      # The tests run strictly (MAIA_TESTS_STRICT, see tests/run.sh) for the
+      # pinned source, which has everything they test, and when another
+      # repository's workflow asks for it.
       - name: Maia source
         env:
           MAIA_REF_IN: ${{ inputs.maia_ref }}
           MAIA_REPO_IN: ${{ inputs.maia_repo }}
+          STRICT_IN: ${{ inputs.strict && '1' || '' }}
         run: |
           args=
           if [ -n "$MAIA_REPO_IN" ]; then
@@ -57,6 +89,11 @@ jobs:
           fi
           echo "MAIA_SOURCE=$args" >> "$GITHUB_ENV"
           if [ -n "$args" ]; then echo "Building from:$args"; else grep -E '^ARG MAIA_(REPO|REF)=' Dockerfile; fi
+          if [ -z "$args" ] || [ -n "$STRICT_IN" ]; then
+            echo "MAIA_TESTS_STRICT=1" >> "$GITHUB_ENV"; echo "Tests the Maia source lacks count as failures"
+          else
+            echo "MAIA_TESTS_STRICT=0" >> "$GITHUB_ENV"
+          fi
 
       # The setup tool, under every shell that /bin/sh could be. No Docker
       # needed, so a mistake in it shows up before the long builds.
@@ -100,8 +137,8 @@ jobs:
       # when maiad unpacks with 7-Zip. A web interface that reads PostgreSQL's
       # bytea columns is tested by storing a message with backslashes and
       # 8-bit text and reading it back. The pinned source has both, so their
-      # absence fails the run; a source named by hand may lack them, and the
-      # tests that need them are then left out.
+      # absence fails the run, as it does in a strict run; a source named by
+      # hand may lack them, and the tests that need them are then left out.
       - name: What the Maia source provides
         if: ${{ steps.web.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: |
@@ -120,8 +157,8 @@ jobs:
           else
             echo "the web interface does not read bytea: that test is left out"
           fi
-          if [ -z "$MAIA_SOURCE" ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
-            echo "the pinned Maia source is expected to have both"; exit 1
+          if [ "$MAIA_TESTS_STRICT" = 1 ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
+            echo "the Maia source is expected to have both"; exit 1
           fi
 
       - name: Image sizes
@@ -151,7 +188,7 @@ jobs:
   # with ClamAV's real signature download and SpamAssassin's rule update. It
   # depends on other people's servers, so it is kept out of the normal build.
   live-updates:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_updates }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_updates && !inputs.docker_ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
