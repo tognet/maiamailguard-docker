@@ -106,7 +106,7 @@ if out=$("$checkout/maia-setup" --yes --no-up MAIA_DIR="$opt" \
         MAIA_DELIVER_HOST=smtp.test MAIA_DELIVER_PORT=2525 \
         MAIA_BASE_URL=https://mail.example.com/maia/ MAIA_ADMIN_EMAIL=maia@example.com \
         MAIA_MX_LISTEN=127.0.0.1:2025 MAIA_WEB_LISTEN=127.0.0.1:18083 \
-        MAIA_WEB_HTTPS_LISTEN=127.0.0.1:18443 \
+        MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141 \
         "MAIA_DNS_RESOLVERS=$resolver" 2>&1); then
     ok "maia-setup --yes, on FreeBSD"
 else
