@@ -79,11 +79,6 @@ ARG MAIA_REF
 # where the scripts keep sockets, PID files and the key copy, as on Linux.
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
-    # The base system's security and errata fixes since FreeBSD made the
-    # image (its FreeBSD-base repository): the packages are built against
-    # them (Apache's mod_ssl warns about an older OpenSSL otherwise).
-    pkg upgrade -y; \
-    freebsd-version -u; \
     pkg install -y bash perl5; \
     # Neither the downloaded packages nor the repository's catalogue are
     # needed in an image; pkg fetches the catalogue again when it runs.
@@ -261,8 +256,8 @@ RUN set -eux; \
     rm -rf /var/db/pkg/repos; \
     # pear's exit status is not a reliable success signal: the version it
     # lists is checked instead.
-    pear channel-update pear.php.net || true; \
-    pear install "Log-${PEAR_LOG_VERSION}" || true; \
+    timeout -k 10 300 pear channel-update pear.php.net || true; \
+    timeout -k 10 300 pear install "Log-${PEAR_LOG_VERSION}" || true; \
     rm -rf /tmp/pear; \
     [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
     pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
