@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# tests/run.sh maia-database|mariadb|postgres
+# tests/run.sh maia-database|mariadb|postgres|postgres-text
 #
 #   maia-database  the project's own database container, which sets itself up
 #   mariadb        a stock MariaDB server, set up with maia-db-init
 #   postgres       a stock PostgreSQL server, set up with maia-db-init
+#   postgres-text  the same, in an older layout: Maia's tables in a schema
+#                  of their own, and the mail, its sender, its recipients and
+#                  the addresses in text columns, as in databases made before
+#                  the schema had bytea there. Part way through, the database
+#                  is upgraded to the current layout with maiadbtool.pl.
 #
 # End-to-end check of the images against a real, freshly
 # created database: first-time setup with maia-db-init, the web interface on
@@ -15,7 +20,7 @@
 # CRON_IMAGE and SCAN_IMAGE (defaults: maia-web:ci, maia-cron:ci, maia-scan:ci).
 set -euo pipefail
 
-kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres}
+kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres|postgres-text}
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
@@ -177,17 +182,17 @@ case "$kind" in
         # Reads SQL on stdin, prints bare values.
         sql() { docker exec -i "$db" mariadb --batch --skip-column-names -h 127.0.0.1 -u maia -p"$pass" maia; }
         ;;
-    postgres)
+    postgres|postgres-text)
         db_type=pgsql
         schema=maia-pgsql.sql
-        table_count="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';"
+        table_count="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ANY (current_schemas(false));"
         docker run -d --name "$db" --network "$net" \
             -e POSTGRES_DB=maia -e POSTGRES_USER=maia -e POSTGRES_PASSWORD="$pass" \
             "$POSTGRES_IMAGE" >/dev/null
         sql() { docker exec -i -e PGPASSWORD="$pass" "$db" psql -X -q -t -A -F ' ' -v ON_ERROR_STOP=1 -h 127.0.0.1 -U maia -d maia; }
         ;;
     *)
-        echo "usage: tests/run.sh maia-database|mariadb|postgres" >&2
+        echo "usage: tests/run.sh maia-database|mariadb|postgres|postgres-text" >&2
         exit 2
         ;;
 esac
@@ -231,6 +236,16 @@ if [ "$kind" = maia-database ]; then
 else
     # The database server was started a moment ago: maia-db-init has to wait for it.
     note "first-time setup (maia-db-init) on an empty $kind database"
+    if [ "$kind" = postgres-text ]; then
+        # Maia's tables in a schema named after the database user, which
+        # PostgreSQL's search path looks in before public.
+        for attempt in $(seq 1 30); do echo 'SELECT 1;' | sql >/dev/null 2>&1 && break; sleep 2; done
+        if echo 'CREATE SCHEMA maia;' | sql; then
+            ok "a schema named maia, after the database user, for Maia's tables"
+        else
+            fail "the schema maia could not be made"
+        fi
+    fi
     cron_extra=(-e MAIA_MAIL_DOMAIN=First.Example)
     if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
     cron_extra=()
@@ -238,6 +253,33 @@ fi
 
 tables=$(echo "$table_count" | sql | tr -d '[:space:]')
 if [ "${tables:-0}" -ge 28 ]; then ok "schema loaded ($tables tables)"; else fail "schema: only ${tables:-0} tables"; fi
+
+# The older layout: in a PostgreSQL database made before the schema had bytea
+# for them, the mail, its sender, its recipients and the addresses are text.
+# The tests run against that until the database is upgraded, further on.
+# The stored mail as bytes, for the checks that look into it.
+pg_contents_bytes=contents
+# The five columns, as (table, column) pairs for SQL.
+pg_layout_columns="('users','email'), ('mailaddr','email'), ('maia_mail','sender_email'),
+                   ('maia_mail','envelope_to'), ('maia_mail','contents')"
+# pg_layout_count TYPE: how many of the five are of that type, in schema maia.
+pg_layout_count() {
+    echo "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'maia'
+          AND (table_name, column_name) IN ($pg_layout_columns) AND data_type = '$1';" | sql | tr -d '[:space:]'
+}
+if [ "$kind" = postgres-text ]; then
+    pg_contents_bytes="convert_to(contents, 'UTF8')"
+    if echo "ALTER TABLE users ALTER COLUMN email TYPE text USING encode(email, 'escape');
+             ALTER TABLE mailaddr ALTER COLUMN email TYPE text USING encode(email, 'escape');
+             ALTER TABLE maia_mail ALTER COLUMN contents TYPE text USING encode(contents, 'escape'),
+                                  ALTER COLUMN sender_email TYPE text USING encode(sender_email, 'escape'),
+                                  ALTER COLUMN envelope_to TYPE text USING encode(envelope_to, 'escape');" | sql \
+            && [ "$(pg_layout_count text)" = 5 ]; then
+        ok "users.email, mailaddr.email and maia_mail's contents, sender_email and envelope_to are text, as in the older layout"
+    else
+        fail "the older layout's columns could not be made text"
+    fi
+fi
 
 row=$(echo "SELECT admin_email, reminder_login_url, smtp_server, smtp_port FROM maia_config WHERE id = 0;" \
     | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
@@ -1306,7 +1348,7 @@ fi
 # And, where an image was made from a Maia source with the 7-Zip decoder, a
 # filter from that image.
 sevenzip_tested=0
-if { [ "$kind" = maia-database ] || [ "$kind" = postgres ]; } && [ -n "$SCAN_7ZIP_IMAGE" ]; then
+if { [ "$kind" = maia-database ] || [ "$db_type" = pgsql ]; } && [ -n "$SCAN_7ZIP_IMAGE" ]; then
     if docker image inspect "$SCAN_7ZIP_IMAGE" >/dev/null 2>&1; then
         sevenzip_tested=1
         docker rm -f -v "$scan_7zip" >/dev/null 2>&1 || true
@@ -1817,10 +1859,28 @@ SQL
             # newer Maia source, which binds such values as binary: an older
             # maiad is refused by the database over the backslashes and
             # answers 451. Then the web interface has to show and release
-            # exactly what was sent.
-            if [ "$kind" = postgres ]; then
+            # exactly what was sent. The older layout, with the mail in a text
+            # column, keeps ASCII as it was sent, backslashes included, but not
+            # raw 8-bit text (docs/postgresql-text-layout.txt in the Maia
+            # source): there only the ASCII part is checked.
+            if [ "$db_type" = pgsql ]; then
                 bytes_line='MAIA-BYTES C:\Users\tog let’s café'
                 bytes_json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$bytes_line")
+                if [ "$kind" = postgres-text ]; then
+                    want_line='MAIA-BYTES C:\Users\tog'
+                    want_what='its ASCII text and backslashes'
+                    want_json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$want_line")
+                    marked_want="\"marked\": [${want_json%\"}"
+                    # "C:\Users\tog", as the bytes sent
+                    want_bytes="position('\\x433a5c55736572735c746f67'::bytea in $pg_contents_bytes) > 0"
+                else
+                    want_line=$bytes_line
+                    want_what='its bytes'
+                    marked_want="\"marked\": [$bytes_json]"
+                    # "let’s" as UTF-8, and "C:\Users\tog", each as the bytes sent
+                    want_bytes="position('\\x6c6574e2809973'::bytea in $pg_contents_bytes) > 0
+                                AND position('\\x433a5c55736572735c746f67'::bytea in $pg_contents_bytes) > 0"
+                fi
                 if docker exec "$sink" python /send-mail.py --host "$scan_7zip" --to "$admin" \
                         --kind 8bit-virus --subject "Maia stored bytes test"; then
                     ok "a message with backslashes and 8-bit text is accepted on PostgreSQL"
@@ -1830,14 +1890,15 @@ SQL
                 fi
                 bytes_stored() { [ "$(quarantined 'Maia stored bytes test' "'V'")" = 1 ]; }
                 wait_until 60 bytes_stored || true
-                # "let’s" as UTF-8, and "C:\Users\tog", each as the bytes sent
                 exact=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject = 'Maia stored bytes test'
-                               AND position('\\x6c6574e2809973'::bytea in contents) > 0
-                               AND position('\\x433a5c55736572735c746f67'::bytea in contents) > 0;" | sql | tr -d '[:space:]')
+                               AND $want_bytes;" | sql | tr -d '[:space:]')
                 if [ "$exact" = 1 ]; then
-                    ok "it is in the quarantine with its bytes as they were sent"
+                    ok "it is in the quarantine with $want_what as they were sent"
                 else
-                    fail "the message is not stored byte for byte (matching rows: $exact)"
+                    fail "the message is not stored with $want_what as they were sent (matching rows: $exact)"
+                fi
+                if [ "$kind" = postgres-text ]; then
+                    echo "note - the older layout does not keep raw 8-bit text as it was sent: the 8-bit part is not checked"
                 fi
                 bytes_id=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia stored bytes test';" | sql | tr -d '[:space:]')
                 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
@@ -1857,7 +1918,7 @@ SQL
                     page=$(curl -s -b "$pg_jar" "$1/hosted-mail/list-cache.php?cache_type=virus" || true)
                     if grep -q -F 'Maia stored bytes' <<<"$page" && grep -q -F 'sender@example.net' <<<"$page"; then list_ok=1; fi
                     page=$(curl -s -b "$pg_jar" "$1/hosted-mail/view.php?id=$bytes_id&cache_type=virus" || true)
-                    if grep -q -F "$bytes_line" <<<"$page"; then view_ok=1; fi
+                    if grep -q -F "$want_line" <<<"$page"; then view_ok=1; fi
                 }
 
                 # For information: the web interface of the image under test.
@@ -1883,7 +1944,7 @@ SQL
                             { curl -s -b "$pg_jar" "$fork_base/hosted-mail/list-cache.php?cache_type=virus" | grep -i -e error -e warning -e resource | head -n 5; } || true
                         fi
                         if [ "$view_ok" = 1 ]; then
-                            ok "the message viewer shows the 8-bit text and the backslashes as they were sent"
+                            ok "the message viewer shows $want_what as they were sent"
                         else
                             fail "the message viewer does not show the text as it was sent"
                             { curl -s -b "$pg_jar" "$fork_base/hosted-mail/view.php?id=$bytes_id&cache_type=virus" | grep -i -e MAIA-BYTES -e error -e warning | head -n 5; } || true
@@ -1899,11 +1960,11 @@ SQL
                             rescue_answer=$(curl -s -i -c "$pg_jar" -b "$pg_jar" --data-urlencode "ufid=$rescue_ufid" -d 'digest_confirm=x' \
                                 "$fork_base/hosted-mail/$rescue_action" || true)
                         fi
-                        released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia stored bytes test"' | grep -q -F "\"marked\": [$bytes_json]"; }
+                        released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia stored bytes test"' | grep -q -F "$marked_want"; }
                         if wait_until 30 released; then
-                            ok "released from the quarantine, the message arrives with the same bytes"
+                            ok "released from the quarantine, the message arrives with $want_what as they were sent"
                         else
-                            fail "the released message did not arrive with its bytes intact"
+                            fail "the released message did not arrive with $want_what intact"
                             echo "       ids: user '$admin_id', mail '$bytes_id', token of ${#bytes_token} characters"
                             { head -c 1500 <<<"$rescue_answer" | tr -d '\r' | grep -v '^$' | head -n 25; } || true
                             { docker logs "$sink" 2>/dev/null | grep -F 'Maia stored bytes test' | tail -n 2; } || true
@@ -2360,13 +2421,142 @@ SQL
         skipped "this Maia source has no \$sa_per_user_bayes, so a Bayes database for each account is not tested"
     fi
 
+    # --- the older layout upgraded to the current one ---------------------------
+    # postgres-text only. maiadbtool.pl --upgrade-pg-layout makes the older
+    # layout's text columns bytea, and gives back the bytes stored in them. A
+    # message with raw 8-bit text is stored first, while they are text; after
+    # the upgrade it has to read back as it was sent. The filter is stopped for
+    # the upgrade and started again, as the steps in the Maia source's
+    # docs/postgresql-text-layout.txt say. The rest of the tests, mail stored
+    # encrypted among them, then run against the upgraded database.
+    pg_still_text=0
+    if [ "$kind" = postgres-text ] \
+            && ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'upgrade-pg-layout' /var/lib/maia/scripts/maiadbtool.pl; then
+        pg_still_text=1
+        skipped "this Maia source's maiadbtool.pl can not upgrade the older layout, so the upgrade is not tested"
+    elif [ "$kind" = postgres-text ]; then
+        upgrade_line='MAIA-BYTES C:\Users\tog let’s café'
+        upgrade_json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$upgrade_line")
+        # "let’s" as UTF-8, and "C:\Users\tog", each as the bytes sent
+        upgrade_exact() {
+            echo "SELECT COUNT(*) FROM maia_mail WHERE subject = '$1'
+                  AND position('\\x6c6574e2809973'::bytea in contents) > 0
+                  AND position('\\x433a5c55736572735c746f67'::bytea in contents) > 0;" | sql | tr -d '[:space:]'
+        }
+        docker exec "$sink" python /send-mail.py --host "$scan" --to "$admin" \
+            --kind 8bit-virus --subject "Maia upgrade bytes test" || true
+        upgrade_stored() { [ "$(quarantined 'Maia upgrade bytes test' "'V'")" = 1 ]; }
+        if wait_until 60 upgrade_stored; then
+            ok "a message with raw 8-bit text is quarantined while the columns are text"
+        else
+            fail "the message with raw 8-bit text was not quarantined before the upgrade"
+        fi
+
+        layout_rc=0
+        layout_out=$(cron maia-cron-run maiadbtool.pl --check-pg-layout </dev/null 2>&1) || layout_rc=$?
+        layout_text=$({ grep -c 'text, to be made bytea' <<<"$layout_out"; } || true)
+        if [ "$layout_rc" = 0 ] && [ "$layout_text" = 5 ] && grep -q -F 'maia.maia_mail.contents: text' <<<"$layout_out"; then
+            ok "maiadbtool.pl --check-pg-layout finds the five text columns in the schema maia, and nothing in the way"
+        else
+            fail "maiadbtool.pl --check-pg-layout: exit $layout_rc, $layout_text text column(s)"
+            sed 's/^.*\] //' <<<"$layout_out" | tail -n 15
+        fi
+
+        docker stop --time 30 "$scan" >/dev/null
+        upgrade_rc=0
+        upgrade_out=$(cron maia-cron-run maiadbtool.pl --upgrade-pg-layout </dev/null 2>&1) || upgrade_rc=$?
+        if [ "$upgrade_rc" = 0 ] && [ "$(pg_layout_count bytea)" = 5 ] && grep -q 'Upgraded:' <<<"$upgrade_out"; then
+            ok "maiadbtool.pl --upgrade-pg-layout makes them bytea"
+        else
+            fail "maiadbtool.pl --upgrade-pg-layout: exit $upgrade_rc, $(pg_layout_count bytea) of the five columns bytea"
+            sed 's/^.*\] //' <<<"$upgrade_out" | tail -n 15
+        fi
+        pg_contents_bytes=contents
+        if cron maia-cron-run maiadbtool.pl --check-pg-layout </dev/null 2>&1 | grep -q 'has the current layout'; then
+            ok "afterwards --check-pg-layout reports the current layout"
+        else
+            fail "afterwards --check-pg-layout does not report the current layout"
+        fi
+        docker start "$scan" >/dev/null
+        if wait_for_scan "$scan"; then
+            ok "the filter starts again after the upgrade"
+        else
+            fail "the filter did not start again after the upgrade"
+            docker logs "$scan" 2>&1 | tail -n 12
+        fi
+
+        # The message stored before the upgrade: its bytes, the viewer, and
+        # releasing it.
+        if [ "$(upgrade_exact 'Maia upgrade bytes test')" = 1 ]; then
+            ok "the message stored before the upgrade now holds the bytes that were sent"
+        else
+            fail "the message stored before the upgrade does not hold the bytes that were sent"
+        fi
+        upgrade_id=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia upgrade bytes test';" | sql | tr -d '[:space:]')
+        upgrade_admin=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+        upgrade_token=$(echo "SELECT token FROM maia_mail_recipients WHERE mail_id = ${upgrade_id:-0};" | sql | tr -d '[:space:]')
+        upgrade_jar=$(mktemp)
+        curl -s -o /dev/null -c "$upgrade_jar" -b "$upgrade_jar" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+        upgrade_page=$(curl -s -b "$upgrade_jar" "$base/hosted-mail/view.php?id=$upgrade_id&cache_type=virus" || true)
+        if grep -q -F "$upgrade_line" <<<"$upgrade_page"; then
+            ok "the message viewer shows its 8-bit text and backslashes as they were sent"
+        else
+            fail "the message viewer does not show the text of the message stored before the upgrade as it was sent"
+            { grep -i -e MAIA-BYTES -e error -e warning <<<"$upgrade_page" | head -n 5; } || true
+        fi
+        upgrade_answer=$(curl -s -i -c "$upgrade_jar" -b "$upgrade_jar" \
+            "$base/hosted-mail/rescue.php?id=$upgrade_admin&euid=$upgrade_admin&token=$upgrade_token&type=virus" || true)
+        if grep -q 'name="digestconfirm"' <<<"$upgrade_answer"; then
+            upgrade_ufid=$(sed -n 's/.*name="ufid" value="\([^"]*\)".*/\1/p' <<<"$upgrade_answer" | head -n 1)
+            upgrade_action=$(sed -n 's/.*<form method="post" action="\([^"]*\)".*/\1/p' <<<"$upgrade_answer" | head -n 1 | sed 's/&amp;/\&/g')
+            curl -s -o /dev/null -c "$upgrade_jar" -b "$upgrade_jar" --data-urlencode "ufid=$upgrade_ufid" -d 'digest_confirm=x' \
+                "$base/hosted-mail/$upgrade_action" || true
+        fi
+        upgrade_released() { docker logs "$sink" 2>/dev/null | grep -F '"subject": "Maia upgrade bytes test"' | grep -q -F "\"marked\": [$upgrade_json]"; }
+        if wait_until 30 upgrade_released; then
+            ok "released from the quarantine, it arrives with the bytes that were sent"
+        else
+            fail "the message stored before the upgrade, released, did not arrive with the bytes that were sent"
+            { docker logs "$sink" 2>/dev/null | grep -F 'Maia upgrade bytes test' | tail -n 2; } || true
+        fi
+        rm -f "$upgrade_jar"
+
+        # New mail, through the filter started again: stored byte for byte.
+        # (Soon after its start the filter may restart maiad in place for new
+        # SpamAssassin rules, and refuse a connection meanwhile: the message
+        # is sent again until one is accepted.)
+        upgraded_sent() {
+            docker exec "$sink" python /send-mail.py --host "$scan" --to "$admin" \
+                --kind 8bit-virus --subject "Maia upgraded bytes test" >/dev/null 2>&1
+        }
+        upgraded_stored() { local n; n=$(quarantined 'Maia upgraded bytes test' "'V'"); [ "${n:-0}" -ge 1 ]; }
+        if wait_until 120 upgraded_sent && wait_until 60 upgraded_stored; then
+            upgraded_rows=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject = 'Maia upgraded bytes test';" | sql | tr -d '[:space:]')
+            if [ "$(upgrade_exact 'Maia upgraded bytes test')" = "$upgraded_rows" ]; then
+                ok "mail stored after the upgrade holds the bytes that were sent"
+            else
+                fail "mail stored after the upgrade does not hold the bytes that were sent"
+                { docker logs "$scan" 2>&1 | grep -i -e bytea | tail -n 5; } || true
+            fi
+        else
+            fail "the message for after the upgrade was not accepted and quarantined"
+            { docker logs --since 5m "$scan" 2>&1 | tail -n 12; } || true
+        fi
+    fi
+
     # --- mail stored encrypted ($key_file, MAIA_KEY_FILE) -----------------------
     # One more filter, started with a key. What it stores must be encrypted in
     # the database; the web interface must show it and release it as it was
     # sent; process-quarantine.pl must decrypt a confirmed spam before
     # SpamAssassin learns it; and mail stored encrypted by the old code
-    # (Crypt::CBC 2.x, which 3.x refuses) must still be read.
-    if docker exec "$scan" grep -q 'must hold a 56-byte key' /usr/local/sbin/maiad; then
+    # (Crypt::CBC 2.x, which 3.x refuses) must still be read. (With
+    # postgres-text, the database has been upgraded to the current layout by
+    # now: the older one can not hold encrypted mail.)
+    if [ "$pg_still_text" = 1 ]; then
+        echo "note - mail stored encrypted is not tested on the older layout, which can not hold it"
+    elif docker exec "$scan" grep -q 'must hold a 56-byte key' /usr/local/sbin/maiad; then
         crypt_dir=$(mktemp -d)
         mkdir "$crypt_dir/keys" "$crypt_dir/scan" "$crypt_dir/spamassassin"
         # A fixed key: the old-format message below was encrypted with it.
@@ -2435,7 +2625,7 @@ SQL
                 ok "the quarantined spam and virus are stored encrypted"
             else
                 fail "the spam and virus are not both stored encrypted (spam $(quarantined 'Maia encrypted spam test' "'S'"), virus $(quarantined 'Maia encrypted bytes test' "'V'") quarantined)"
-                docker logs "$scan_crypt" 2>&1 | grep -i -e error -e TROUBLE -e encrypt | tail -n 5
+                { docker logs "$scan_crypt" 2>&1 | grep -i -e error -e TROUBLE -e encrypt | tail -n 5; } || true
             fi
             crypt_admin=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
             crypt_virus=$(echo "SELECT id FROM maia_mail WHERE subject = 'Maia encrypted bytes test';" | sql | tr -d '[:space:]')
