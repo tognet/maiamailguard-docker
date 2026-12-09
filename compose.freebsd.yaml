@@ -21,6 +21,8 @@ services:
     restart: always
   maia-web:
     restart: always
+    build:
+      dockerfile: Containerfile.freebsd
   maia-cron:
     restart: always
     build:

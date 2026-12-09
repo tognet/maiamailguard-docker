@@ -17,6 +17,7 @@ case "$MAIA_OS" in
         MAIA_POSTFIX_ETC=/usr/local/etc/postfix
         MAIA_CLAMAV_ETC=/usr/local/etc
         MAIA_APACHE_ETC=/usr/local/etc/apache24
+        MAIA_APACHE_BIN=httpd
         MAIA_MARIADB_ETC=/usr/local/etc/mysql
         MAIA_WEB_USER=www
         MAIA_CA_BUNDLE=/etc/ssl/cert.pem
@@ -31,6 +32,7 @@ case "$MAIA_OS" in
         MAIA_POSTFIX_ETC=/etc/postfix
         MAIA_CLAMAV_ETC=/etc/clamav
         MAIA_APACHE_ETC=/etc/apache2
+        MAIA_APACHE_BIN=apache2
         MAIA_MARIADB_ETC=/etc/mysql
         MAIA_WEB_USER=www-data
         MAIA_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt

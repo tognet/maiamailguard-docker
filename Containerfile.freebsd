@@ -6,6 +6,7 @@
 #
 #   base             FreeBSD, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
+#   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5
 #   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
 #      └─ maia-cron     runs those scripts on a schedule
 #
@@ -211,6 +212,166 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
     CMD ["maia-database-healthcheck"]
 
 ENTRYPOINT ["maia-database-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# maia-web: the web interface
+# ---------------------------------------------------------------------------
+# Apache 2.4 and PHP from FreeBSD's packages. PHP 8.5: the newest PHP that
+# FreeBSD builds the mcrypt extension for (the Linux image has 8.6). PEAR's
+# modules and Smarty 3 are FreeBSD's packages too, where the Linux image
+# fetches PEAR's from pear.php.net and has Debian's Smarty 3.
+FROM base AS maia-web
+
+# PHP's package series: php85 is PHP 8.5. One FreeBSD has no mcrypt package
+# for stops the build.
+ARG PHP_PKG=php85
+# maia-smoke-test at the end of the build: fail | warn | skip
+ARG SMOKE_TEST=fail
+
+# The PHP extensions are those Debian's PHP packages hold or build in.
+RUN set -eux; \
+    pkg install -y apache24 "mod_${PHP_PKG}" "${PHP_PKG}" \
+        "${PHP_PKG}-pdo_mysql" "${PHP_PKG}-mysqli" "${PHP_PKG}-pdo_pgsql" "${PHP_PKG}-pgsql" \
+        "${PHP_PKG}-mbstring" "${PHP_PKG}-bcmath" "${PHP_PKG}-gd" "${PHP_PKG}-ldap" \
+        "${PHP_PKG}-xml" "${PHP_PKG}-dom" "${PHP_PKG}-simplexml" \
+        "${PHP_PKG}-xmlreader" "${PHP_PKG}-xmlwriter" \
+        "${PHP_PKG}-session" "${PHP_PKG}-ctype" "${PHP_PKG}-iconv" "${PHP_PKG}-filter" \
+        "${PHP_PKG}-tokenizer" "${PHP_PKG}-fileinfo" "${PHP_PKG}-zlib" \
+        # PHP's mcrypt extension: the web interface decrypts mail that maiad
+        # stored encrypted (MAIA_KEY_FILE) with it.
+        "${PHP_PKG}-mcrypt" \
+        "${PHP_PKG}-pear-Mail_Mime" "${PHP_PKG}-pear-Mail_mimeDecode" "${PHP_PKG}-pear-Pager" \
+        "${PHP_PKG}-pear-Net_Socket" "${PHP_PKG}-pear-Net_SMTP" "${PHP_PKG}-pear-Net_POP3" \
+        "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear-Log" \
+        "smarty3-${PHP_PKG}"; \
+    pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
+        | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
+    pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "${PHP_PKG}-pear-Log" "smarty3-${PHP_PKG}" \
+        | sed 's/^/package: /'; \
+    php -v; \
+    # The production settings Debian's PHP starts from; FreeBSD ships them
+    # as a sample.
+    cp /usr/local/etc/php.ini-production /usr/local/etc/php.ini; \
+    # Maia loads Smarty as Smarty/Smarty.class.php from PHP's include path,
+    # where PEAR is.
+    pear_dir=$(dirname "$(php -r 'echo stream_resolve_include_path("PEAR.php");')"); \
+    smarty=$(pkg info -l "smarty3-${PHP_PKG}" | awk '$1 ~ /\/Smarty\.class\.php$/ { print $1; exit }'); \
+    [ -e "$pear_dir/Smarty" ] || ln -s "$(dirname "$smarty")" "$pear_dir/Smarty"; \
+    php -r 'exit(stream_resolve_include_path("Smarty/Smarty.class.php") ? 0 : 1);'; \
+    php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
+
+COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
+# Outside the web root: Apache aliases it to the URL path(s) chosen at start.
+COPY --from=source /src/php/ /var/www/maia/
+
+COPY web/config.php /var/www/maia/config.php
+# IMAP login client used by $auth_method = "imap", where PEAR's files are.
+COPY web/Net_IMAP.php /usr/local/share/pear/Net/IMAP.php
+COPY freebsd/web/httpd.conf /usr/local/etc/apache24/httpd.conf
+COPY freebsd/web/maia.env /usr/local/etc/apache24/envvars.d/maia.env
+COPY web/apache-maia.conf /usr/local/etc/apache24/maia.conf
+COPY web/apache-maia-site.conf /usr/local/etc/apache24/maia-site.conf
+COPY web/php-maia.ini /etc/php/maia.ini
+COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
+COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
+     web/maia-create-admin web/maia-mail-check web/maia-web-tls /usr/local/bin/
+COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
+COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
+COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
+COPY web/maia-mcrypt-check.php /usr/local/lib/maia/mcrypt-check.php
+COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
+
+RUN set -eux; \
+    chmod 0644 /usr/local/etc/apache24/httpd.conf /usr/local/etc/apache24/envvars.d/maia.env \
+               /usr/local/etc/apache24/maia.conf /usr/local/etc/apache24/maia-site.conf \
+               /etc/php/maia.ini /usr/local/share/pear/Net/IMAP.php; \
+    chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
+               /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
+               /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
+               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls; \
+    for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
+        chmod 0644 "/usr/local/lib/maia/$f"; \
+        php -l "/usr/local/lib/maia/$f"; \
+    done; \
+    php -l /usr/share/maia/local/web/config.local.php; \
+    \
+    install -m 0644 /tmp/mimeDecode.php \
+        "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
+    rm /tmp/mimeDecode.php; \
+    \
+    cd /var/www/maia; \
+    # phpinfo() would print the container environment, including the DB password.
+    rm -f admin/phpinfo.php; \
+    # Corrections to upstream's sources (each is described in the script).
+    maia-apply-fixes /var/www/maia; \
+    \
+    # "Template file for e-mail sent to new users" defaults to a bare newuser.tpl,
+    # which PHP looks for next to the scripts. (Apache never serves *.tpl.)
+    ln -s /var/lib/maia/templates/newuser.tpl newuser.tpl; \
+    test -r newuser.tpl; \
+    \
+    # Writable state: Smarty compile dirs, HTMLPurifier cache, PHP sessions.
+    for theme in themes/*/; do \
+        install -d -o www -g www -m 0750 "${theme}compiled"; \
+    done; \
+    install -d -o www -g www -m 0750 /var/www/cache /var/lib/maia-sessions; \
+    \
+    # Maia's PHP settings, and yours (copied here at container start), read
+    # after the packages' extension files (ext-*.ini) in the same folder, by
+    # Apache's PHP and the command line alike.
+    : >/etc/php/maia-local.ini; \
+    ln -s /etc/php/maia.ini /usr/local/etc/php/maia-90.ini; \
+    ln -s /etc/php/maia-local.ini /usr/local/etc/php/maia-99-local.ini; \
+    php --ini; \
+    [ "$(php -r 'echo ini_get("session.save_path");')" = /var/lib/maia-sessions ]; \
+    \
+    # Apache logs to the container's stdout/stderr, as on Linux.
+    mkdir -p /var/www/html /var/run/apache24 /var/log/apache24; \
+    ln -sf /dev/stderr /var/log/apache24/error.log; \
+    ln -sf /dev/stdout /var/log/apache24/access.log; \
+    \
+    # The URL paths are written at container start; the defaults stand in here
+    # so the configuration can be checked now.
+    maia-web-paths apache >/usr/local/etc/apache24/maia-paths.conf; \
+    \
+    # Fail the build now rather than at run time if something is missing.
+    php -l config.php; \
+    php -r 'require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
+    for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml session ctype openssl; do \
+        php -m | grep -qix "${mod}"; \
+    done; \
+    php /usr/local/lib/maia/mcrypt-check.php; \
+    test -f /var/htmlpurifier/library/HTMLPurifier.auto.php; \
+    . /usr/local/etc/apache24/envvars.d/maia.env; \
+    httpd -t; \
+    httpd -M 2>/dev/null | grep -q php_module; \
+    # The same with HTTPS, on a certificate made for the test and removed again:
+    # no private key is part of the image.
+    mkdir -p /tmp/maia-tls-test/web; \
+    MAIA_ETC_DIR=/tmp/maia-tls-test maia-web-tls; \
+    httpd -D MaiaHttps -t; \
+    rm -rf /var/lib/maia/tls /tmp/maia-tls-test; \
+    \
+    # Can this PHP version run Maia's code? (libraries, every source file, every template)
+    case "${SMOKE_TEST}" in \
+        skip) ;; \
+        warn) maia-smoke-test || echo "maia: smoke test FAILED; building anyway because SMOKE_TEST=warn" ;; \
+        *)    maia-smoke-test ;; \
+    esac
+
+WORKDIR /var/www/maia
+EXPOSE 80 443
+STOPSIGNAL SIGWINCH
+
+# Podman on FreeBSD does not run this by itself: the host's
+# maia_healthchecks service does (freebsd/host-setup.sh).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["maia-web-healthcheck"]
+
+ENTRYPOINT ["maia-web-entrypoint"]
 
 # ---------------------------------------------------------------------------
 # perl-base: Perl, SpamAssassin and Maia's scripts, for maia-cron and maia-scan
