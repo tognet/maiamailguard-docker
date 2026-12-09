@@ -77,12 +77,15 @@ jobs:
           # The action runs this with "sh -e": a failing test must not stop
           # the ones after it. Each test has a time limit, in minutes: a hang
           # ends that test, its output so far is in the log, and the others
-          # still run.
+          # still run. --foreground: without it, FreeBSD's timeout adopts what
+          # a test leaves running (Podman's API service, maia_healthchecks,
+          # each container's conmon), waits for all of it, and kills it at
+          # the limit.
           run: |
             failed=""
             for test in groundwork:30 database:20 cron:25 web:30; do
               name=${test%%:*}; minutes=${test#*:}
-              timeout -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
+              timeout --foreground -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
                 status=$?
                 if [ "$status" = 124 ]; then
                   echo "=== $name: stopped after its $minutes minutes"
