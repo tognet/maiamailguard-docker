@@ -1185,6 +1185,10 @@ signatures=$(mktemp -d)
 printf '44d88612fea8a8f36de82e1278abb02f:68:Maia-Test-Eicar\n' >"$signatures/maia-test.hdb"
 # ... and the signature for the text inside the image's RAR self-test archive.
 cat "$root/scan/selftest/rar-member.hdb" >>"$signatures/maia-test.hdb"
+# ... and one for the test marker of tests/make-mail.py, found anywhere in a
+# file (written in two parts, so that this file itself does not carry it).
+printf 'Maia-Test-Marker:0:*:%s\n' "$(printf '%s' "MAIA-REGRESSION-" "MARKER-5f1c9e07d2a4" | od -An -tx1 | tr -d ' \n')" \
+    >"$signatures/maia-test.ndb"
 chmod 0755 "$signatures"
 chmod 0644 "$signatures"/*
 scan_env=(
