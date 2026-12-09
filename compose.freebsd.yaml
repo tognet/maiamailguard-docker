@@ -18,6 +18,10 @@ services:
     restart: always
     build:
       dockerfile: Containerfile.freebsd
+      # FreeBSD's Postfix reads MySQL or PostgreSQL, not both: maia-mx is
+      # built for the database your .env names.
+      args:
+        MAIA_DB_TYPE: ${MAIA_DB_TYPE:-mysql}
   maia-scan:
     restart: always
     build:
