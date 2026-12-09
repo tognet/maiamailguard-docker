@@ -272,6 +272,8 @@ RUN set -eux; \
 
 # PEAR modules, as in the upstream installer. pear's exit status is not a reliable
 # success signal, so the result is checked by resolving the files Maia includes.
+# Log stays at 1.13.3: from 1.14 its parameters are typed, and Maia's
+# maia_log.php passes '' where 1.14 wants an array (maia-smoke-test checks it).
 # PEAR's Net_IMAP is deliberately not installed: web/Net_IMAP.php is installed at
 # the path Maia loads (Net/IMAP.php) in its place.
 RUN set -ux; \

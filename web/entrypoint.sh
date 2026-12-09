@@ -31,7 +31,7 @@ if [ -n "$config_local" ]; then
         echo "maia: $(maia_host_path "$config_local") is not valid PHP (see above); the web interface is not started" >&2
         exit 1
     fi
-    install -o root -g www-data -m 0640 "$config_local" "$config_copy"
+    install -o root -g "$MAIA_WEB_USER" -m 0640 "$config_local" "$config_copy"
     # The starter file holds only the opening tag and // comments.
     if grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]*$' "$config_local"; then
         echo "maia: using your settings for the web interface, $(maia_host_path "$config_local")" >&2
@@ -55,11 +55,18 @@ fi
 maia-install-templates
 
 # URL paths (MAIA_URL_PATH, MAIA_EXTRA_PATHS).
-maia-web-paths apache >/etc/apache2/maia-paths.conf
+maia-web-paths apache >"$MAIA_APACHE_ETC/maia-paths.conf"
 echo "maia: serving the web interface at: $(maia-web-paths list | tr '\n' ' ')" >&2
 
-: "${APACHE_CONFDIR:=/etc/apache2}"
-. "$APACHE_CONFDIR/envvars"
+# Apache's user, run directory and PID file, under Debian's names: from
+# Debian's envvars, or on FreeBSD from the image's envvars.d/maia.env, which
+# apachectl reads too.
+if [ "$MAIA_OS" = FreeBSD ]; then
+    . "$MAIA_APACHE_ETC/envvars.d/maia.env"
+else
+    : "${APACHE_CONFDIR:=/etc/apache2}"
+    . "$APACHE_CONFDIR/envvars"
+fi
 
 for dir in "$APACHE_RUN_DIR" "$APACHE_LOCK_DIR"; do
     mkdir -p "$dir"
@@ -82,4 +89,4 @@ if [ "${MAIA_ADMIN_TOOLS:-0}" = "1" ]; then
     set -- -D MaiaAdminTools "$@"
 fi
 
-exec apache2 -D FOREGROUND "$@"
+exec "$MAIA_APACHE_BIN" -D FOREGROUND "$@"
