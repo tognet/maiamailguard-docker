@@ -59,8 +59,8 @@ jobs:
   groundwork:
     name: FreeBSD ${{ matrix.release }}, groundwork
     runs-on: ubuntu-24.04
-    # FreeBSD's package mirrors are slow at times: one run spent 20 minutes
-    # on host-setup.sh alone. Each image's test adds 10 to 15 minutes.
+    # The tests take about 50 minutes; each has a time limit of its own (see
+    # the run step), and together they stay under this one.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -75,10 +75,19 @@ jobs:
           release: ${{ matrix.release }}
           copyback: false
           # The action runs this with "sh -e": a failing test must not stop
-          # the ones after it.
+          # the ones after it. Each test has a time limit, in minutes: a hang
+          # ends that test, its output so far is in the log, and the others
+          # still run.
           run: |
-            groundwork=0; sh tests/freebsd/groundwork.sh || groundwork=$?
-            database=0; sh tests/freebsd/database.sh || database=$?
-            cron=0; sh tests/freebsd/cron.sh || cron=$?
-            web=0; sh tests/freebsd/web.sh || web=$?
-            exit $((groundwork + database + cron + web))
+            failed=""
+            for test in groundwork:30 database:20 cron:25 web:30; do
+              name=${test%%:*}; minutes=${test#*:}
+              timeout -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
+                status=$?
+                if [ "$status" = 124 ]; then
+                  echo "=== $name: stopped after its $minutes minutes"
+                fi
+                failed="$failed $name"
+              }
+            done
+            if [ -n "$failed" ]; then echo "=== failed:$failed"; exit 1; fi
