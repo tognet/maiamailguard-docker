@@ -15,6 +15,10 @@ case "$MAIA_OS" in
     FreeBSD)
         MAIA_SPAMASSASSIN_ETC=/usr/local/etc/mail/spamassassin
         MAIA_POSTFIX_ETC=/usr/local/etc/postfix
+        # Postfix's log: a pipe to the container log (maia_container_log_pipe).
+        # /dev/stdout is a pipe there, which FreeBSD gives no hard link, and
+        # Postfix refuses to log to a file without one.
+        MAIA_POSTFIX_MAILLOG=/var/run/maia/maillog
         MAIA_CLAMAV_ETC=/usr/local/etc
         MAIA_APACHE_ETC=/usr/local/etc/apache24
         MAIA_APACHE_BIN=httpd
@@ -30,6 +34,7 @@ case "$MAIA_OS" in
     *)
         MAIA_SPAMASSASSIN_ETC=/etc/spamassassin
         MAIA_POSTFIX_ETC=/etc/postfix
+        MAIA_POSTFIX_MAILLOG=/dev/stdout
         MAIA_CLAMAV_ETC=/etc/clamav
         MAIA_APACHE_ETC=/etc/apache2
         MAIA_APACHE_BIN=apache2
