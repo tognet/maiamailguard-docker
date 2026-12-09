@@ -19,6 +19,8 @@ services:
     restart: always
   maia-scan:
     restart: always
+    build:
+      dockerfile: Containerfile.freebsd
   maia-web:
     restart: always
     build:

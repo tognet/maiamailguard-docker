@@ -8,7 +8,8 @@
 #   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
 #   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5
 #   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
-#      └─ maia-cron     runs those scripts on a schedule
+#      ├─ maia-cron     runs those scripts on a schedule
+#      └─ maia-scan     the mail filter: maiad, ClamAV and SpamAssassin
 #
 # Build an image with Podman, in Docker's image format (Podman's own format
 # drops HEALTHCHECK):
@@ -37,6 +38,13 @@ ARG MARIADB_PKG=mariadb123
 ARG DBD_MYSQL_REPO=https://github.com/perl5-dbi/DBD-mysql
 ARG DBD_MYSQL_REF=2c884e8ebd0cd7d72a118d9ed7e17c09bab2aaa1
 ARG DBD_MYSQL_VERSION=4.055
+
+# ClamAV's RAR support, and the unrar program for maiad, as in the
+# Dockerfile: in unless the build is told MAIA_CLAMAV_RAR=0. FreeBSD's ClamAV
+# package has it built in, from RARLAB's UnRAR source, which is not free
+# software; its license lets it be used and passed on with its license text,
+# which FreeBSD's packages keep in /usr/local/share/licenses.
+ARG MAIA_CLAMAV_RAR=1
 
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
@@ -515,3 +523,175 @@ RUN set -eux; \
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["maia-cron-entrypoint"]
 CMD ["cron"]
+
+# ---------------------------------------------------------------------------
+# maia-scan: the mail filter (maiad, ClamAV, SpamAssassin)
+# ---------------------------------------------------------------------------
+# The same maiad and maiad.conf template as the Linux image (the fork's
+# freebsd/ copies differ only in where they expect their files, which the
+# image sets itself), with FreeBSD's packages for what it needs.
+FROM perl-base AS maia-scan
+
+ARG MAIA_CLAMAV_RAR
+
+# What maiad needs beyond perl-base, as in the Dockerfile:
+#   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
+#                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
+#                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#   pyzor          the Pyzor client SpamAssassin runs for each message
+#   ClamAV         clamd and freshclam
+#   unpackers      for looking inside attachments (file, bzip2, cpio and pax
+#                  are part of FreeBSD's base system)
+#   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
+# The second list is helpful but not required: a package FreeBSD does not have
+# is reported and skipped.
+RUN set -eux; \
+    # Pyzor's package is named for the Python it is built for (py311-pyzor).
+    pkg update -q; \
+    pyzor=$(pkg rquery -g '%n' 'py3*-pyzor' | sort -V | tail -n 1); \
+    [ -n "$pyzor" ]; \
+    pkg install -y \
+        p5-MIME-Tools p5-Net-Server p5-Archive-Zip p5-Convert-TNEF p5-Convert-UUlib \
+        p5-Unix-Syslog p5-Mail-SPF p5-Mail-DKIM p5-Net-CIDR-Lite p5-Encode-Detect \
+        p5-libwww razor-agents "$pyzor" \
+        clamav lzop cabextract gnupg curl; \
+    for optional in p5-LWP-Protocol-https arc arj nomarch lha rpm2cpio 7-zip; do \
+        pkg install -y "$optional" \
+            || echo "maia: optional package $optional is not available; skipped"; \
+    done; \
+    pkg query '%n-%v' clamav "$pyzor" razor-agents spamassassin | sed 's/^/package: /'; \
+    # ClamAV's RAR support: FreeBSD's ClamAV package has it built in, from
+    # RARLAB's UnRAR source, under UnRAR's license. MAIA_CLAMAV_RAR=0 takes it
+    # out; ClamAV then does not look inside RAR archives.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        ls /usr/local/lib/libclamunrar*; \
+    else \
+        rm -f /usr/local/lib/libclamunrar*; \
+    fi; \
+    pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    # Signatures arrive at run time, into a volume; none ship in the image.
+    rm -rf /var/db/clamav/*; \
+    install -d -o clamav -g clamav -m 0755 /var/lib/clamav /run/clamav; \
+    # maiad unpacks each message here; clamd reads it through the clamav group.
+    install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
+    install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
+    command -v pyzor; \
+    # SpamAssassin's rule updates: FreeBSD's SpamAssassin keeps them in
+    # /var/db/spamassassin, which here leads to /var/lib/spamassassin, where
+    # the Linux image has them, so that the same volume serves both. The rules
+    # fetched when perl-base was built start it off.
+    mkdir -p /var/lib/spamassassin; \
+    cp -Rp /var/db/spamassassin/. /var/lib/spamassassin/; \
+    rm -rf /var/db/spamassassin; \
+    ln -s /var/lib/spamassassin /var/db/spamassassin; \
+    ls -d /var/db/spamassassin/*/updates_spamassassin_org
+
+# maiad is started as root, so it goes where only root can change it.
+COPY --from=source /src/linux/maiad /usr/local/sbin/maiad
+COPY --from=source /src/linux/cfg_tpl/maiad.conf.tmpl /usr/share/maia/maiad.conf.tmpl
+# Rules that let SpamAssassin score ClamAV's junk-mail signatures (as upstream
+# installs them).
+COPY --from=source /src/files/clamav.cf /src/files/sanesecurity.cf /usr/local/etc/mail/spamassassin/
+COPY scan/10_maia_pyzor.cf /usr/local/etc/mail/spamassassin/10_maia_pyzor.cf
+COPY scan/clamd.conf scan/freshclam.conf /usr/local/etc/
+# The self-test archives (RAR, 7z) and the signature for their text.
+COPY scan/selftest/ /usr/share/maia/selftest/
+COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
+COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch \
+     scan/maia-scan-dns-check /usr/local/bin/
+COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
+
+RUN set -eux; \
+    sa_etc=/usr/local/etc/mail/spamassassin; \
+    chown root:wheel /usr/local/sbin/maiad; \
+    chmod 0755 /usr/local/sbin/maiad /usr/local/sbin/maia-write-maiad-conf \
+               /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
+               /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
+               /usr/local/bin/maia-scan-dns-check \
+               /usr/local/bin/maia-scan-entrypoint; \
+    chmod 0644 /usr/local/etc/clamd.conf /usr/local/etc/freshclam.conf \
+               "$sa_etc/clamav.cf" "$sa_etc/sanesecurity.cf" "$sa_etc/10_maia_pyzor.cf"; \
+    chmod 0755 /usr/share/maia/selftest; chmod 0644 /usr/share/maia/selftest/*; \
+    # freshclam tells clamd to reload through clamd.conf, which is here.
+    sed -i '' 's|^NotifyClamd .*|NotifyClamd /usr/local/etc/clamd.conf|' /usr/local/etc/freshclam.conf; \
+    grep -q '^NotifyClamd /usr/local/etc/clamd.conf$' /usr/local/etc/freshclam.conf; \
+    [ "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_CLAMAV_ETC")" = /usr/local/etc ]; \
+    # ClamAV has to find the text inside the RAR archive.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        clamscan --no-summary -d /usr/share/maia/selftest/rar-member.hdb \
+                 /usr/share/maia/selftest/rar-member.rar | tee /tmp/rar-selftest || true; \
+        grep -q 'Maia-Selftest-Rar-Member.*FOUND' /tmp/rar-selftest \
+            || { echo "maia: ClamAV does not read RAR archives"; exit 1; }; \
+        rm -f /tmp/rar-selftest; \
+    fi; \
+    # unrar itself, for maiad to unpack RAR archives with, under the same
+    # license and setting as ClamAV's RAR support, where the maiad being built
+    # can read what it prints (as in the Dockerfile). FreeBSD keeps a
+    # package's license text with it in /usr/local/share/licenses.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
+        pkg install -y unrar; \
+        pkg clean -ay; \
+        rm -rf /var/db/pkg/repos; \
+        ls /usr/local/share/licenses/unrar-*/; \
+        unrar v /usr/share/maia/selftest/rar-member.rar | grep -q 'maia-rar-selftest.txt' \
+            || { echo "maia: unrar does not list the RAR self-test archive"; exit 1; }; \
+        unrar p -inul /usr/share/maia/selftest/rar-member.rar maia-rar-selftest.txt | grep -q 'Maia Mailguard self-test file' \
+            || { echo "maia: unrar does not extract from the RAR self-test archive"; exit 1; }; \
+        echo "maia: RAR archives are unpacked with unrar"; \
+    elif [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
+        echo "maia: this maiad can not read unrar's listing; RAR archives are left to ClamAV"; \
+    fi; \
+    # 7-Zip, for a maiad that has the 7-Zip decoder (as in the Dockerfile).
+    if grep -q '^sub do_7zip' /usr/local/sbin/maiad; then \
+        grep -q '^\$sevenzip' /usr/share/maia/maiad.conf.tmpl \
+            || { echo "maia: this maiad has the 7-Zip decoder, but its maiad.conf template does not set \$sevenzip"; exit 1; }; \
+        sevenzip=$(command -v 7zz || command -v 7z || true); \
+        [ -n "$sevenzip" ] \
+            || { echo "maia: this maiad has the 7-Zip decoder, but neither 7zz nor 7z is in the image"; exit 1; }; \
+        "$sevenzip" l -slt /usr/share/maia/selftest/7z-member.7z | grep -q '^Path = maia-7z-selftest.txt' \
+            || { echo "maia: $sevenzip does not list the 7z self-test archive"; exit 1; }; \
+        "$sevenzip" x -so /usr/share/maia/selftest/7z-member.7z | grep -q 'Maia Mailguard self-test file' \
+            || { echo "maia: $sevenzip does not extract from the 7z self-test archive"; exit 1; }; \
+        echo "maia: 7z, xz, lzma, zst and ISO files are unpacked with 7-Zip ($sevenzip)"; \
+    else \
+        echo "maia: this maiad has no 7-Zip decoder; 7z, xz, lzma, zst and ISO files are left to ClamAV"; \
+    fi; \
+    perl -c /usr/local/sbin/maia-write-maiad-conf; \
+    perl -c /usr/local/bin/maia-scan-probe; \
+    perl -c /usr/local/bin/maia-scan-logwatch; \
+    perl -c /usr/local/bin/maia-scan-dns-check; \
+    bash -n /usr/local/bin/maia-scan-run; \
+    # maiad compiles with every module it needs (it runs in taint mode, as
+    # upstream ships it), and every library those load is complete.
+    head -n 1 /usr/local/sbin/maiad; \
+    LD_BIND_NOW=1 perl -T -c /usr/local/sbin/maiad; \
+    # Whoever can change maiad, or a directory on its path, can replace it,
+    # and root would run the replacement at maiad's next start.
+    for p in /usr/local/sbin/maiad /usr/local/sbin /usr/local /usr /; do \
+        [ ! -L "$p" ] || { echo "maia: $p is a symbolic link"; exit 1; }; \
+        [ "$(stat -f %u "$p")" = 0 ] || { echo "maia: $p is not owned by root"; exit 1; }; \
+        [ $(( 0$(stat -f %Lp "$p") & 022 )) = 0 ] || { echo "maia: $p is writable by group or others"; exit 1; }; \
+    done; \
+    command -v clamd; command -v freshclam; command -v sa-update; \
+    clamd --version; \
+    # SpamAssassin's files as this image has them. A file of your own may take
+    # the place of one of these; when yours is gone, this copy comes back.
+    install -d /usr/share/maia/spamassassin-dist; \
+    find "$sa_etc" -maxdepth 1 -type f -exec cp -p {} /usr/share/maia/spamassassin-dist/ \; ; \
+    # SpamAssassin reads this image's own settings without complaint.
+    spamassassin --lint
+
+# Mail in from your mail server (LMTP).
+EXPOSE 10024
+# Virus signatures, SpamAssassin rule updates.
+VOLUME ["/var/lib/clamav", "/var/lib/spamassassin"]
+STOPSIGNAL SIGTERM
+
+# Podman on FreeBSD does not run this by itself: the host's
+# maia_healthchecks service does (freebsd/host-setup.sh).
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
+    CMD ["maia-scan-healthcheck"]
+
+ENTRYPOINT ["maia-scan-entrypoint"]
+CMD ["scan"]
