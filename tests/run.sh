@@ -125,6 +125,7 @@ chmod 0755 "$certs"
 chmod 0644 "$certs"/*
 docker run -d --name "$sink" --network "$net" --network-alias smtp.test \
     -v "$root/tests/smtp-sink.py:/smtp-sink.py:ro" -v "$root/tests/send-mail.py:/send-mail.py:ro" \
+    -v "$root/tests/make-mail.py:/make-mail.py:ro" \
     -v "$certs:/certs:ro" \
     "$PYTHON_IMAGE" python /smtp-sink.py --cert /certs/server.crt --key /certs/server.key >/dev/null
 
@@ -1570,6 +1571,9 @@ SQL
 
     echo "quarantine now holds (subject, type):"
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
+
+    # Regression tests for fixes to maiad and Maia's scripts (tests/regressions.sh).
+    . "$root/tests/regressions.sh"
 
     # --- limits on maiad -----------------------------------------------------------
     # maiad_master: the process ID of maiad's master process, as the supervisor has it.
