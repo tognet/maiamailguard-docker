@@ -148,8 +148,8 @@ container.
   shared cache makes maiad misbehave.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Name resolvers of your own in `MAIA_DNS_RESOLVERS`:
-  SpamAssassin asks them itself (`dns_server`), and `maia-setup` gives them to
-  the whole container (`dns:` in `compose.dns.yaml`). At its start the
+  SpamAssassin asks them itself (`dns_server`), and on Linux `maia-setup`
+  gives them to the whole container (`dns:` in `compose.dns.yaml`). At its start the
   container asks the test entries of Spamhaus and URIBL and says in its log
   whether they answer. See
   [DNS resolvers for the blocklists](README.md#dns-resolvers-for-the-blocklists),

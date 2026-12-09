@@ -21,6 +21,14 @@ chown postfix:postfix /var/lib/postfix
 maia_populate mx main.local.cf
 maia_populate mx master.local.cf
 
+# Resolvers of your own (MAIA_DNS_RESOLVERS): on FreeBSD the mail server asks
+# them through a forwarder in this container, which still finds the other
+# containers through Podman (maia-mx-dns). On Linux, Docker does both itself
+# for the "dns:" maia-setup writes into compose.dns.yaml.
+if [ "$MAIA_OS" = FreeBSD ] && [ -n "${MAIA_DNS_RESOLVERS:-}" ]; then
+    maia-mx-dns
+fi
+
 maia-mx-configure
 
 if [ "${1:-mx}" != "mx" ]; then

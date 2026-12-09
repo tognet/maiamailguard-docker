@@ -1,0 +1,98 @@
+#!/bin/sh
+# FreeBSD only (the entrypoint runs it there when MAIA_DNS_RESOLVERS is set).
+#
+# The mail server asks resolvers of your own, MAIA_DNS_RESOLVERS, for the DNS
+# blocklists and everything else outside Maia, and still finds the other
+# containers by name. Docker on Linux does this by itself for a container
+# given "dns:". Under Podman on FreeBSD, such a container would lose the
+# other containers' names, so instead dnsmasq runs in this container on
+# 127.0.0.1 and forwards:
+#   names in Podman's domain (dns.podman), and names without a dot
+#       to Podman's resolver, which knows the containers
+#   everything else
+#       to MAIA_DNS_RESOLVERS
+# It is written again at every start of the container.
+#
+#   maia-mx-dns --check   only writes the configuration, with a stand-in for
+#                         Podman's resolver, and has dnsmasq check it (the
+#                         image's build does this)
+set -eu
+
+conf=/etc/maia/dnsmasq.conf
+# What Podman wrote into /etc/resolv.conf, kept for the next start.
+podman_conf=/etc/maia/resolv.conf.podman
+pid_file=/var/run/maia/dnsmasq.pid
+marker="# maia-mx-dns: dnsmasq on 127.0.0.1 asks Podman and MAIA_DNS_RESOLVERS; see $conf"
+
+die() { echo "maia: $*" >&2; exit 1; }
+
+servers=""
+for r in ${MAIA_DNS_RESOLVERS:-}; do
+    case "$r" in
+        127.* | ::1 | 0.0.0.0 | ::)
+            die "MAIA_DNS_RESOLVERS: '$r' is a loopback address, which inside this container is the container itself. Name an address the containers can reach." ;;
+    esac
+    case "$r" in
+        *:*) case "$r" in *[!0-9A-Fa-f:.]*) r="" ;; esac ;;
+        *.*.*.*) case "$r" in *[!0-9.]* | *.*.*.*.*) r="" ;; esac ;;
+        *) r="" ;;
+    esac
+    [ -n "$r" ] || die "MAIA_DNS_RESOLVERS: each entry is to be an IP address such as 192.0.2.53, separated by spaces"
+    servers="$servers $r"
+done
+[ -n "$servers" ] || exit 0
+
+# Podman writes /etc/resolv.conf when the container starts; one that is
+# already ours is from an earlier start of this same container.
+if [ "${1:-}" = --check ]; then
+    podman_conf=$(mktemp)
+    conf=$(mktemp)
+    printf '%s\n' 'search dns.podman' 'nameserver 10.25.25.1' >"$podman_conf"
+elif [ "$(head -n 1 /etc/resolv.conf 2>/dev/null)" != "$marker" ]; then
+    cp /etc/resolv.conf "$podman_conf"
+elif [ ! -f "$podman_conf" ]; then
+    die "/etc/resolv.conf is maia-mx-dns's own, and what Podman wrote is gone; recreate the container: podman compose up -d --force-recreate maia-mx"
+fi
+podman_ns=$(awk '$1 == "nameserver" { print $2 }' "$podman_conf")
+[ -n "$podman_ns" ] \
+    || die "Podman named no resolver in /etc/resolv.conf, so the other containers' names cannot be found"
+
+{
+    echo "# Written by maia-mx-dns at the start of maia-mx, from MAIA_DNS_RESOLVERS."
+    echo "listen-address=127.0.0.1"
+    echo "bind-interfaces"
+    echo "user=nobody"
+    echo "group=nobody"
+    echo "pid-file=$pid_file"
+    echo "log-facility=-"
+    # Only what is below: not this container's /etc/resolv.conf or /etc/hosts.
+    echo "no-resolv"
+    echo "no-hosts"
+    # Your resolvers' DNSSEC verdict is passed on (DANE, if main.local.cf asks for it).
+    echo "proxy-dnssec"
+    for ns in $podman_ns; do
+        echo "server=/dns.podman/$ns"
+        echo "server=//$ns"
+    done
+    for r in $servers; do echo "server=$r"; done
+} >"$conf"
+if [ "${1:-}" = --check ]; then
+    cat "$conf"
+    dnsmasq --test --conf-file="$conf" || die "dnsmasq does not accept what maia-mx-dns writes"
+    rm -f "$conf" "$podman_conf"
+    exit 0
+fi
+install -d -m 0755 "$(dirname "$pid_file")"
+dnsmasq --test --conf-file="$conf" >/dev/null 2>&1 \
+    || { dnsmasq --test --conf-file="$conf" >&2 || true; die "dnsmasq does not accept $conf"; }
+# dnsmasq goes into the background once it listens, and says why if it cannot.
+dnsmasq --conf-file="$conf" || die "dnsmasq did not start (above)"
+
+# Written in place: /etc/resolv.conf is a file Podman mounted.
+{
+    echo "$marker"
+    echo "nameserver 127.0.0.1"
+    grep -E '^[[:space:]]*(search|domain|options)[[:space:]]' "$podman_conf" || true
+} >/etc/resolv.conf || die "could not write /etc/resolv.conf"
+
+echo "maia: DNS: your resolvers (MAIA_DNS_RESOLVERS):$servers; container names: Podman's resolver, $(printf '%s' "$podman_ns" | tr '\n' ' ')"

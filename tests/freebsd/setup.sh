@@ -6,12 +6,12 @@
 # (MAIA_DNS_RESOLVERS). Delivered mail goes to tests/smtp-sink.py on this
 # host (smtp.test).
 #
-#   1  maia-setup writes .env: compose.freebsd.yaml in COMPOSE_FILE, and
-#      compose.dns.yaml with the resolvers for maia-mx and the fixed
-#      addresses it reaches the database and the filter at
+#   1  maia-setup writes .env: compose.freebsd.yaml in COMPOSE_FILE, and no
+#      compose.dns.yaml (the containers read MAIA_DNS_RESOLVERS from .env)
 #   2  podman compose up -d --build starts all five; those with a health
 #      check become healthy
-#   3  maia-mx has the resolvers and no container names; the others keep them
+#   3  maia-mx asks the resolver through dnsmasq of its own, and still finds
+#      the other containers by name, as the others do
 #   4  the web interface answers on MAIA_WEB_LISTEN
 #   5  mail on MAIA_MX_LISTEN: a clean message delivered, a virus quarantined
 #
@@ -114,19 +114,18 @@ else
     fail "maia-setup"
     note "summary"; printf '%s\n' "$results" | sed '/^$/d'; exit "$failures"
 fi
-echo "$out" | grep -E 'podman compose|compose.dns.yaml' | show
+echo "$out" | grep -E 'podman compose|resolver' | show
 echo "$out" | grep -q 'podman compose up -d --build' && ok "it says to start Maia with podman compose" \
     || fail "maia-setup does not say podman compose"
 grep '^COMPOSE_FILE=' "$opt/.env" | show
-grep -q "^COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:$opt/compose.dns.yaml:compose.test.yaml$" "$opt/.env" \
-    && ok "COMPOSE_FILE names compose.freebsd.yaml and compose.dns.yaml, and keeps compose.test.yaml" \
+grep -q "^COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:compose.test.yaml$" "$opt/.env" \
+    && ok "COMPOSE_FILE names compose.freebsd.yaml, and keeps compose.test.yaml" \
     || fail "COMPOSE_FILE"
-if grep -q "^      - \"$resolver\"" "$opt/compose.dns.yaml" && grep -q 'MAIA_DB_HOST: "10.25.25.10"' "$opt/compose.dns.yaml" \
-        && grep -q 'MAIA_SCAN_HOST: "10.25.25.11"' "$opt/compose.dns.yaml"; then
-    ok "compose.dns.yaml: the resolver for maia-mx, and the addresses it reaches the database and the filter at"
+if grep -q -x "MAIA_DNS_RESOLVERS=$resolver" "$opt/.env" && [ ! -e "$opt/compose.dns.yaml" ]; then
+    ok "the resolver is in .env, and there is no compose.dns.yaml"
 else
-    show <"$opt/compose.dns.yaml"
-    fail "compose.dns.yaml"
+    grep '^MAIA_DNS_RESOLVERS' "$opt/.env" | show
+    fail "MAIA_DNS_RESOLVERS in .env, or a compose.dns.yaml"
 fi
 
 # --- 2 ------------------------------------------------------------------------------------
@@ -162,15 +161,21 @@ fi
 # --- 3 ------------------------------------------------------------------------------------
 note "3. Names and resolvers"
 mx=$(cid maia-mx)
-if podman exec "$mx" grep -q "^nameserver $resolver" /etc/resolv.conf \
-        && ! podman exec "$mx" getent hosts maia-database >/dev/null 2>&1; then
-    ok "maia-mx asks $resolver, and has no container names"
+podman logs "$mx" 2>&1 | grep -E '^maia: (DNS|database|mail server):' | show
+_ns=$(podman exec "$mx" awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf | tr '\n' ' ')
+if [ "$_ns" = "127.0.0.1 " ] && podman exec "$mx" grep -q -x "server=$resolver" /etc/maia/dnsmasq.conf; then
+    ok "maia-mx asks dnsmasq on 127.0.0.1, which forwards to $resolver"
 else
-    fail "maia-mx's resolvers"
+    podman exec "$mx" cat /etc/resolv.conf | show
+    fail "maia-mx's resolvers are $_ns"
 fi
-podman logs "$mx" 2>&1 | grep -E '^maia: (database|mail server):' | show
-podman logs "$mx" 2>&1 | grep -q 'maia: database: mysql, maia@10.25.25.10:3306/maia' \
-    && ok "it reaches the database at its fixed address" || fail "maia-mx does not use the database's address"
+if podman exec "$mx" getent hosts maia-database >/dev/null 2>&1 && podman exec "$mx" getent hosts maia-scan >/dev/null 2>&1; then
+    ok "and it finds maia-database and maia-scan by name"
+else
+    fail "maia-mx does not find maia-database and maia-scan by name"
+fi
+podman logs "$mx" 2>&1 | grep -q 'maia: database: mysql, maia@maia-database:3306/maia' \
+    && ok "it reaches the database by its name" || fail "maia-mx does not use the database's name"
 if podman exec "$(cid maia-web)" getent hosts maia-database >/dev/null 2>&1; then
     ok "the other containers still find each other by name"
 else

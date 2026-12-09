@@ -854,11 +854,15 @@ MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54
   name it, have it listen on an address the containers can reach, such as the
   host's own address, and let the containers' network (`10.25.25.0/24`, or
   `MAIA_NETWORK_SUBNET`) ask it.
-- **On FreeBSD** a container given resolvers of its own no longer finds the
-  others by name, so `compose.dns.yaml` gives them to `maia-mx` alone; the
-  filter asks them itself anyway. `maia-mx` then reaches the database and
-  the filter at fixed addresses in Maia's network, `.10` and `.11` of
-  `MAIA_NETWORK_SUBNET`, which `maia-setup` writes into the same file.
+- **On FreeBSD** there is no `compose.dns.yaml`: under Podman, a container
+  given `dns:` no longer finds the others by name. The containers read
+  `MAIA_DNS_RESOLVERS` from `.env` instead:
+  - the filter's SpamAssassin asks them itself, as on Linux;
+  - `maia-mx` runs dnsmasq of its own on `127.0.0.1`, which asks Podman for
+    the other containers' names and your resolvers for everything else. Its
+    log says so at the start (`maia: DNS:`).
+
+  After changing the setting, `podman compose up -d` is enough.
 - **The filter checks at its start.** It asks the test entries of Spamhaus
   and URIBL through the resolvers it uses and says in its log whether they
   answer as they should. If a resolver does not answer, or a list refuses it,
@@ -1253,8 +1257,9 @@ What is different:
   by itself. The `maia_healthchecks` service does, at each image's interval,
   so `podman compose ps` and Compose's `depends_on` see `healthy` as on
   Linux.
-- **Resolvers of your own** (`MAIA_DNS_RESOLVERS`): only `maia-mx` gets them,
-  and it reaches the database and the filter at fixed addresses (see
+- **Resolvers of your own** (`MAIA_DNS_RESOLVERS`): no `compose.dns.yaml`.
+  `maia-mx` asks them through dnsmasq in its container, which still finds
+  the other containers through Podman (see
   [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists)).
 - **PostgreSQL:** FreeBSD's Postfix reads MySQL or PostgreSQL, not both, so
   `maia-mx` is built for the `MAIA_DB_TYPE` in your `.env`. After changing
@@ -1422,7 +1427,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
 | `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
 | `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
-| `MAIA_DNS_RESOLVERS` | | Read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
+| `MAIA_DNS_RESOLVERS` | | On Linux read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`. On FreeBSD the image asks them through dnsmasq of its own. See [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
 | `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
 | `MAIA_SCAN_PROCESSES` | `8` | The filter's process count; Postfix hands it one message fewer at a time. The same number as on the filter's host |
@@ -1557,7 +1562,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_KEY_FILE` | | The key to store mail encrypted with, as a path in the container: `/etc/maia/keys/blowfish.key`; set it alike for maia-cron and maia-web. See [Storing mail encrypted](#storing-mail-encrypted) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests, and the check of the DNS blocklists at the start |
-| `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
+| `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. On Linux `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
 | `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |
