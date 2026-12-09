@@ -78,7 +78,7 @@ jobs:
           # the ones after it.
           run: |
             groundwork=0; sh tests/freebsd/groundwork.sh || groundwork=$?
-            database=0; : sh tests/freebsd/database.sh || database=$?
-            cron=0; : sh tests/freebsd/cron.sh || cron=$?
+            database=0; sh tests/freebsd/database.sh || database=$?
+            cron=0; sh tests/freebsd/cron.sh || cron=$?
             web=0; sh tests/freebsd/web.sh || web=$?
             exit $((groundwork + database + cron + web))
