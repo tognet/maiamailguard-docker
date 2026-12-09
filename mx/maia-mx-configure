@@ -28,7 +28,8 @@ set -euo pipefail
 
 . "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
 
-conf=${MAIA_POSTFIX_DIR:-/etc/postfix}
+# Postfix's folder: /etc/postfix on Linux, /usr/local/etc/postfix on FreeBSD.
+conf=${MAIA_POSTFIX_DIR:-$MAIA_POSTFIX_ETC}
 data=${MAIA_POSTFIX_DATA:-/var/lib/postfix}
 master_base=${MAIA_POSTFIX_MASTER:-/usr/share/maia/postfix-master.cf}
 etc=${MAIA_ETC_DIR:-/etc/maia}
@@ -272,6 +273,10 @@ case "$MAIA_DB_NAME$MAIA_DB_USER" in
     *[!A-Za-z0-9_.-]*) die "MAIA_DB_NAME and MAIA_DB_USER may only contain letters, digits and . _ -" ;;
 esac
 map_type=$MAIA_DB_TYPE
+# The Linux image's Postfix has MySQL and PostgreSQL lookup tables; FreeBSD's
+# package has MySQL's only.
+postconf -m | grep -qx "$map_type" \
+    || die "this Postfix cannot read a $map_type database (it reads: $(postconf -m | grep -x -e mysql -e pgsql | tr '\n' ' ')); MAIA_DB_TYPE is $MAIA_DB_TYPE"
 write_map "$conf/maia-relay-domains.cf" \
     "SELECT 1 FROM maia_domains WHERE domain = '@%s'"
 # ':' (Maia's default) and an empty Transport mean "no special route".
@@ -317,6 +322,9 @@ append_dot_mydomain = no
 inet_interfaces = all
 inet_protocols = $protocols
 maillog_file = /dev/stdout
+# Its own data (the recipient cache), in a volume: Debian's place, which is
+# FreeBSD's /var/db/postfix.
+data_directory = $data
 
 # This server stores no mail of its own.
 mydestination =
@@ -366,12 +374,12 @@ address_verify_negative_refresh_time = 6h
 # is used with every server that offers it.
 $smtpd_tls
 smtp_tls_security_level = may
-smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtp_tls_CAfile = $MAIA_CA_BUNDLE
 smtp_tls_loglevel = 1
 EOF
 
 # --- master.cf -------------------------------------------------------------------------------
-# Debian's own master.cf, with three changes: nothing runs chrooted (the
+# The package's own master.cf, with three changes: nothing runs chrooted (the
 # container is the jail), the "maia" transport that talks to the filter, and
 # the listener that takes filtered mail back (both as in upstream Maia's
 # master.cf).

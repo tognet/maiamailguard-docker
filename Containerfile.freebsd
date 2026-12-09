@@ -2,10 +2,11 @@
 #
 # The FreeBSD counterpart of the Dockerfile: the same images, built from the
 # same Maia source and the same start-up scripts, on FreeBSD's own base image
-# and packages. It is being built up one image at a time; so far it holds:
+# and packages. It holds:
 #
 #   base             FreeBSD, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
+#   ├─ maia-mx       the inbound mail server: Postfix, with MySQL lookups
 #   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5
 #   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
@@ -230,6 +231,70 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=5m --retries=3 \
     CMD ["maia-database-healthcheck"]
 
 ENTRYPOINT ["maia-database-entrypoint"]
+
+# ---------------------------------------------------------------------------
+# maia-mx: the inbound mail server (Postfix)
+# ---------------------------------------------------------------------------
+FROM base AS maia-mx
+
+# Postfix with MySQL lookup tables (FreeBSD's postfix-mysql package), for
+# reading Maia's list of domains from MariaDB. FreeBSD has no Postfix package
+# with both MySQL and PostgreSQL lookups: on FreeBSD the mail server works
+# with MAIA_DB_TYPE=mysql only. The configuration is written at container
+# start (maia-mx-configure).
+RUN set -eux; \
+    pkg install -y postfix-mysql; \
+    pkg clean -ay; \
+    rm -rf /var/db/pkg/repos; \
+    pkg query '%n-%v' postfix-mysql | sed 's/^/package: /'; \
+    # The MySQL client library Postfix's lookups use (MariaDB's server
+    # speaks the same protocol).
+    pkg query -x '%n-%v' '^mysql[0-9]+-client$' | sed 's/^/package: /'; \
+    # The package's master.cf as shipped; maia-mx-configure starts from it.
+    master=/usr/local/etc/postfix/master.cf; \
+    [ -f "$master" ] || master=/usr/local/etc/postfix/master.cf.sample; \
+    install -m 0644 "$master" /usr/share/maia/postfix-master.cf; \
+    install -d -m 0755 /etc/maia
+
+COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
+COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
+COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+
+RUN set -eux; \
+    chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
+               /usr/local/bin/maia-mx-healthcheck; \
+    [ "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_POSTFIX_ETC")" = "$(postconf -h config_directory)" ]; \
+    # Write a configuration with stand-in values and let Postfix check it, so a
+    # mistake shows up now and not at run time.
+    install -d -o postfix -g postfix -m 0700 /var/lib/postfix; \
+    MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
+        MAIA_DELIVER_HOST=mail.example.com MAIA_MX_TRUSTED=192.0.2.0/24 \
+        MAIA_MX_RBLS="rbl.example.com zen.spamhaus.org other.example.com=127.0.0.[2;4]" maia-mx-configure; \
+    postfix check; \
+    postconf -n >/dev/null; \
+    postconf -M >/dev/null; \
+    for type in mysql texthash proxy; do \
+        postconf -m | grep -qx "$type"; \
+    done; \
+    [ "$(postconf -h data_directory)" = /var/lib/postfix ]; \
+    postconf -h mail_version; \
+    # Nothing from the check stays in the image.
+    rm -f /usr/local/etc/postfix/maia-* /usr/local/etc/postfix/main.cf
+
+# 25: mail from the Internet. 10025: filtered mail back from maia-scan, and
+# mail from maia-web and maia-cron; never to be reachable from outside.
+EXPOSE 25 10025
+# The mail queue; the recipient cache.
+VOLUME ["/var/spool/postfix", "/var/lib/postfix"]
+STOPSIGNAL SIGTERM
+
+# Podman on FreeBSD does not run this by itself: the host's
+# maia_healthchecks service does (freebsd/host-setup.sh).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["maia-mx-healthcheck"]
+
+ENTRYPOINT ["maia-mx-entrypoint"]
+CMD ["mx"]
 
 # ---------------------------------------------------------------------------
 # maia-web: the web interface
