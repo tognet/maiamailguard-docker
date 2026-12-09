@@ -27,6 +27,10 @@ if [ "${1:-mx}" != "mx" ]; then
     exec "$@"
 fi
 
+# On FreeBSD, Postfix logs into a pipe whose every line goes to the container
+# log (MAIA_POSTFIX_MAILLOG); on Linux it writes to /dev/stdout itself.
+MAIA_LOG_PIPE=$MAIA_POSTFIX_MAILLOG maia_container_log_pipe
+
 # Creates whatever is missing in an empty queue volume and checks the rest.
 postfix check
 # A container that was killed leaves its lock behind.

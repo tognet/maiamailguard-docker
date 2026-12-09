@@ -267,6 +267,7 @@ RUN set -eux; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.
     install -d -o postfix -g postfix -m 0700 /var/lib/postfix; \
+    install -d -m 0755 /var/run/maia; \
     MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
         MAIA_DELIVER_HOST=mail.example.com MAIA_MX_TRUSTED=192.0.2.0/24 \
         MAIA_MX_RBLS="rbl.example.com zen.spamhaus.org other.example.com=127.0.0.[2;4]" maia-mx-configure; \
@@ -279,7 +280,7 @@ RUN set -eux; \
     [ "$(postconf -h data_directory)" = /var/lib/postfix ]; \
     postconf -h mail_version; \
     # Nothing from the check stays in the image.
-    rm -f /usr/local/etc/postfix/maia-* /usr/local/etc/postfix/main.cf
+    rm -f /usr/local/etc/postfix/maia-* /usr/local/etc/postfix/main.cf /var/run/maia/maillog
 
 # 25: mail from the Internet. 10025: filtered mail back from maia-scan, and
 # mail from maia-web and maia-cron; never to be reachable from outside.
