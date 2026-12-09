@@ -151,6 +151,23 @@ check('PEAR Log', function () {
     $log->addChild(Log::singleton('null', '', 'maia'));
     expect($log->log('smoke test', PEAR_LOG_INFO) !== null, 'log() returned null');
 });
+check("Maia's logging (maia_log.php) on this PEAR Log", function () use ($root) {
+    // Every page loads maia_log.php (through core.php). PEAR Log 1.14 types
+    // its parameters, and this file passes '' where 1.14 wants an array: a
+    // TypeError here is a TypeError on every page.
+    require_once 'Log.php';
+    foreach (['logger', 'loglevel', 'debuglevel', 'debug_popup'] as $name) {
+        unset($GLOBALS[$name]);
+    }
+    ob_start();
+    try {
+        require "$root/maia_log.php";
+    } finally {
+        ob_end_clean();
+    }
+    expect(($GLOBALS['logger'] ?? null) instanceof Log, 'maia_log.php made no PEAR Log object');
+    return get_class($GLOBALS['logger']);
+});
 check('PEAR Mail_mimeDecode', function () {
     require_once 'Mail/mimeDecode.php';
     $raw = "From: a@example.com\r\nTo: b@example.com\r\nSubject: =?UTF-8?B?VMOpc3Q=?=\r\nMIME-Version: 1.0\r\n"

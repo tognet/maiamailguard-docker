@@ -79,6 +79,11 @@ ARG MAIA_REF
 # where the scripts keep sockets, PID files and the key copy, as on Linux.
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    # The base system's security and errata fixes since FreeBSD made the
+    # image (its FreeBSD-base repository): the packages are built against
+    # them (Apache's mod_ssl warns about an older OpenSSL otherwise).
+    pkg upgrade -y; \
+    freebsd-version -u; \
     pkg install -y bash perl5; \
     # Neither the downloaded packages nor the repository's catalogue are
     # needed in an image; pkg fetches the catalogue again when it runs.
@@ -218,13 +223,17 @@ ENTRYPOINT ["maia-database-entrypoint"]
 # ---------------------------------------------------------------------------
 # Apache 2.4 and PHP from FreeBSD's packages. PHP 8.5: the newest PHP that
 # FreeBSD builds the mcrypt extension for (the Linux image has 8.6). PEAR's
-# modules and Smarty 3 are FreeBSD's packages too, where the Linux image
-# fetches PEAR's from pear.php.net and has Debian's Smarty 3.
+# modules but Log, and Smarty 3, are FreeBSD's packages too, where the Linux
+# image fetches PEAR's from pear.php.net and has Debian's Smarty 3.
 FROM base AS maia-web
 
 # PHP's package series: php85 is PHP 8.5. One FreeBSD has no mcrypt package
 # for stops the build.
 ARG PHP_PKG=php85
+# PEAR's Log as the Linux image has it, from pear.php.net. FreeBSD's package
+# is 1.14, whose typed parameters Maia's maia_log.php does not fit: it passes
+# '' where 1.14 wants an array (maia-smoke-test checks it).
+ARG PEAR_LOG_VERSION=1.13.3
 # maia-smoke-test at the end of the build: fail | warn | skip
 ARG SMOKE_TEST=fail
 
@@ -246,14 +255,21 @@ RUN set -eux; \
         "$mcrypt" \
         "${PHP_PKG}-pear-Mail_Mime" "${PHP_PKG}-pear-Mail_mimeDecode" "${PHP_PKG}-pear-Pager" \
         "${PHP_PKG}-pear-Net_Socket" "${PHP_PKG}-pear-Net_SMTP" "${PHP_PKG}-pear-Net_POP3" \
-        "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear-Log" \
+        "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear" \
         "smarty3-${PHP_PKG}"; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
+    # pear's exit status is not a reliable success signal: the version it
+    # lists is checked instead.
+    pear channel-update pear.php.net || true; \
+    pear install "Log-${PEAR_LOG_VERSION}" || true; \
+    rm -rf /tmp/pear; \
+    [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
     pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
         | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
-    pkg query '%n-%v' apache24 "${PHP_PKG}" "$mcrypt" "${PHP_PKG}-pear-Log" "smarty3-${PHP_PKG}" \
+    pkg query '%n-%v' apache24 "${PHP_PKG}" "$mcrypt" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
+    echo "package: pear Log-$(pear list | awk '$1 == "Log" { print $2 }')"; \
     php -v; \
     # The production settings Debian's PHP starts from; FreeBSD ships them
     # as a sample.
