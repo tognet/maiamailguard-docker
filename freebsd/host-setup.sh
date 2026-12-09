@@ -8,8 +8,10 @@
 #   1  packages: Podman, its name service for container networks
 #      (cni-dnsname and the dnsmasq it runs), Docker Compose
 #   2  fdescfs on /dev/fd, which Podman needs, now and at boot
-#   3  where Podman keeps images: a ZFS dataset when the root is on ZFS,
-#      otherwise plain directories
+#   3  where Podman keeps images: a ZFS dataset, at /var/db/containers. One
+#      of yours mounted there is used; when the root is on ZFS one is made
+#      there; otherwise images are plain directories (vfs), which take far
+#      more room and time, since each build step copies the whole tree
 #   4  pf, which Podman uses for containers' outgoing connections and for
 #      published ports: /etc/pf.conf from Podman's sample when there is none.
 #      An /etc/pf.conf of your own is never changed; if it lacks Podman's
@@ -76,15 +78,27 @@ fi
 
 # --- 3 storage ---------------------------------------------------------------------------
 storage_conf=/usr/local/etc/containers/storage.conf
-if root_dataset=$(zfs list -H -o name / 2>/dev/null); then
+# The ZFS dataset mounted at /var/db/containers, if any: Podman's zfs driver
+# keeps its images in datasets below it.
+containers_dataset() {
+    zfs list -H -o name,mountpoint /var/db/containers 2>/dev/null \
+        | awk '$2 == "/var/db/containers" { print $1 }'
+}
+if [ -z "$(containers_dataset)" ] && root_dataset=$(zfs list -H -o name / 2>/dev/null); then
     dataset=${root_dataset%%/*}/containers
     if ! zfs list -H -o name "$dataset" >/dev/null 2>&1; then
         zfs create -o mountpoint=/var/db/containers "$dataset"
         say "images are kept in the ZFS dataset $dataset"
     fi
-elif grep -q '^driver = "zfs"' "$storage_conf" 2>/dev/null; then
+fi
+if dataset=$(containers_dataset) && [ -n "$dataset" ]; then
+    if grep -q '^driver = "vfs"' "$storage_conf" 2>/dev/null; then
+        sed -i '' -e 's/^driver = "vfs"/driver = "zfs"/' "$storage_conf"
+        say "images are kept in the ZFS dataset $dataset (those kept as plain directories before are no longer seen)"
+    fi
+elif ! zfs list -H -o name / >/dev/null 2>&1 && grep -q '^driver = "zfs"' "$storage_conf" 2>/dev/null; then
     sed -i '' -e 's/^driver = "zfs"/driver = "vfs"/' "$storage_conf"
-    say "the root is not on ZFS: images are kept as plain directories (vfs)"
+    say "the root is not on ZFS and no ZFS dataset is at /var/db/containers: images are kept as plain directories (vfs)"
 fi
 
 # --- 4 pf ----------------------------------------------------------------------------------
