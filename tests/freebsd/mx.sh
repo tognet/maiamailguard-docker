@@ -131,8 +131,8 @@ echo "     lookup tables: $lookups"
 out=$(timeout -k 5 60 podman run --rm -e MAIA_DB_TYPE=pgsql -e MAIA_DB_HOST=db -e MAIA_DB_PASSWORD=x \
     -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_DELIVER_HOST=mail.example.com "$image" true 2>&1)
 status=$?
-if [ "$status" != 0 ] && echo "$out" | grep -q 'cannot read a pgsql database'; then
-    ok "MAIA_DB_TYPE=pgsql is refused, with the reason (FreeBSD's Postfix reads MySQL/MariaDB only)"
+if [ "$status" != 0 ] && echo "$out" | grep -q 'MAIA_DB_TYPE is pgsql, but this maia-mx was built for mysql: build it again'; then
+    ok "this maia-mx, built for MySQL, given MAIA_DB_TYPE=pgsql, stops and says to build it again"
 else
     echo "$out" | tail -n 3 | show
     fail "MAIA_DB_TYPE=pgsql: exit $status"

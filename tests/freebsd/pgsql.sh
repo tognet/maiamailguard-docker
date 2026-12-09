@@ -156,7 +156,7 @@ else
     fail "maia-db-init"
 fi
 tables=$(echo "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';" | sql)
-[ "${tables:-0}" -gt 30 ] && ok "the database holds Maia's $tables tables" || fail "only ${tables:-0} tables"
+[ "${tables:-0}" -ge 29 ] && ok "the database holds Maia's $tables tables (upstream's 28, and txrep)" || fail "only ${tables:-0} tables"
 [ "$(echo "SELECT COUNT(*) FROM maia_domains WHERE domain = '@example.com';" | sql)" = 1 ] \
     && ok "and its starting values: the domain of MAIA_MAIL_DOMAIN" || fail "no @example.com in maia_domains"
 if again=$(cron maia-db-init 2>&1) && echo "$again" | grep -q 'nothing to do'; then
@@ -219,8 +219,13 @@ chmod 0755 "$signatures"; chmod 0644 "$signatures"/*
 podman run -d --name scan $(db_env) --ip "$scan_ip" \
     -e MAIA_CLAMAV_UPDATE=0 -e MAIA_SA_UPDATE=0 -e MAIA_SA_LOCAL_TESTS_ONLY=1 \
     -e MAIA_SCAN_ALLOW="$mx_ip" -v "$signatures:/var/lib/clamav" localhost/maia-scan >/dev/null
+# The test's senders are at example.net, whose null MX the default sender
+# check refuses: the same setting of your own as in tests/run.sh.
+mkdir -p "$work/mx"
+printf '%s\n' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$work/mx/main.local.cf"
+chmod 0755 "$work/mx"; chmod 0644 "$work/mx/main.local.cf"
 # shellcheck disable=SC2046 # one option per line
-podman run -d --name mx $(db_env) --ip "$mx_ip" \
+podman run -d --name mx $(db_env) --ip "$mx_ip" -v "$work/mx:/etc/maia/mx" \
     -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_SCAN_HOST="$scan_ip" -e MAIA_MX_TRUSTED="$scan_ip" \
     -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 localhost/maia-mx-pgsql >/dev/null
 scan_up() { podman exec scan maia-scan-healthcheck >/dev/null 2>&1; }
