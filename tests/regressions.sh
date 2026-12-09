@@ -8,21 +8,26 @@
 # MAIA_TESTS_STRICT=1). The messages are made by tests/make-mail.py.
 
 # send_made KIND SUBJECT [OPTION...]: a message of that kind from make-mail.py,
-# with any more options given to it, handed to the first filter over LMTP;
-# prints send-mail.py's answer.
+# with any more options given to it, handed over LMTP to the filter named in
+# $regression_filter (the first filter unless set); prints send-mail.py's
+# answer.
+regression_filter=$scan
 send_made() {
     docker exec "$sink" sh -c 'kind=$1 subject=$2 to=$3 host=$4; shift 4
                                python /make-mail.py --kind "$kind" --subject "$subject" --to "$to" "$@" >/tmp/regression.eml \
                                && python /send-mail.py --host "$host" --to "$to" --raw /tmp/regression.eml' \
-        sh "$1" "$2" "$admin" "$scan" "${@:3}" 2>&1 || true
+        sh "$1" "$2" "$admin" "$regression_filter" "${@:3}" 2>&1 || true
 }
 # virus_names SUBJECT: the virus names recorded for the message, one per line.
 virus_names() {
     echo "SELECT v.virus_name FROM maia_viruses v JOIN maia_viruses_detected d ON d.virus_id = v.id
            JOIN maia_mail m ON m.id = d.mail_id WHERE m.subject = '$1';" | sql
 }
-# maiad_has TEXT: the maiad in the filter image has that text in it.
-maiad_has() { docker exec "$scan" grep -q -F -- "$1" /usr/local/sbin/maiad; }
+# maiad_has TEXT...: the maiad in the filter image has each text in it.
+maiad_has() {
+    local text
+    for text in "$@"; do docker exec "$scan" grep -q -F -- "$text" /usr/local/sbin/maiad || return 1; done
+}
 admin_policy=$(echo "SELECT policy_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
 # set_policy "COLUMN = 'VALUE', ...": changes the administrator's policy.
 set_policy() { echo "UPDATE policy SET $1 WHERE id = $admin_policy;" | sql; }
@@ -222,4 +227,205 @@ if [ -z "$escaped" ]; then
     ok "no member of those archives was written outside maiad's temporary directory"
 else
     fail "members were written outside maiad's temporary directory: $(tr '\n' ' ' <<<"$escaped")"
+fi
+
+# --- virus scanners that fail, hang or take many files ----------------------------------
+# A filter of its own, with settings of its own (maiad.local.conf), and
+# stand-ins for the scanners and for file(1) from tests/regression-filter:
+#
+#   a command-line scanner, the primary one, which is given the file names
+#   as many as fit on one command line, and never answers for MAIA-TEST-HANG
+#   or fails on MAIA-TEST-ERROR;
+#   a daemon like clamd, the backup, which answers ERROR for the files it
+#   could not read and then "OK" for the directory all the same;
+#   file(1), exiting with status 1.
+#
+# maiad does not depend on the database for any of this: once is enough.
+if [ "$kind" = maia-database ]; then
+    note "regressions: virus scanners that fail, hang or take many files"
+    reg_dir=$(mktemp -d)
+    mkdir "$reg_dir/scan"
+    cat >"$reg_dir/scan/maiad.local.conf" <<'CONF'
+# The regression tests' own settings (tests/regressions.sh).
+@av_scanners = (
+  ['Maia test scanner', '/opt/maia-test/scanner', '{}/*', [0], [1], qr/^INFECTED (\S+)/m],
+);
+@av_scanners_backup = (
+  ['Maia test daemon', \&ask_daemon, ["CONTSCAN {}\n", "/tmp/maia-test-daemon.sock"],
+   qr/\bOK$/m, qr/\bFOUND$/m, qr/^.*?: (?!Infected Archive)(.*) FOUND$/m],
+);
+$child_timeout = 20;
+$file = '/opt/maia-test/file-exit-1';
+# Asks for the result cache, which maiad no longer has: each message is
+# checked on its own all the same.
+$enable_global_cache = 1;
+# A cpio program in place of pax is not used to unpack anything.
+$pax = 'cpio';
+# Without rar and unrar, the ARJ decoder still works.
+$unrar = undef;
+# No 7-Zip: the image's 7-Zip would take ZIP, ARJ, tar and cpio archives
+# over from the decoders these tests are about.
+$sevenzip = undef;
+CONF
+    chmod 0755 "$reg_dir" "$reg_dir/scan"
+    chmod 0644 "$reg_dir/scan/maiad.local.conf"
+    docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
+    docker run -d --name "$scan_reg" --network "$net" "${scan_env[@]}" \
+        -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
+        -v "$reg_dir/scan:/etc/maia/scan" -v "$root/tests/regression-filter:/opt/maia-test:ro" \
+        "$SCAN_IMAGE" >/dev/null
+    if wait_for_scan "$scan_reg"; then
+        docker exec -d -u maia "$scan_reg" perl /opt/maia-test/daemon.pl
+        regression_filter=$scan_reg
+        # reg_log_since LINE: the filter's log from that line on.
+        reg_log_lines() { docker logs "$scan_reg" 2>&1 | wc -l; }
+        reg_log_since() { docker logs "$scan_reg" 2>&1 | tail -n +"$(($1 + 1))"; }
+        scanner_runs() { docker exec "$scan_reg" sh -c 'cat /tmp/maia-test-scanner.log 2>/dev/null' || true; }
+
+        # file(1) exits with status 1 when it has trouble with one of the
+        # files it is given; that no longer defers the message.
+        if maiad_has "'file' utility (\$file) reported a problem"; then
+            answer=$(send_made plain-attachment "Maia regression file exit 1")
+            if grep -q '^answer: 2' <<<"$answer" && sink_subject "Maia regression file exit 1"; then
+                ok "a file(1) that exits with status 1 no longer keeps a message from being delivered"
+            else
+                fail "with a file(1) that exits with status 1: ${answer:-no answer}"
+            fi
+        else
+            skipped "this Maia source's maiad defers every message when file(1) exits with status 1"
+        fi
+
+        # The result cache is gone: the same message twice is scanned twice,
+        # though maiad.local.conf asks for the cache.
+        if maiad_has 'every message is checked on its own.'; then
+            runs_before=$(scanner_runs | wc -l)
+            send_made plain-attachment "Maia regression same message" >/dev/null
+            send_made plain-attachment "Maia regression same message" >/dev/null
+            runs=$(( $(scanner_runs | wc -l) - runs_before ))
+            if [ "$runs" -ge 2 ]; then
+                ok "the same message, sent twice, is scanned twice (the scanner ran $runs times)"
+            else
+                fail "the same message, sent twice, was scanned $runs time(s)"
+            fi
+        else
+            skipped "this Maia source's maiad reuses the results of earlier checks"
+        fi
+
+        # A command-line scanner is given the file names in batches that fit
+        # on a command line, and a virus in the last batch counts.
+        if maiad_has 'POSIX requires 4 kB as a minimum buffer size for program args'; then
+            runs_before=$(scanner_runs | wc -l)
+            answer=$(send_made parts-marker "Maia regression scanner batches")
+            runs=$(( $(scanner_runs | wc -l) - runs_before ))
+            if [ "$runs" -ge 2 ] && quarantined_as "Maia regression scanner batches" Maia-Test-Marker "$answer"; then
+                ok "the 300 files of a message reach a command-line scanner in $runs batches, and a virus in the last is found"
+            else
+                fail "a message of 300 files: the scanner ran $runs time(s) for it"
+            fi
+        else
+            skipped "this Maia source's maiad gives a command-line scanner every file name at once"
+        fi
+
+        # A scanner reply with ERROR lines is not clean, though it ends in
+        # "OK" (clamd answers like that when it could not read some files).
+        # Here the primary scanner fails on the file, and the backup answers
+        # so: no scanner did its job, and the message is refused for now.
+        failures_from=$(reg_log_lines)
+        if maiad_has 'A reply which holds an error report is not a clean result'; then
+            log_from=$(reg_log_lines)
+            answer=$(send_made scanner-error "Maia regression scanner error")
+            if grep -q '^answer: 4' <<<"$answer" && ! sink_subject "Maia regression scanner error" \
+                    && grep -q 'scanner reported an error' <<<"$(reg_log_since "$log_from")"; then
+                ok "a scanner answer with ERROR lines and an OK is not taken as clean: the message is refused for now"
+            else
+                fail "a scanner answer with ERROR lines and an OK: ${answer:-no answer}$(sink_subject "Maia regression scanner error" && echo ', and it was delivered')"
+            fi
+        else
+            skipped "this Maia source's maiad takes a scanner answer with ERROR lines and an OK as clean"
+        fi
+
+        # A scanner that never answers: the time limit for a message
+        # ($child_timeout, 20 seconds here) now runs during the virus scan,
+        # the message is refused for now, and the scanner is stopped.
+        if maiad_has 'a hung unpacker or virus scanner can not'; then
+            started=$(date +%s)
+            # (send-mail.py gives up after 180 seconds without an answer)
+            answer=$(send_made scanner-hang "Maia regression scanner hang")
+            took=$(( $(date +%s) - started ))
+            sleep 3
+            hanging=$(docker exec "$scan_reg" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null; echo; done' | grep -c '^sleep 600' || true)
+            if grep -q '^answer: 4' <<<"$answer" && [ "$took" -ge 15 ] && [ "$took" -lt 120 ] && [ "$hanging" = 0 ]; then
+                ok "a scanner that never answers is stopped at the time limit, and the message refused for now (after ${took}s)"
+            else
+                fail "a scanner that never answers: after ${took}s, ${answer:-no answer}; scanners still waiting: $hanging"
+            fi
+        else
+            skipped "this Maia source's maiad waits for a virus scanner without a time limit"
+        fi
+
+        # Neither message that failed had its files kept "as evidence", in
+        # a directory of their own that nothing removes.
+        if maiad_has '$allow_preserving_evidence'; then
+            kept=$(reg_log_since "$failures_from" | grep 'PRESERVING EVIDENCE' || true)
+            if [ -z "$kept" ]; then
+                ok "the messages that failed did not have their files kept as evidence"
+            else
+                fail "the files of messages that failed were kept as evidence: $(head -n 2 <<<"$kept" | sed 's/.*PRESERVING/PRESERVING/' | tr '\n' ' ')"
+            fi
+        else
+            skipped "this Maia source's maiad keeps the files of every message that failed"
+        fi
+
+        # $pax set to a cpio program: cpio is not used, the archive is handed
+        # to the scanner packed, and nothing is written outside maiad's
+        # temporary directory.
+        if maiad_has 'not unpacking with $archiver_name'; then
+            log_from=$(reg_log_lines)
+            send_made tar-escape "Maia regression tar without pax" >/dev/null
+            answer=$(send_made cpio-escape "Maia regression cpio not unpacked")
+            escaped=$(docker exec "$scan_reg" sh -c 'find / -xdev -name "*maia-escape*" ! -path "/var/lib/maia/tmp/*" 2>/dev/null' || true)
+            if grep -q 'not unpacking with cpio' <<<"$(reg_log_since "$log_from")" && [ -z "$escaped" ] \
+                    && quarantined_as "Maia regression cpio not unpacked" Maia-Test-Marker "$answer"; then
+                ok "with \$pax naming cpio, a cpio archive is not unpacked with it, and is scanned packed; nothing from it or a tar archive lands outside the temporary directory"
+            else
+                fail "with \$pax naming cpio: ${answer:-no answer}; outside the temporary directory: ${escaped:-nothing}"
+            fi
+        else
+            skipped "this Maia source's maiad unpacks with cpio"
+        fi
+
+        # Two ZIP archives joined into one file, read by Archive::Zip, which
+        # sees the last one only: the file is now handed to the scanner as
+        # well, and the marker stored in the first is found.
+        if maiad_has 'two archives joined into one file Archive::Zip'; then
+            answer=$(send_made joined-zip "Maia regression joined ZIP, Archive::Zip")
+            if quarantined_as "Maia regression joined ZIP, Archive::Zip" Maia-Test-Marker "$answer"; then
+                ok "read by Archive::Zip, a file in the first of two joined ZIP archives is found"
+            else
+                fail "read by Archive::Zip, a file in the first of two joined ZIP archives is not found"
+            fi
+        else
+            skipped "this Maia source's maiad drops a ZIP archive once Archive::Zip has read it"
+        fi
+
+        # ARJ without rar or unrar: the decoder took its name from $unrar,
+        # failed without it, and left every ARJ archive packed, where this
+        # scanner cannot look.
+        if maiad_has "basename((split(' ',\$unarj))[0])"; then
+            answer=$(send_made attachment "Maia regression ARJ without unrar" --attach /tmp/test.arj --filename test.arj)
+            if quarantined_as "Maia regression ARJ without unrar" Maia-Test-Marker "$answer"; then
+                ok "without rar or unrar, an ARJ archive is unpacked, and the file inside found"
+            else
+                fail "without rar or unrar, the file inside an ARJ archive is not found"
+            fi
+        else
+            skipped "this Maia source's maiad cannot unpack ARJ without rar or unrar"
+        fi
+        regression_filter=$scan
+    else
+        fail "the filter with the regression tests' settings did not come up"
+        docker logs "$scan_reg" 2>&1 | tail -n 15
+    fi
+    docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
+    rm -rf "$reg_dir"
 fi

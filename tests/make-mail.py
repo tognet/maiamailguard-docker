@@ -32,6 +32,15 @@ signature for it) where only a scanner that is handed the right file sees it:
                          one in the usual AttachData attribute, and one whose
                          data, with the marker, is only in its Attachment
                          attribute
+  --kind parts-marker    a message of 300 MIME parts, the last of them holding
+                         the marker, base64-encoded: a scanner that is given
+                         the file names in batches finds it in the last
+  --kind scanner-error   an attachment holding MAIA-TEST-ERROR, which the
+                         stand-in scanners of tests/regression-filter cannot
+                         scan
+  --kind scanner-hang    an attachment holding MAIA-TEST-HANG, for which the
+                         stand-in command-line scanner never answers
+  --kind plain-attachment  a text attachment, the same every time
   --kind marker-file     no message: the text of a file with the marker in it,
                          forty times over, to be packed by another program
   --kind preamble        a multipart message with the marker in its preamble,
@@ -187,6 +196,16 @@ def with_attachment(args, filename, data, content_type="application/octet-stream
             + "--%s--\n" % boundary)
 
 
+def parts_marker(args):
+    boundary = "maia-regression-boundary"
+    parts = ["--%s\nContent-Type: text/plain; charset=us-ascii\n\npart %d\n" % (boundary, number)
+             for number in range(299)]
+    parts.append("--%s\nContent-Type: text/plain; charset=us-ascii\nContent-Transfer-Encoding: base64\n\n%s"
+                 % (boundary, base64_lines(MARKER_FILE.encode("ascii"))))
+    return (headers(args, ['Content-Type: multipart/mixed; boundary="%s"' % boundary])
+            + "".join(parts) + "--%s--\n" % boundary)
+
+
 def many_parts(args):
     boundary = "maia-regression-boundary"
     parts = ["--%s\nContent-Type: text/plain; charset=us-ascii\n\npart %d\n" % (boundary, number)
@@ -235,7 +254,8 @@ def main():
     parser.add_argument("--kind", required=True,
                         choices=("nested-zip", "zip-many-files", "many-parts", "ambiguous-mime",
                                  "ambiguous-boundary", "ambiguous-mime-virus", "attachment", "joined-zip",
-                                 "tar-escape", "cpio-escape", "tnef", "preamble", "marker-file"))
+                                 "tar-escape", "cpio-escape", "tnef", "preamble", "marker-file", "parts-marker",
+                                 "scanner-error", "scanner-hang", "plain-attachment"))
     parser.add_argument("--attach", metavar="FILE", help="--kind attachment: the file to attach")
     parser.add_argument("--filename", help="--kind attachment: the name it is attached under")
     parser.add_argument("--from", dest="sender", default="sender@example.net")
@@ -258,6 +278,14 @@ def main():
         message = with_attachment(args, "winmail.dat", tnef(), "application/ms-tnef")
     elif args.kind == "preamble":
         message = preamble(args)
+    elif args.kind == "parts-marker":
+        message = parts_marker(args)
+    elif args.kind == "scanner-error":
+        message = with_attachment(args, "error.txt", "This file cannot be scanned: MAIA-TEST-ERROR\n", "text/plain")
+    elif args.kind == "scanner-hang":
+        message = with_attachment(args, "hang.txt", "The scanner never answers: MAIA-TEST-HANG\n", "text/plain")
+    elif args.kind == "plain-attachment":
+        message = with_attachment(args, "notes.txt", "An ordinary text attachment.\n", "text/plain")
     elif args.kind == "marker-file":
         # Repeated, so that a packer compresses it and the marker cannot be
         # read from the archive itself.

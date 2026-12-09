@@ -1,0 +1,21 @@
+#!/bin/sh
+# A stand-in for a command-line virus scanner, for the regression tests
+# (tests/regressions.sh): maiad is told to run it with the names of the files
+# to scan, as many as fit on one command line. It writes one line per run to
+# /tmp/maia-test-scanner.log, and looks for these texts in the files:
+#
+#   MAIA-TEST-HANG     never answers (until maiad's time limit stops it)
+#   MAIA-TEST-ERROR    cannot scan the file: exit status 2
+#   the test marker    infected: exit status 1, "INFECTED Maia-Test-Marker"
+#
+# Otherwise clean: exit status 0.
+marker="MAIA-REGRESSION-""MARKER-5f1c9e07d2a4"
+echo "run $$: $# files in $(dirname "$1" 2>/dev/null)" >>/tmp/maia-test-scanner.log
+for f in "$@"; do
+    [ -f "$f" ] || continue
+    if grep -q -F "MAIA-TEST-HANG" "$f"; then exec sleep 600; fi
+    if grep -q -F "MAIA-TEST-ERROR" "$f"; then echo "cannot scan $f"; exit 2; fi
+    if grep -q -F "$marker" "$f"; then echo "INFECTED Maia-Test-Marker $f"; exit 1; fi
+done
+echo "clean"
+exit 0
