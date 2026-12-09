@@ -41,7 +41,7 @@ export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
 make_host() {
     local dir=$work/$1
     mkdir -p "$dir"
-    cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
+    cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$root/compose.freebsd.yaml" "$dir/"
     if [ -n "${2:-}" ]; then
         cp "$2" "$dir/.env"
         printf '\nMAIA_DIR=%s\n' "$dir/opt-maia" >>"$dir/.env"
@@ -217,6 +217,48 @@ if [ "$got" = "maia-cron= maia-database= maia-mx=192.0.2.53,192.0.2.54 maia-scan
     ok "Docker Compose gives the named resolvers to maia-scan and maia-mx, and to no other container"
 else
     fail "dns: in Docker Compose's configuration: $got"
+fi
+
+# The same on FreeBSD (MAIA_SETUP_OS stands in for it): COMPOSE_FILE names
+# compose.freebsd.yaml, and compose.dns.yaml gives the resolvers to the mail
+# server alone, which there loses the other containers' names with them; it
+# reaches the database and the filter at fixed addresses instead.
+dir=$(make_host check-dns-freebsd)
+if out=$(MAIA_SETUP_OS=FreeBSD setup_host "$dir" COMPOSE_PROFILES=database,mx,scan,web,cron MAIA_MX_HOSTNAME=mx1.example.com \
+        MAIA_DELIVER_HOST=mail.example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
+        "MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54" 2>&1); then
+    if echo "$out" | grep -q "cd $dir && podman compose up -d --build"; then
+        ok "on FreeBSD, maia-setup tells you to start Maia with podman compose"
+    else
+        fail "on FreeBSD, maia-setup does not say podman compose"
+    fi
+else
+    echo "$out" | tail -n 5 | sed 's/^/     /'
+    fail "maia-setup for FreeBSD with resolvers named"
+fi
+if grep -q -x "COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:$dir/opt-maia/compose.dns.yaml" "$dir/.env"; then
+    ok "on FreeBSD, COMPOSE_FILE names compose.freebsd.yaml"
+else
+    fail "on FreeBSD, COMPOSE_FILE is: $(grep '^COMPOSE_FILE=' "$dir/.env")"
+fi
+got=$(compose "$dir" config --format json 2>/dev/null | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+out = []
+for name in sorted(services):
+    s = services[name]
+    env = s.get("environment") or {}
+    address = ((s.get("networks") or {}).get("default") or {}).get("ipv4_address") or ""
+    out.append("%s=%s;%s;%s" % (name, ",".join(s.get("dns") or []), address,
+                                s.get("build", {}).get("dockerfile", "")))
+    if name == "maia-mx":
+        out.append("mx-reaches=%s,%s" % (env.get("MAIA_DB_HOST"), env.get("MAIA_SCAN_HOST")))
+print(" ".join(out))')
+want="maia-cron=;;Containerfile.freebsd maia-database=;10.25.25.10;Containerfile.freebsd maia-mx=192.0.2.53,192.0.2.54;;Containerfile.freebsd mx-reaches=10.25.25.10,10.25.25.11 maia-scan=;10.25.25.11;Containerfile.freebsd maia-web=;;Containerfile.freebsd"
+if [ "$got" = "$want" ]; then
+    ok "on FreeBSD the resolvers go to maia-mx alone, which reaches the database and the filter at fixed addresses; every image is built from Containerfile.freebsd"
+else
+    fail "on FreeBSD, Docker Compose's configuration: $got"
 fi
 
 dir=$(make_host check-override "$root/.env.example")

@@ -9,8 +9,9 @@ that carries fixes on their way into it; see
 [Building from a fork or another commit](#building-from-a-fork-or-another-commit).
 
 **Status: work in progress.** The five images build from this repository and
-pass its tests; nothing is published to a registry yet, and the mail server
-and filter have not yet carried real mail.
+pass its tests, on Linux with Docker and on FreeBSD with Podman
+([On FreeBSD](#on-freebsd)); nothing is published to a registry yet, and the
+mail server and filter have not yet carried real mail.
 
 ```
                  port 25              LMTP, port 10024
@@ -71,7 +72,7 @@ This README has four parts:
 2. **[Making it production-ready](#2-making-it-production-ready).** What to do
    before real mail depends on it, in order.
 3. **[Customizing](#3-customizing).** How to change what it does: setup, mail,
-   the web interface, the layout over several hosts, building.
+   the web interface, the layout over several hosts, FreeBSD, building.
 4. **[Reference](#4-reference).** Every setting, container by container.
 
 ## 1. Quickest working example
@@ -83,7 +84,9 @@ that each person can look through in the web interface.
 ### What you need
 
 - **A Linux server** with Docker, its Compose plugin and `git`, and 4 GB of
-  memory or more: the virus scanner alone holds about 1 GB.
+  memory or more: the virus scanner alone holds about 1 GB. Or a FreeBSD
+  15.1 server with Podman, which `freebsd/host-setup.sh` sets up: see
+  [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
   that your MX record will point to, such as `mx.example.com`.
 - **Your mail server,** the one that holds the mailboxes. Maia delivers the
@@ -851,6 +854,11 @@ MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54
   name it, have it listen on an address the containers can reach, such as the
   host's own address, and let the containers' network (`10.25.25.0/24`, or
   `MAIA_NETWORK_SUBNET`) ask it.
+- **On FreeBSD** a container given resolvers of its own no longer finds the
+  others by name, so `compose.dns.yaml` gives them to `maia-mx` alone; the
+  filter asks them itself anyway. `maia-mx` then reaches the database and
+  the filter at fixed addresses in Maia's network, `.10` and `.11` of
+  `MAIA_NETWORK_SUBNET`, which `maia-setup` writes into the same file.
 - **The filter checks at its start.** It asks the test entries of Spamhaus
   and URIBL through the resolvers it uses and says in its log whether they
   answer as they should. If a resolver does not answer, or a list refuses it,
@@ -1200,6 +1208,69 @@ changed later under System Configuration in the web interface.
 
 **Building**
 
+### On FreeBSD
+
+The same five images, built for FreeBSD 15.1 (amd64) from
+`Containerfile.freebsd`: FreeBSD's own base image (`freebsd-notoolchain`)
+and FreeBSD's packages, from the `latest` branch. Podman runs them, and
+Docker Compose works through Podman's API: every `docker compose` command in
+this README is `podman compose` there.
+
+**Prepare the host once,** as root:
+
+```sh
+git clone https://github.com/tognet/maiamailguard-docker
+cd maiamailguard-docker
+sh freebsd/host-setup.sh
+```
+
+`host-setup.sh` can be run again; it changes only what is not yet in place:
+
+- installs Podman, `cni-dnsname` and `dnsmasq` (which Podman's container
+  names need) and Docker Compose;
+- mounts `fdescfs`;
+- keeps images in a ZFS dataset at `/var/db/containers`. On a ZFS root it
+  creates one; on a UFS root, create a dataset there on a pool of yours
+  before you run it. Without ZFS, images are plain directories (`vfs`),
+  which take far more room, and every build step copies the whole tree;
+- turns on `pf` with Podman's sample rules and `net.pf.filter_local`. It never
+  edits a `pf.conf` of yours: when you have one, it prints the lines to add
+  and stops. `pf` can run beside `ipfw`;
+- lets Podman's services find `dnsmasq`;
+- installs the `maia_healthchecks` service;
+- enables `podman`, `podman_service` and `maia_healthchecks` at boot.
+
+**Then set Maia up as on Linux:** `./maia-setup`. It sees that it runs on
+FreeBSD:
+
+- `COMPOSE_FILE` names `compose.freebsd.yaml`, which builds every image from
+  `Containerfile.freebsd` and restarts them at boot;
+- the commands it offers and prints are `podman compose`.
+
+What is different:
+
+- **Health checks:** Podman on FreeBSD does not run an image's health check
+  by itself. The `maia_healthchecks` service does, at each image's interval,
+  so `podman compose ps` and Compose's `depends_on` see `healthy` as on
+  Linux.
+- **Resolvers of your own** (`MAIA_DNS_RESOLVERS`): only `maia-mx` gets them,
+  and it reaches the database and the filter at fixed addresses (see
+  [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists)).
+- **PostgreSQL:** FreeBSD's Postfix reads MySQL or PostgreSQL, not both, so
+  `maia-mx` is built for the `MAIA_DB_TYPE` in your `.env`. After changing
+  it, build `maia-mx` again: `podman compose build maia-mx`. `maia-mx` says
+  so at its start when they disagree.
+- **Versions:** PHP 8.5, the newest PHP that FreeBSD builds the mcrypt
+  extension for (8.6 on Linux), and MariaDB 12.3 in `maia-database`.
+- **Memory limits** (`MAIA_SCAN_MEMORY` and the like): Podman accepts them,
+  but FreeBSD enforces none without resource accounting
+  (`kern.racct.enable=1` in `/boot/loader.conf`, then a reboot). That has
+  not been tried with Maia yet.
+- **Logs:** `podman compose logs`. Postfix writes its log into a named pipe
+  whose lines go to the container's log: FreeBSD gives the pipe behind
+  `/dev/stdout` no hard link, and Postfix refuses a log file without one.
+- **Not yet:** DCC in the filter, and arm64.
+
 ### Building
 
 `docker compose up -d --build` builds all five images. One at a time, with
@@ -1542,6 +1613,19 @@ instructions say, and then runs two Compose projects, both set up by
 published ports. On the one host it also follows the folder for your own files: filled
 at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
+
+`tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
+GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` prepares
+the machine with `freebsd/host-setup.sh` and checks Podman, Compose, the
+health checks and a start at boot. Then each image is built from
+`Containerfile.freebsd` and tested, as its Linux tests do: `database.sh`,
+`cron.sh`, `web.sh`, `scan.sh` and `mx.sh`, the last one the whole path in
+through `maia-mx` and `maia-scan`. After them:
+
+- `pgsql.sh` runs them all against a PostgreSQL server on the machine,
+  outside Podman, with `maia-mx` built for it;
+- `setup.sh` runs `maia-setup` and starts all of Maia with `podman compose`,
+  with resolvers of its own for the mail server, and sends mail through it.
 
 In those tests the filter is kept off the Internet: `clamd` gets one hand-made
 signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`

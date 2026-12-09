@@ -33,6 +33,15 @@
 # Nothing on this host is changed before the last question is answered.
 set -u
 
+# FreeBSD runs Maia's images under Podman, through its Docker Compose API
+# (freebsd/host-setup.sh sets it up): the commands are "podman compose", and
+# COMPOSE_FILE names compose.freebsd.yaml. MAIA_SETUP_OS stands in for this
+# host's system in the tests.
+case "${MAIA_SETUP_OS:-$(uname -s)}" in
+    FreeBSD) freebsd=1; compose_cmd="podman compose"; compose_name="Podman with Docker Compose (freebsd/host-setup.sh)" ;;
+    *)       freebsd=0; compose_cmd="docker compose"; compose_name="Docker Compose" ;;
+esac
+
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
@@ -961,6 +970,8 @@ host_memory_mb() {
         printf '%s' "$MAIA_SETUP_HOST_MEMORY_MB"
     elif [ -r /proc/meminfo ]; then
         awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+    elif _bytes=$(sysctl -n hw.physmem 2>/dev/null) && [ -n "$_bytes" ]; then
+        echo $((_bytes / 1048576))
     fi
 }
 # memory_mb VALUE: 4G, 2800M and the like, in megabytes.
@@ -1191,6 +1202,9 @@ if [ -r /etc/timezone ]; then
     _default=$(head -n 1 /etc/timezone)
 elif [ -L /etc/localtime ]; then
     _default=$(readlink /etc/localtime | sed -n 's|.*/zoneinfo/||p')
+elif [ -r /var/db/zoneinfo ]; then
+    # FreeBSD's tzsetup copies the zone to /etc/localtime and notes its name here.
+    _default=$(head -n 1 /var/db/zoneinfo)
 fi
 ok_tz "$_default" || _default=UTC
 host_zone=$_default
@@ -1231,7 +1245,7 @@ pick_zone() {
 if has_cli TZ || [ "$mode" != whiptail ]; then
     ask TZ ok_tz "$host_zone" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
 
-The names are listed by: timedatectl list-timezones
+The names are listed by: timedatectl list-timezones (on FreeBSD: tzsetup)
 and on Wikipedia under \"List of tz database time zones\"."
 else
     # Menus: what is set now, UTC, or region and city from this host's list.
@@ -1271,11 +1285,14 @@ settle MAIA_DIR ok_dir "$default_dir"
 # COMPOSE_FILE: compose.multihost.yaml publishes the ports named above. Any
 # other file that is in use (a compose.override.yaml, files of your own) stays.
 compose_files=compose.yaml
+# compose.freebsd.yaml: on FreeBSD, each image built from Containerfile.freebsd.
+[ "$freebsd" = 1 ] && compose_files="$compose_files:compose.freebsd.yaml"
 [ "$publish" = 1 ] && compose_files="$compose_files:compose.multihost.yaml"
 # compose.dns.yaml, in your folder: the resolvers named for the filter and the
 # mail server. maia-setup writes it, and takes it out again when none are named.
+# On FreeBSD it is for the mail server alone (see where it is written).
 dns_file=""
-if { here mx || here scan; } && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
+if { here mx || { here scan && [ "$freebsd" = 0 ]; }; } && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
     dns_file=$(get MAIA_DIR)/compose.dns.yaml
     compose_files="$compose_files:$dns_file"
 fi
@@ -1284,7 +1301,7 @@ if has_cli COMPOSE_FILE; then _extra=$(cli COMPOSE_FILE); elif has_old COMPOSE_F
 _had_override=0
 for _f in $(printf '%s' "$_extra" | tr ':' ' '); do
     case "$_f" in
-        compose.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
+        compose.yaml | compose.freebsd.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
         compose.override.yaml) _had_override=1 ;;
         *) compose_files="$compose_files:$_f" ;;
     esac
@@ -1319,7 +1336,7 @@ line() {
 }
 write_env() {
     echo "# Written by maia-setup. To change an answer, run maia-setup again or edit"
-    echo "# this file, then: docker compose up -d --build"
+    echo "# this file, then: $compose_cmd up -d --build"
     echo "# Docker Compose reads this file, and every line is also handed to the"
     echo "# containers. .env.example and the README describe every setting."
     echo
@@ -1551,7 +1568,7 @@ case "$state" in
 
 It can be kept with your other files instead:
   $home_now
-A link to it stays in this checkout, so every docker compose command works as before. One folder then holds everything that is yours, for backups and for a move to another host.
+A link to it stays in this checkout, so every $compose_cmd command works as before. One folder then holds everything that is yours, for backups and for a move to another host.
 
 Move it there?" no; then
                 target=$home_now
@@ -1586,21 +1603,22 @@ fi
 
 # Whether to start the containers afterwards: asked now, so that every
 # question comes before anything is done.
-compose_ready() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
+# shellcheck disable=SC2086 # "docker compose" or "podman compose"
+compose_ready() { command -v "${compose_cmd%% *}" >/dev/null 2>&1 && $compose_cmd version >/dev/null 2>&1; }
 no_compose=0
 if [ "$want_up" = ask ]; then
     if [ "$mode" = none ]; then
         want_up=no
     elif compose_ready; then
         _text="This runs, in $dir:
-  docker compose up -d --build
+  $compose_cmd up -d --build
 
 The first time, building the images takes several minutes, and the mail filter then downloads ClamAV's signatures. Later it rebuilds only what changed in this checkout and restarts only what changed."
         if ! here database; then
             _text="$_text
 
 If your database is new and empty, answer No and run this first, once:
-  docker compose run --rm maia-cron maia-db-init"
+  $compose_cmd run --rm maia-cron maia-db-init"
         fi
         if ui_yesno "Build the images and start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
     else
@@ -1633,23 +1651,72 @@ keep_backup() {
 # Compose stops at once without it.
 old_dns_file=$(get MAIA_DIR)/compose.dns.yaml
 if [ -n "$dns_file" ]; then
-    _new_dns=$(
-        echo "# Written by maia-setup from MAIA_DNS_RESOLVERS in .env; it is replaced at"
-        echo "# every run, so change the resolvers there. The mail filter and the mail"
-        echo "# server ask these resolvers for every name outside Maia's own network,"
-        echo "# whatever this host uses; Maia's container names still resolve."
-        echo "services:"
-        for _s in maia-scan maia-mx; do
-            echo "  $_s:"
+    if [ "$freebsd" = 1 ]; then
+        # Under Podman on FreeBSD, a container given resolvers of its own loses
+        # the other containers' names. Only the mail server is given them (the
+        # filter asks them directly anyway, through SpamAssassin's dns_server),
+        # and it reaches the database and the filter that run here at fixed
+        # addresses in Maia's network: .10 and .11 of MAIA_NETWORK_SUBNET.
+        if has_cli MAIA_NETWORK_SUBNET; then _subnet=$(cli MAIA_NETWORK_SUBNET)
+        elif has_old MAIA_NETWORK_SUBNET; then _subnet=$(old MAIA_NETWORK_SUBNET)
+        else _subnet=10.25.25.0/24; fi
+        _base=${_subnet%/*}
+        _net=${_base%.*}
+        _last=${_base##*.}
+        db_address=$_net.$((_last + 10))
+        scan_address=$_net.$((_last + 11))
+        _new_dns=$(
+            echo "# Written by maia-setup from MAIA_DNS_RESOLVERS in .env; it is replaced at"
+            echo "# every run, so change the resolvers there. The mail server asks these"
+            echo "# resolvers for every name, whatever this host uses. Under Podman on"
+            echo "# FreeBSD that leaves it without the other containers' names, so it"
+            echo "# reaches the database and the filter that run here at fixed addresses"
+            echo "# in Maia's network ($_subnet). The filter asks the resolvers itself."
+            echo "services:"
+            echo "  maia-mx:"
             echo "    dns:"
             for _r in $(get MAIA_DNS_RESOLVERS); do echo "      - \"$_r\""; done
-        done
-    )
+            if here database || here scan; then
+                echo "    environment:"
+                here database && echo "      MAIA_DB_HOST: \"$db_address\""
+                here scan && echo "      MAIA_SCAN_HOST: \"$scan_address\""
+            fi
+            if here database; then
+                echo "  maia-database:"
+                echo "    networks:"
+                echo "      default:"
+                echo "        ipv4_address: $db_address"
+            fi
+            if here scan; then
+                echo "  maia-scan:"
+                echo "    networks:"
+                echo "      default:"
+                echo "        ipv4_address: $scan_address"
+            fi
+        )
+    else
+        _new_dns=$(
+            echo "# Written by maia-setup from MAIA_DNS_RESOLVERS in .env; it is replaced at"
+            echo "# every run, so change the resolvers there. The mail filter and the mail"
+            echo "# server ask these resolvers for every name outside Maia's own network,"
+            echo "# whatever this host uses; Maia's container names still resolve."
+            echo "services:"
+            for _s in maia-scan maia-mx; do
+                echo "  $_s:"
+                echo "    dns:"
+                for _r in $(get MAIA_DNS_RESOLVERS); do echo "      - \"$_r\""; done
+            done
+        )
+    fi
     if [ ! -f "$dns_file" ] || [ "$_new_dns" != "$(cat "$dns_file")" ]; then
         mkdir -p "$(dirname "$dns_file")" 2>/dev/null
         printf '%s\n' "$_new_dns" >"$dns_file.new" 2>/dev/null && mv -f "$dns_file.new" "$dns_file" \
             || die "could not write $dns_file, which COMPOSE_FILE would name; nothing else was changed"
-        say "The resolvers for the filter and the mail server are in $dns_file"
+        if [ "$freebsd" = 1 ]; then
+            say "The resolvers for the mail server, and the addresses it reaches the others at, are in $dns_file"
+        else
+            say "The resolvers for the filter and the mail server are in $dns_file"
+        fi
     fi
 elif [ -f "$old_dns_file" ] && head -n 1 "$old_dns_file" | grep -q '^# Written by maia-setup'; then
     rm -f "$old_dns_file" && say "No resolvers are named any more: $old_dns_file is removed"
@@ -1732,17 +1799,18 @@ done
 # --------------------------------------------------------------------------
 started=0
 if [ "$no_compose" = 1 ]; then
-    say "Docker Compose was not found on this host, so nothing can be started from here."
+    say "$compose_name was not found on this host, so nothing can be started from here."
 fi
 if [ "$want_up" = yes ]; then
-    compose_ready || die "Docker Compose was not found on this host; .env is written, nothing was started"
+    compose_ready || die "$compose_name was not found on this host; .env is written, nothing was started"
     say ""
-    say "Building and starting: docker compose up -d --build"
-    if ( cd "$dir" && docker compose up -d --build ); then
+    say "Building and starting: $compose_cmd up -d --build"
+    # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+    if ( cd "$dir" && $compose_cmd up -d --build ); then
         started=1
     else
         say ""
-        say "docker compose up -d --build did not finish. .env is written; look at the messages above, and at: docker compose logs"
+        say "$compose_cmd up -d --build did not finish. .env is written; look at the messages above, and at: $compose_cmd logs"
         exit 1
     fi
 fi
@@ -1754,11 +1822,11 @@ fi
     if [ "$started" = 0 ]; then
         if ! here database && here cron; then
             echo "  $_n. If your database is new and empty, set it up once:"
-            echo "     cd $dir && docker compose run --rm maia-cron maia-db-init"
+            echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
             _n=$((_n + 1))
         fi
         echo "  $_n. Build the images and start the containers:"
-        echo "     cd $dir && docker compose up -d --build"
+        echo "     cd $dir && $compose_cmd up -d --build"
         _n=$((_n + 1))
     fi
     if here mx; then
@@ -1770,7 +1838,7 @@ fi
     if here web; then
         if [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
             echo "  $_n. Create the administrator; the command prints the password:"
-            echo "     cd $dir && docker compose exec maia-web maia-create-admin you@example.com"
+            echo "     cd $dir && $compose_cmd exec maia-web maia-create-admin you@example.com"
             if [ "$https_open" = 1 ]; then
                 _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
                 echo "     Then log in at https://${_host:-THIS-SERVER}:$https_port$url_path/"

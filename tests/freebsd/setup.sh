@@ -1,0 +1,215 @@
+#!/bin/sh
+# maia-setup on FreeBSD, then the whole of Maia through "podman compose", as
+# a user would run it: as root, on a host that freebsd/host-setup.sh has
+# prepared (.github/workflows/freebsd.yml runs it last). Everything on this
+# one host, with resolvers of your own for the mail server
+# (MAIA_DNS_RESOLVERS). Delivered mail goes to tests/smtp-sink.py on this
+# host (smtp.test).
+#
+#   1  maia-setup writes .env: compose.freebsd.yaml in COMPOSE_FILE, and
+#      compose.dns.yaml with the resolvers for maia-mx and the fixed
+#      addresses it reaches the database and the filter at
+#   2  podman compose up -d --build starts all five; those with a health
+#      check become healthy
+#   3  maia-mx has the resolvers and no container names; the others keep them
+#   4  the web interface answers on MAIA_WEB_LISTEN
+#   5  mail on MAIA_MX_LISTEN: a clean message delivered, a virus quarantined
+#
+# For the test only, compose.test.yaml (named in COMPOSE_FILE, which
+# maia-setup keeps) keeps the filter off the network and tells maia-mx
+# where smtp.test is.
+#
+# ok or FAIL for each check; the exit status is the number of FAILs.
+set -u
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d /tmp/setup.XXXXXX)
+checkout=$work/maia
+opt=$work/opt
+results=""
+failures=0
+times=""
+admin=admin@example.com
+PODMAN_COMPOSE_WARNING_LOGS=false
+export PODMAN_COMPOSE_WARNING_LOGS
+
+note() { printf '\n=== %s\n' "$*"; }
+ok()   { printf 'ok   - %s\n' "$*"; results="$results
+ok   - $*"; }
+fail() { printf 'FAIL - %s\n' "$*"; results="$results
+FAIL - $*"; failures=$((failures + 1)); }
+show() { sed 's/^/     /'; }
+now()  { date +%s; }
+timed() { times="$times
+     $1: $(($(now) - $2)) s"; }
+
+sink_pid=""
+compose() { ( cd "$checkout" && timeout -k 10 "${COMPOSE_TIMEOUT:-120}" podman compose "$@" ); }
+cleanup() {
+    COMPOSE_TIMEOUT=120 compose down -v >/dev/null 2>&1
+    [ -z "$sink_pid" ] || kill "$sink_pid" 2>/dev/null
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+egress=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
+host_ip=$(ifconfig "$egress" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
+resolver=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf)
+
+wait_until() {
+    _until=$(($(now) + $1)); shift
+    until "$@"; do
+        [ "$(now)" -lt "$_until" ] || return 1
+        sleep 3
+    done
+}
+cid() { podman ps -q --filter "label=com.docker.compose.service=$1" | head -n 1; }
+sql() { podman exec -i "$(cid maia-database)" mariadb --batch --skip-column-names maia; }
+
+pkg install -y python3 curl >/dev/null 2>&1 || true
+# A copy of the checkout, as a user would have one: maia-setup links .env
+# into it.
+mkdir -p "$checkout"
+(cd "$root" && tar -cf - --exclude .git .) | (cd "$checkout" && tar -xf -)
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/sink.key" -out "$work/sink.crt" \
+    -subj "/CN=smtp.test" -days 2 2>/dev/null
+python3 "$root/tests/smtp-sink.py" --cert "$work/sink.crt" --key "$work/sink.key" \
+    >"$work/sink.log" 2>"$work/sink.err" &
+sink_pid=$!
+signatures=$work/clamav
+mkdir -p "$signatures"
+printf '44d88612fea8a8f36de82e1278abb02f:68:Maia-Test-Eicar\n' >"$signatures/maia-test.hdb"
+chmod 0755 "$signatures"; chmod 0644 "$signatures"/*
+cat >"$checkout/compose.test.yaml" <<EOF
+services:
+  maia-scan:
+    environment:
+      MAIA_CLAMAV_UPDATE: "0"
+      MAIA_SA_UPDATE: "0"
+      MAIA_SA_LOCAL_TESTS_ONLY: "1"
+    volumes:
+      - $signatures:/var/lib/clamav
+  maia-mx:
+    extra_hosts:
+      - "smtp.test:$host_ip"
+EOF
+# The test's senders are at example.net, whose null MX the default sender
+# check refuses: the same setting of your own as in tests/run.sh.
+mkdir -p "$opt/mx"
+printf '%s\n' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$opt/mx/main.local.cf"
+
+# --- 1 ------------------------------------------------------------------------------------
+note "1. maia-setup"
+if out=$("$checkout/maia-setup" --yes --no-up MAIA_DIR="$opt" \
+        COMPOSE_PROFILES=database,mx,scan,web,cron COMPOSE_FILE=compose.test.yaml \
+        MAIA_MX_HOSTNAME=mx.example.com MAIA_MAIL_DOMAIN=example.com \
+        MAIA_DELIVER_HOST=smtp.test MAIA_DELIVER_PORT=2525 \
+        MAIA_BASE_URL=https://mail.example.com/maia/ MAIA_ADMIN_EMAIL=maia@example.com \
+        MAIA_MX_LISTEN=127.0.0.1:2025 MAIA_WEB_LISTEN=127.0.0.1:18083 \
+        MAIA_WEB_HTTPS_LISTEN=127.0.0.1:18443 \
+        "MAIA_DNS_RESOLVERS=$resolver" 2>&1); then
+    ok "maia-setup --yes, on FreeBSD"
+else
+    echo "$out" | tail -n 10 | show
+    fail "maia-setup"
+    note "summary"; printf '%s\n' "$results" | sed '/^$/d'; exit "$failures"
+fi
+echo "$out" | grep -E 'podman compose|compose.dns.yaml' | show
+echo "$out" | grep -q 'podman compose up -d --build' && ok "it says to start Maia with podman compose" \
+    || fail "maia-setup does not say podman compose"
+grep '^COMPOSE_FILE=' "$opt/.env" | show
+grep -q "^COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:$opt/compose.dns.yaml:compose.test.yaml$" "$opt/.env" \
+    && ok "COMPOSE_FILE names compose.freebsd.yaml and compose.dns.yaml, and keeps compose.test.yaml" \
+    || fail "COMPOSE_FILE"
+if grep -q "^      - \"$resolver\"" "$opt/compose.dns.yaml" && grep -q 'MAIA_DB_HOST: "10.25.25.10"' "$opt/compose.dns.yaml" \
+        && grep -q 'MAIA_SCAN_HOST: "10.25.25.11"' "$opt/compose.dns.yaml"; then
+    ok "compose.dns.yaml: the resolver for maia-mx, and the addresses it reaches the database and the filter at"
+else
+    show <"$opt/compose.dns.yaml"
+    fail "compose.dns.yaml"
+fi
+
+# --- 2 ------------------------------------------------------------------------------------
+note "2. podman compose up -d --build"
+t=$(now)
+if COMPOSE_TIMEOUT=1500 compose up -d --build >"$work/up.log" 2>&1; then
+    ok "podman compose up -d --build"
+else
+    tail -n 30 "$work/up.log" | show
+    fail "podman compose up -d --build"
+fi
+timed "podman compose up -d --build, the images mostly cached" "$t"
+# maia-cron has no health check (as on Linux): it is to be running.
+all_healthy() {
+    for s in maia-database maia-mx maia-scan maia-web; do
+        c=$(cid "$s")
+        [ -n "$c" ] || return 1
+        [ "$(podman inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null)" = healthy ] || return 1
+    done
+    [ "$(podman inspect -f '{{.State.Status}}' "$(cid maia-cron)" 2>/dev/null)" = running ]
+}
+t=$(now)
+if wait_until 420 all_healthy; then
+    timed "until all five were healthy" "$t"
+    ok "all five containers run, and the four with a health check are healthy (maia_healthchecks)"
+else
+    for s in maia-database maia-mx maia-scan maia-web maia-cron; do
+        echo "     $s: $(podman inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$(cid "$s")" 2>/dev/null)"
+    done
+    fail "not all five are healthy"
+fi
+
+# --- 3 ------------------------------------------------------------------------------------
+note "3. Names and resolvers"
+mx=$(cid maia-mx)
+if podman exec "$mx" grep -q "^nameserver $resolver" /etc/resolv.conf \
+        && ! podman exec "$mx" getent hosts maia-database >/dev/null 2>&1; then
+    ok "maia-mx asks $resolver, and has no container names"
+else
+    fail "maia-mx's resolvers"
+fi
+podman logs "$mx" 2>&1 | grep -E '^maia: (database|mail server):' | show
+podman logs "$mx" 2>&1 | grep -q 'maia: database: mysql, maia@10.25.25.10:3306/maia' \
+    && ok "it reaches the database at its fixed address" || fail "maia-mx does not use the database's address"
+if podman exec "$(cid maia-web)" getent hosts maia-database >/dev/null 2>&1; then
+    ok "the other containers still find each other by name"
+else
+    fail "maia-web does not find maia-database by name"
+fi
+
+# --- 4 ------------------------------------------------------------------------------------
+note "4. The web interface"
+login_form() { curl -fsS http://127.0.0.1:18083/maia/login.php 2>/dev/null | grep -q 'id="loginform"'; }
+wait_until 60 login_form && ok "the login form, on MAIA_WEB_LISTEN (127.0.0.1:18083)" || fail "no login form on 127.0.0.1:18083"
+
+# --- 5 ------------------------------------------------------------------------------------
+note "5. Mail"
+compose exec -T maia-cron maia-cron-run maiadbtool.pl --add-address "$admin" >/dev/null 2>&1 \
+    || fail "maiadbtool.pl --add-address"
+smtp() { timeout -k 5 300 python3 "$root/tests/send-mail.py" --protocol smtp --host 127.0.0.1 --port 2025 --to "$admin" --retries 10 "$@"; }
+for kind in clean virus; do
+    case "$kind" in clean) subject="Maia setup clean test" ;; *) subject="Maia setup EICAR test" ;; esac
+    answer=$(smtp --kind "$kind" --subject "$subject" 2>&1)
+    case "$answer" in
+        "answer: 250"*) ok "the $kind message is accepted on MAIA_MX_LISTEN (127.0.0.1:2025)" ;;
+        *) fail "the $kind message: $(echo "$answer" | tail -n 1)" ;;
+    esac
+done
+delivered() { grep -q -F '"subject": "Maia setup clean test"' "$work/sink.log"; }
+caught() {
+    [ "$(echo "SELECT COUNT(*) FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id
+               WHERE m.subject = 'Maia setup EICAR test' AND r.type = 'V';" | sql | tr -d '[:space:]')" = 1 ]
+}
+wait_until 120 delivered && ok "the clean message went through the filter and was delivered" \
+    || { podman logs "$mx" 2>&1 | tail -n 10 | show; fail "the clean message was not delivered"; }
+wait_until 120 caught && ok "the virus is in the quarantine" || fail "the virus is not in the quarantine"
+grep -q -F '"subject": "Maia setup EICAR test"' "$work/sink.log" && fail "the virus was delivered" \
+    || ok "and it was not delivered"
+
+note "time"
+printf '%s\n' "$times" | sed '/^$/d'
+note "summary"
+printf '%s\n' "$results" | sed '/^$/d'
+echo
+if [ "$failures" = 0 ]; then echo "Every check passed."; else echo "$failures check(s) failed."; fi
+exit "$failures"
