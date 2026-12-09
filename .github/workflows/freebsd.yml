@@ -71,6 +71,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The virtual machine's disk lives on the runner's and grows with every
+      # image built; with five images it outgrew the free space, and the
+      # runner died. The toolchains GitHub preinstalls, which this job does
+      # not use, make room.
+      - name: Free disk space on the runner
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+
       - name: Host, base image, helpers and the images ported so far, in a FreeBSD virtual machine
         uses: vmactions/freebsd-vm@v1
         with:
