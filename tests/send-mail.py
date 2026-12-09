@@ -21,6 +21,9 @@
                  rarer ideograph that GBK lacks: they come out right only with
                  a full GB18030 decoder (Encode::HanExtra in Perl)
 
+  --raw FILE     sends the message in FILE as it is (made by make-mail.py,
+                 for instance); --kind and --subject are then not used
+
   --print        writes the message to standard output instead of sending it
 
 Prints the answer as "answer: CODE text", CODE being the server's reply code
@@ -63,6 +66,8 @@ def main():
     parser.add_argument("--to", required=True)
     parser.add_argument("--kind", choices=("clean", "spam", "virus", "lzma-virus", "8bit-virus", "gb18030-spam",
                                            "newsletter", "clear-spam"), default="clean")
+    parser.add_argument("--raw", metavar="FILE",
+                        help="send the message in FILE as it is")
     parser.add_argument("--print", dest="print_only", action="store_true",
                         help="write the message to standard output instead of sending it")
     parser.add_argument("--subject", default="Maia filter test")
@@ -119,6 +124,9 @@ def main():
                    + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=GB18030"
                    + "\r\nContent-Transfer-Encoding: base64\r\n\r\n").encode("ascii") \
             + base64.encodebytes(text.encode("gb18030")).replace(b"\n", b"\r\n")
+    if args.raw:
+        with open(args.raw, "rb") as handle:
+            payload = handle.read()
     if args.print_only:
         sys.stdout.buffer.write(payload.replace(b"\r\n", b"\n"))
         return 0
