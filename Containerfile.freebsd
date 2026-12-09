@@ -228,8 +228,14 @@ ARG PHP_PKG=php85
 # maia-smoke-test at the end of the build: fail | warn | skip
 ARG SMOKE_TEST=fail
 
-# The PHP extensions are those Debian's PHP packages hold or build in.
+# The PHP extensions are those Debian's PHP packages hold or build in, and
+# mcrypt: the web interface decrypts mail that maiad stored encrypted
+# (MAIA_KEY_FILE) with it. FreeBSD renamed mcrypt's package from
+# phpNN-pecl-mcrypt (1.0.7) to phpNN-mcrypt (1.0.9) in November 2026; the
+# quarterly branch has the old name until its next branch, in January 2027.
 RUN set -eux; \
+    mcrypt="${PHP_PKG}-mcrypt"; \
+    [ -n "$(pkg rquery '%n' "$mcrypt" 2>/dev/null)" ] || mcrypt="${PHP_PKG}-pecl-mcrypt"; \
     pkg install -y apache24 "mod_${PHP_PKG}" "${PHP_PKG}" \
         "${PHP_PKG}-pdo_mysql" "${PHP_PKG}-mysqli" "${PHP_PKG}-pdo_pgsql" "${PHP_PKG}-pgsql" \
         "${PHP_PKG}-mbstring" "${PHP_PKG}-bcmath" "${PHP_PKG}-gd" "${PHP_PKG}-ldap" \
@@ -237,9 +243,7 @@ RUN set -eux; \
         "${PHP_PKG}-xmlreader" "${PHP_PKG}-xmlwriter" \
         "${PHP_PKG}-session" "${PHP_PKG}-ctype" "${PHP_PKG}-iconv" "${PHP_PKG}-filter" \
         "${PHP_PKG}-tokenizer" "${PHP_PKG}-fileinfo" "${PHP_PKG}-zlib" \
-        # PHP's mcrypt extension: the web interface decrypts mail that maiad
-        # stored encrypted (MAIA_KEY_FILE) with it.
-        "${PHP_PKG}-mcrypt" \
+        "$mcrypt" \
         "${PHP_PKG}-pear-Mail_Mime" "${PHP_PKG}-pear-Mail_mimeDecode" "${PHP_PKG}-pear-Pager" \
         "${PHP_PKG}-pear-Net_Socket" "${PHP_PKG}-pear-Net_SMTP" "${PHP_PKG}-pear-Net_POP3" \
         "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear-Log" \
@@ -248,7 +252,7 @@ RUN set -eux; \
     rm -rf /var/db/pkg/repos; \
     pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
         | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
-    pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "${PHP_PKG}-pear-Log" "smarty3-${PHP_PKG}" \
+    pkg query '%n-%v' apache24 "${PHP_PKG}" "$mcrypt" "${PHP_PKG}-pear-Log" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
     php -v; \
     # The production settings Debian's PHP starts from; FreeBSD ships them
