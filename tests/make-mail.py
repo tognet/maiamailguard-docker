@@ -41,6 +41,13 @@ signature for it) where only a scanner that is handed the right file sees it:
   --kind scanner-hang    an attachment holding MAIA-TEST-HANG, for which the
                          stand-in command-line scanner never answers
   --kind plain-attachment  a text attachment, the same every time
+  --kind utf8-subject    a subject in UTF-8 as it is, not encoded as RFC 2047
+                         asks (as much mail is sent), and the GTUBE line, so
+                         that the message is kept in the quarantine
+  --kind clean           a short plain message
+  --kind gtube           the same with the GTUBE line
+  --kind script          a Python script as an attachment, starting with #!
+  --kind cab             a Microsoft Cabinet archive as an attachment
   --kind marker-file     no message: the text of a file with the marker in it,
                          forty times over, to be packed by another program
   --kind preamble        a multipart message with the marker in its preamble,
@@ -59,6 +66,7 @@ from email.utils import formatdate, make_msgid
 # Split, so that this file itself does not look like a virus to anything that
 # scans the repository.
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+GTUBE = "XJS*C4JDBQADN1.NSBN3*2IDNEN*" + "GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X"
 
 # The test marker: tests/run.sh gives clamd a signature for this text, which
 # it reports as Maia-Test-Marker. Written out only where it is to be found.
@@ -196,6 +204,19 @@ def with_attachment(args, filename, data, content_type="application/octet-stream
             + "--%s--\n" % boundary)
 
 
+def cab(name, data):
+    """A Microsoft Cabinet archive of one file, stored uncompressed."""
+    import struct
+    name_bytes = name.encode("ascii") + b"\0"
+    cffile = struct.pack("<IIHHHH", len(data), 0, 0, 0x5921, 0x6000, 0x20) + name_bytes
+    files_at = 36 + 8
+    data_at = files_at + len(cffile)
+    cfdata = struct.pack("<IHH", 0, len(data), len(data)) + data
+    header = struct.pack("<4sIIIIIBBHHHHH", b"MSCF", 0, data_at + len(cfdata), 0, files_at, 0, 3, 1, 1, 1, 0, 0, 0)
+    folder = struct.pack("<IHH", data_at, 1, 0)
+    return header + folder + cffile + cfdata
+
+
 def parts_marker(args):
     boundary = "maia-regression-boundary"
     parts = ["--%s\nContent-Type: text/plain; charset=us-ascii\n\npart %d\n" % (boundary, number)
@@ -255,7 +276,7 @@ def main():
                         choices=("nested-zip", "zip-many-files", "many-parts", "ambiguous-mime",
                                  "ambiguous-boundary", "ambiguous-mime-virus", "attachment", "joined-zip",
                                  "tar-escape", "cpio-escape", "tnef", "preamble", "marker-file", "parts-marker",
-                                 "scanner-error", "scanner-hang", "plain-attachment"))
+                                 "scanner-error", "scanner-hang", "plain-attachment", "utf8-subject", "script", "cab", "clean", "gtube"))
     parser.add_argument("--attach", metavar="FILE", help="--kind attachment: the file to attach")
     parser.add_argument("--filename", help="--kind attachment: the name it is attached under")
     parser.add_argument("--from", dest="sender", default="sender@example.net")
@@ -286,6 +307,18 @@ def main():
         message = with_attachment(args, "hang.txt", "The scanner never answers: MAIA-TEST-HANG\n", "text/plain")
     elif args.kind == "plain-attachment":
         message = with_attachment(args, "notes.txt", "An ordinary text attachment.\n", "text/plain")
+    elif args.kind == "utf8-subject":
+        message = headers(args, ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit"]) \
+            + "A message whose subject is UTF-8 as it is.\n\n" + GTUBE + "\n"
+    elif args.kind in ("clean", "gtube"):
+        message = headers(args, ["Content-Type: text/plain; charset=us-ascii"]) \
+            + "A test message for the Maia mail filter.\n" + ("\n" + GTUBE + "\n" if args.kind == "gtube" else "")
+    elif args.kind == "script":
+        message = with_attachment(args, "tool.py", "#!/usr/bin/env python3\nprint('Hello from a script')\n",
+                                  "text/x-python")
+    elif args.kind == "cab":
+        message = with_attachment(args, "files.cab", cab("readme.txt", b"A file in a cabinet.\n"),
+                                  "application/vnd.ms-cab-compressed")
     elif args.kind == "marker-file":
         # Repeated, so that a packer compresses it and the marker cannot be
         # read from the archive itself.
@@ -300,7 +333,7 @@ def main():
         message = ambiguous_mime_virus(args)
     else:
         message = ambiguous_boundary(args)
-    sys.stdout.write(message)
+    sys.stdout.buffer.write(message.encode("utf-8"))
     return 0
 
 

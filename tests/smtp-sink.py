@@ -167,6 +167,11 @@ class Handler(socketserver.StreamRequestHandler):
                     "lines": len(lines),
                     # lines of a test message whose bytes must arrive unchanged
                     "marked": [line for line in lines if line.startswith("MAIA-BYTES")],
+                    # the header, as it came, folded lines and all; base64-encoded,
+                    # so that a search of the record for an address or a
+                    # subject does not find it in there
+                    "header_b64": base64.b64encode("\n".join(lines[:lines.index("")] if "" in lines else lines)
+                                                   .encode("utf-8")).decode("ascii"),
                 }
                 # the MIME parts, and the links in a plain-text part
                 try:
