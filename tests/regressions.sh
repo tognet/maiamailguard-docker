@@ -11,12 +11,44 @@
 # with any more options given to it, handed over LMTP to the filter named in
 # $regression_filter (the first filter unless set); prints send-mail.py's
 # answer.
+# The sender is $regression_sender.
 regression_filter=$scan
+regression_sender=sender@example.net
 send_made() {
-    docker exec "$sink" sh -c 'kind=$1 subject=$2 to=$3 host=$4; shift 4
-                               python /make-mail.py --kind "$kind" --subject "$subject" --to "$to" "$@" >/tmp/regression.eml \
-                               && python /send-mail.py --host "$host" --to "$to" --raw /tmp/regression.eml' \
-        sh "$1" "$2" "$admin" "$regression_filter" "${@:3}" 2>&1 || true
+    docker exec "$sink" sh -c 'kind=$1 subject=$2 to=$3 host=$4 from=$5; shift 5
+                               python /make-mail.py --kind "$kind" --subject "$subject" --to "$to" --from "$from" "$@" \
+                                   >/tmp/regression.eml \
+                               && python /send-mail.py --host "$host" --to "$to" --from "$from" --raw /tmp/regression.eml' \
+        sh "$1" "$2" "$admin" "$regression_filter" "$regression_sender" "${@:3}" 2>&1 || true
+}
+# sink_header SUBJECT: the header of the message with that subject as the
+# test mail server received it, one line each (folded lines as they came).
+sink_header() {
+    docker logs "$sink" 2>/dev/null | docker exec -i "$sink" python -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        continue
+    if record.get("subject") == sys.argv[1]:
+        import base64
+        print(base64.b64decode(record.get("header_b64", "")).decode("utf-8", "replace"))' "$1"
+}
+admin_user_id=$(echo "SELECT maia_user_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+# wblist_add PATTERN W|B: adds a white- or blacklist entry for the administrator.
+wblist_add() {
+    sql <<SQL
+INSERT INTO mailaddr (email) VALUES ('$1');
+INSERT INTO wblist (rid, sid, wb) SELECT $admin_user_id, id, '$2' FROM mailaddr WHERE email = '$1';
+SQL
+}
+# wblist_remove PATTERN: takes it away again.
+wblist_remove() {
+    sql <<SQL
+DELETE FROM wblist WHERE rid = $admin_user_id AND sid IN (SELECT id FROM mailaddr WHERE email = '$1');
+DELETE FROM mailaddr WHERE email = '$1';
+SQL
 }
 # virus_names SUBJECT: the virus names recorded for the message, one per line.
 virus_names() {
@@ -266,13 +298,26 @@ $unrar = undef;
 # No 7-Zip: the image's 7-Zip would take ZIP, ARJ, tar and cpio archives
 # over from the decoders these tests are about.
 $sevenzip = undef;
+# SpamAssassin's report in an X-Spam-Report header field.
+$sa_spam_report_header = 1;
 CONF
+    # A rule whose description has letters beyond ASCII: SpamAssassin's
+    # report quotes it.
+    mkdir "$reg_dir/spamassassin"
+    cat >"$reg_dir/spamassassin/local.cf" <<'CF'
+header   MAIA_TEST_8BIT_REPORT Subject =~ /Maia regression 8-bit report/
+describe MAIA_TEST_8BIT_REPORT Größe, Ärger und Übermut: eine Beschreibung mit Umlauten
+score    MAIA_TEST_8BIT_REPORT 20
+CF
+    chmod 0755 "$reg_dir/spamassassin"
+    chmod 0644 "$reg_dir/spamassassin/local.cf"
     chmod 0755 "$reg_dir" "$reg_dir/scan"
     chmod 0644 "$reg_dir/scan/maiad.local.conf"
     docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
     docker run -d --name "$scan_reg" --network "$net" "${scan_env[@]}" \
         -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
-        -v "$reg_dir/scan:/etc/maia/scan" -v "$root/tests/regression-filter:/opt/maia-test:ro" \
+        -v "$reg_dir/scan:/etc/maia/scan" -v "$reg_dir/spamassassin:/etc/maia/spamassassin" \
+        -v "$root/tests/regression-filter:/opt/maia-test:ro" \
         "$SCAN_IMAGE" >/dev/null
     if wait_for_scan "$scan_reg"; then
         docker exec -d -u maia "$scan_reg" perl /opt/maia-test/daemon.pl
@@ -421,6 +466,52 @@ CONF
         else
             skipped "this Maia source's maiad cannot unpack ARJ without rar or unrar"
         fi
+        # SpamAssassin's report, 8-bit text and all, goes into X-Spam-Report
+        # with escapes for what is not ASCII, its lines kept; it used to
+        # become one encoded word labelled iso-8859-1, a line far over the
+        # 998 characters a header line may have. (Spam is let through for
+        # the administrator for this one, so that the header is seen.)
+        if maiad_has 'sanitize_str($spam_report,1)'; then
+            set_policy "spam_lover = 'Y'"
+            answer=$(send_made gtube "Maia regression 8-bit report")
+            set_policy "spam_lover = 'N'"
+            report=$(sink_header "Maia regression 8-bit report" | awk '/^X-Spam-Report:/{p=1; print; next} p && /^[ \t]/{print; next} {p=0}')
+            longest=$(sink_header "Maia regression 8-bit report" | awk '{ if (length($0) > n) n = length($0) } END { print n + 0 }')
+            if [ -n "$report" ] && ! grep -q -i '=?iso-8859-1?' <<<"$report" && [ "$longest" -le 998 ] \
+                    && grep -q 'MAIA_TEST_8BIT_REPORT' <<<"$report" && grep -q -F '\303' <<<"$report"; then
+                ok "SpamAssassin's report with 8-bit text goes into X-Spam-Report escaped, its lines kept (longest header line: $longest)"
+            else
+                fail "X-Spam-Report with 8-bit text: longest header line $longest; $(head -c 300 <<<"${report:-no X-Spam-Report}")"
+            fi
+        else
+            skipped "this Maia source's maiad puts SpamAssassin's report into X-Spam-Report as it is"
+        fi
+
+        # A white/blacklist pattern that a regular expression would take
+        # forever over (with \$child_timeout at 20 seconds, the message would
+        # be refused for now): maiad matches patterns without one.
+        if maiad_has 'sub maia_wildcard_match'; then
+            # Twelve a's and then a b, against forty a's and no b: as a
+            # regular expression (.*a.*a...ab.*), every way of placing the
+            # a's is tried before it fails, which takes far longer than the
+            # 20 seconds the message has.
+            slow_pattern='*a*a*a*a*a*a*a*a*a*a*a*ab*'
+            wblist_add "$slow_pattern" B
+            regression_sender=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@test.example
+            started=$(date +%s)
+            answer=$(send_made clean "Maia regression slow pattern")
+            took=$(( $(date +%s) - started ))
+            regression_sender=sender@example.net
+            wblist_remove "$slow_pattern"
+            if grep -q '^answer: 2' <<<"$answer" && [ "$took" -lt 15 ]; then
+                ok "a white/blacklist pattern that a regular expression would take forever over is matched at once (${took}s)"
+            else
+                fail "a white/blacklist pattern that a regular expression would take forever over: after ${took}s, ${answer:-no answer}"
+            fi
+        else
+            skipped "this Maia source's maiad matches white/blacklist patterns with a regular expression"
+        fi
+
         regression_filter=$scan
     else
         fail "the filter with the regression tests' settings did not come up"
@@ -429,3 +520,82 @@ CONF
     docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
     rm -rf "$reg_dir"
 fi
+
+# --- headers, white/blacklists, file types --------------------------------------------
+note "regressions: subjects, white/blacklists, file types, link tokens"
+# A subject in UTF-8 as it is, without RFC 2047 encoding, is stored as written.
+if maiad_has 'Header text that is not inside an RFC 2047 encoded word'; then
+    utf8_subject='Maia regression Größe ✓ unencoded'
+    send_made utf8-subject "$utf8_subject" >/dev/null
+    # compared as bytes, as the GB18030 test in tests/run.sh does
+    utf8_stored=$(case "$db_type" in
+            pgsql) echo "SELECT encode(convert_to(subject, 'UTF8'), 'hex') FROM maia_mail WHERE subject LIKE '%unencoded';" ;;
+            *)     echo "SELECT LOWER(HEX(subject)) FROM maia_mail WHERE subject LIKE '%unencoded';" ;;
+        esac | sql | tr -d '[:space:]')
+    utf8_want=$(printf '%s' "$utf8_subject" | od -An -tx1 | tr -d ' \n')
+    if [ "$utf8_stored" = "$utf8_want" ]; then
+        ok "a subject in UTF-8 without RFC 2047 encoding is stored as written"
+    else
+        fail "a subject in UTF-8 without RFC 2047 encoding is stored as '$utf8_stored', expected '$utf8_want'"
+    fi
+else
+    skipped "this Maia source's maiad does not decode subjects in 8-bit text without RFC 2047 encoding"
+fi
+
+# White/blacklist patterns with * and ? match as they always did.
+wblist_add 'white?@regress.example' W
+wblist_add '*@black.regress.example' B
+regression_sender=white7@regress.example
+send_made gtube "Maia regression whitelisted spam" >/dev/null
+regression_sender=someone@black.regress.example
+send_made clean "Maia regression blacklisted" >/dev/null
+regression_sender=white77@regress.example
+send_made gtube "Maia regression not whitelisted" >/dev/null
+regression_sender=sender@example.net
+wblist_remove 'white?@regress.example'
+wblist_remove '*@black.regress.example'
+if sink_subject "Maia regression whitelisted spam" && ! sink_subject "Maia regression blacklisted" \
+        && ! sink_subject "Maia regression not whitelisted" \
+        && [ "$(quarantined 'Maia regression not whitelisted' "'S','P'")" = 1 ]; then
+    ok "white/blacklist patterns with ? and * match as they should (white?@, *@black.)"
+else
+    fail "white/blacklist patterns: whitelisted spam delivered: $(sink_subject 'Maia regression whitelisted spam' && echo yes || echo no), blacklisted held: $(sink_subject 'Maia regression blacklisted' && echo no || echo yes), one letter too many held: $(quarantined 'Maia regression not whitelisted' "'S','P'")"
+fi
+
+# file(1)'s wording of today: a script that starts with #! is a text, not a
+# program to ban, and a Microsoft Cabinet archive is known as cab, which the
+# banned-file rules name.
+if maiad_has 'Microsoft Cabinet (file|archive)'; then
+    send_made script "Maia regression script" >/dev/null
+    send_made cab "Maia regression cabinet" >/dev/null
+    if sink_subject "Maia regression script" && [ "$(quarantined 'Maia regression script' "'F'")" = 0 ]; then
+        ok "a script that starts with #! is not banned as a program"
+    else
+        fail "a script that starts with #! is banned ($(quarantined 'Maia regression script' "'F'")) or not delivered"
+    fi
+    if [ "$(quarantined 'Maia regression cabinet' "'F'")" = 1 ] && ! sink_subject "Maia regression cabinet"; then
+        ok "a Microsoft Cabinet archive is known as one, and banned by the rule for cab"
+    else
+        fail "a Microsoft Cabinet archive is not banned by the rule for cab ($(quarantined 'Maia regression cabinet' "'F'"))"
+    fi
+else
+    skipped "this Maia source's maiad has the file-type map of 2005"
+fi
+
+# The links in the quarantine carry a token of 64 characters: a UUID and 32
+# random letters and digits. Each is different. (The tokens maiad made for
+# the messages of these tests; others were put in by the tests themselves.)
+tokens=$(echo "SELECT r.token FROM maia_mail_recipients r JOIN maia_mail m ON m.id = r.mail_id
+               WHERE m.subject LIKE 'Maia regression%';" | sql)
+token_count=$(grep -c . <<<"$tokens" || true)
+if [ "$token_count" -ge 15 ] && ! grep -v -q -E '^$|^[0-9A-Fa-f]{32}[A-Z0-9]{32}$' <<<"$tokens" \
+        && [ "$(sort -u <<<"$tokens" | grep -c .)" = "$token_count" ]; then
+    ok "the $token_count link tokens are 64 characters each, as they should be, and all different"
+else
+    fail "link tokens: $token_count, of which $(sort -u <<<"$tokens" | grep -c .) different; $(grep -v -E '^$|^[0-9A-Fa-f]{32}[A-Z0-9]{32}$' <<<"$tokens" | head -n 2 | od -c | head -n 4 | tr '\n' ' ')"
+fi
+
+# The messages above, whitelisted ones among them, all came from the test mail
+# server's address, and SpamAssassin's sender reputation (TxRep) has taken
+# note: it would pull the scores of what tests/run.sh sends next. Forgotten.
+echo "DELETE FROM txrep;" | sql
