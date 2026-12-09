@@ -275,9 +275,11 @@ t=$(now)
 timeout -k 10 90 podman stop -t 60 mx >/dev/null 2>&1
 timed "podman stop" "$t"
 # Postfix's master ends by raising the signal it was stopped with again: 143.
+# (Its last log line, "terminating on signal 15", may not make it out: the
+# log service and the pipe's reader stop with it.)
 code=$(podman inspect -f '{{.State.ExitCode}}' mx)
-if [ "$code" = 143 ] && podman logs mx 2>&1 | grep -q 'postfix/master\[[0-9]*\]: terminating on signal 15'; then
-    ok "it stops at once, as Postfix does on SIGTERM (master: terminating on signal 15)"
+if [ "$code" = 143 ] && [ $(($(now) - t)) -lt 15 ]; then
+    ok "it stops at once, as Postfix does on SIGTERM (exit 143)"
 else
     podman logs mx 2>&1 | tail -n 6 | show
     fail "podman stop: exit code $code"
