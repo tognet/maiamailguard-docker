@@ -185,6 +185,14 @@ class Handler(socketserver.StreamRequestHandler):
                             text = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
                             links += re.findall(r"https?://\S+", text)
                     record["text_links"] = links
+                    # the text of the plain-text and HTML parts, decoded, then
+                    # base64-encoded, so that a search of the record for a
+                    # link or a word does not find it in there
+                    for kind, name in (("plain", "text_b64"), ("html", "html_b64")):
+                        texts = [part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
+                                 for part in parsed.walk() if part.get_content_type() == "text/" + kind]
+                        if texts:
+                            record[name] = base64.b64encode("\n".join(texts)[:20000].encode("utf-8")).decode("ascii")
                 except Exception as error:  # the record is still worth having
                     record["parts_error"] = str(error)
                 with PRINT_LOCK:
