@@ -118,8 +118,12 @@ podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
 # --- the database, and a mail server to send to ---------------------------------------------
 podman network create "$net" >/dev/null
 podman volume create maia-cron-test-db >/dev/null
+# The starting values (the admin address, the server mail is handed back
+# to) are written when the schema is first loaded, as in tests/run.sh.
 podman run -d --name db --network "$net" -v maia-cron-test-db:/var/lib/mysql \
-    -e MAIA_DB_PASSWORD="$pass" "$db_image" >/dev/null
+    -e MAIA_DB_PASSWORD="$pass" -e MAIA_ADMIN_EMAIL=maia@example.com \
+    -e MAIA_BASE_URL=https://mail.example.com/mail/ \
+    -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 "$db_image" >/dev/null
 mkdir -p "$work/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/certs/ca.key" -out "$work/certs/ca.crt" \
     -subj "/CN=Maia test CA" -days 2 2>/dev/null
@@ -169,14 +173,15 @@ if cron maia-mail-check --send cron-starttls@example.net </dev/null >"$work/mail
         && sink_saw cron-starttls@example.net starttls '"maia"'; then
     ok "maia-mail-check --send: arrived over STARTTLS, with the login"
 else
-    tail -n 10 "$work/mail.log" | show; tail -n 5 "$work/sink.err" | show
+    grep -E 'PROBLEM|maia-mail-check:' "$work/mail.log" | show; tail -n 5 "$work/mail.log" | show
+    tail -n 5 "$work/sink.err" | show
     fail "maia-mail-check --send over STARTTLS"
 fi
 if cron -e MAIA_SMTP_SECURITY=ssl -e MAIA_SMTP_PORT=2465 -- maia-mail-check --send cron-ssl@example.net \
         </dev/null >"$work/mail.log" 2>&1 && sink_saw cron-ssl@example.net ssl '"maia"'; then
     ok "and over SSL, with the login"
 else
-    tail -n 10 "$work/mail.log" | show
+    grep -E 'PROBLEM|maia-mail-check:' "$work/mail.log" | show; tail -n 5 "$work/mail.log" | show
     fail "maia-mail-check --send over SSL"
 fi
 

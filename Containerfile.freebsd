@@ -285,7 +285,8 @@ RUN set -eux; \
     # With the module loaded, Perl has a decoder for GB18030.
     perl -MEncode -MEncode::HanExtra -e 'Encode::find_encoding("gb18030") or die "no GB18030 decoder\n"'; \
     perl -I/usr/local/lib/maia -MMaiaMail -e 1; \
-    command -v sa-learn; \
+    # maia.conf's $sa_learn (maiadbtool.pl --expire-bayes runs it) is there.
+    test -x "$(perl -I/usr/local/lib/maia -MMaiaDocker=sa_learn -e 'print sa_learn()')"; \
     spamassassin -V
 
 # One script of this image's own beside upstream's: the weekly clean-up of

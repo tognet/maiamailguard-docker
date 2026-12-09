@@ -21,7 +21,7 @@ use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                  local_file host_path key_file_copy spamassassin_etc);
+                  local_file host_path key_file_copy spamassassin_etc sa_learn);
 
 my $filter     = grep { $_ eq '--filter' } @ARGV;
 my $folder     = $filter ? 'scan' : 'cron';
@@ -73,7 +73,7 @@ my %set = (
     username               => perl_quote($db_user),
     password               => perl_quote($db_pass),
     script_dir             => perl_quote('/var/lib/maia/scripts'),
-    sa_learn               => perl_quote('/usr/bin/sa-learn'),
+    sa_learn               => perl_quote(sa_learn()),
     address_rewriting_type => env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0),
     routing_domain         => perl_quote(env_value('MAIA_ROUTING_DOMAIN', '')),
     auth_method            => perl_quote(env_value('MAIA_AUTH_METHOD', 'internal')),
