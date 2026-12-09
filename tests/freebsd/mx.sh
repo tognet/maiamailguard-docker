@@ -126,7 +126,7 @@ podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
 
 # --- 2 ------------------------------------------------------------------------------------
 note "2. What this Postfix can read"
-lookups=$(podman run --rm --entrypoint postconf "$image" -m | tr '\n' ' ')
+lookups=$(podman run --rm --entrypoint sh "$image" -c 'd=$(mktemp -d); : >"$d/main.cf"; postconf -c "$d" -m' | tr '\n' ' ')
 echo "     lookup tables: $lookups"
 out=$(timeout -k 5 60 podman run --rm -e MAIA_DB_TYPE=pgsql -e MAIA_DB_HOST=db -e MAIA_DB_PASSWORD=x \
     -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_DELIVER_HOST=mail.example.com "$image" true 2>&1)
@@ -274,9 +274,14 @@ fi
 t=$(now)
 timeout -k 10 90 podman stop -t 60 mx >/dev/null 2>&1
 timed "podman stop" "$t"
+# Postfix's master ends by raising the signal it was stopped with again: 143.
 code=$(podman inspect -f '{{.State.ExitCode}}' mx)
-[ "$code" = 0 ] && ok "it stops cleanly (exit 0)" \
-    || { podman logs mx 2>&1 | tail -n 6 | show; fail "podman stop: exit code $code"; }
+if [ "$code" = 143 ] && podman logs mx 2>&1 | grep -q 'postfix/master\[[0-9]*\]: terminating on signal 15'; then
+    ok "it stops at once, as Postfix does on SIGTERM (master: terminating on signal 15)"
+else
+    podman logs mx 2>&1 | tail -n 6 | show
+    fail "podman stop: exit code $code"
+fi
 podman rm -f -v mx scan >/dev/null 2>&1
 
 # --- 6 ------------------------------------------------------------------------------------
@@ -305,7 +310,12 @@ else
     fail "podman compose up -d"
 fi
 cid=$(podman ps -q --filter label=com.docker.compose.service=maia-mx | head -n 1)
-banner() { printf 'QUIT\r\n' | nc -w 5 127.0.0.1 2025 2>/dev/null | grep -q '^220 mx.example.com ESMTP'; }
+# The greeting, read before saying anything (Postfix refuses a client that
+# talks first).
+banner() {
+    python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 2025), 5); s.settimeout(10); print(s.recv(200).decode(errors="replace"))' 2>/dev/null \
+        | grep -q '^220 mx.example.com ESMTP'
+}
 if [ -n "$cid" ] && wait_until 90 banner; then
     timed "Compose, until port 25 answered on MAIA_MX_LISTEN" "$t"
     ok "under Compose, maia-mx answers on MAIA_MX_LISTEN (127.0.0.1:2025) with its banner"

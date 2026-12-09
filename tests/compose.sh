@@ -651,6 +651,10 @@ if reachable "$address" 3306; then ok "the database is published on $address:330
 if reachable 127.0.0.1 3306; then fail "the database is also published on 127.0.0.1"; else ok "and on no other address"; fi
 
 compose "$a" exec -T maia-cron maia-cron-run maiadbtool.pl --add-domain example.com || fail "maiadbtool.pl --add-domain"
+# Host b's mail server writes its configuration when it starts, which may
+# not have finished yet.
+mx_configured() { compose "$b" exec -T maia-mx test -f /etc/postfix/main.cf 2>/dev/null; }
+wait_until 60 mx_configured || true
 found=$(relay_lookup "$b" example.com || true)
 if [ "$found" = 1 ]; then
     ok "the mail server on host b finds the domain in the database on host a"
