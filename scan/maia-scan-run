@@ -167,7 +167,7 @@ fi
 
 # --- clamd ---------------------------------------------------------------------------
 rm -f /run/clamav/clamd.ctl
-clamd --config-file=/etc/clamav/clamd.conf &
+clamd --config-file="$MAIA_CLAMAV_ETC/clamd.conf" &
 clamd_pid=$!
 pids+=("$clamd_pid")
 log "waiting for clamd to load the virus signatures"
