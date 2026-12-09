@@ -274,14 +274,20 @@ case "$MAIA_DB_NAME$MAIA_DB_USER" in
 esac
 map_type=$MAIA_DB_TYPE
 # The Linux image's Postfix has MySQL and PostgreSQL lookup tables; FreeBSD's
-# package has MySQL's only.
+# has one of the two.
 # (postconf wants a main.cf to read, and there may be none yet.)
 types_dir=$(mktemp -d)
 : >"$types_dir/main.cf"
 lookup_types=$(postconf -c "$types_dir" -m)
 rm -rf "$types_dir"
-printf '%s\n' "$lookup_types" | grep -qx "$map_type" \
-    || die "this Postfix cannot read a $map_type database (it reads: $(printf '%s\n' "$lookup_types" | grep -x -e mysql -e pgsql | tr '\n' ' ')); MAIA_DB_TYPE is $MAIA_DB_TYPE"
+if ! printf '%s\n' "$lookup_types" | grep -qx "$map_type"; then
+    # The FreeBSD image is built for one kind of database (MAIA_DB_TYPE when
+    # it was built) and says which.
+    if [ -r /usr/share/maia/mx-db-type ]; then
+        die "MAIA_DB_TYPE is $MAIA_DB_TYPE, but this maia-mx was built for $(cat /usr/share/maia/mx-db-type): build it again with the MAIA_DB_TYPE of your .env (docker compose build maia-mx)"
+    fi
+    die "this Postfix cannot read a $map_type database (it reads: $(printf '%s\n' "$lookup_types" | grep -x -e mysql -e pgsql | tr '\n' ' ')); MAIA_DB_TYPE is $MAIA_DB_TYPE"
+fi
 write_map "$conf/maia-relay-domains.cf" \
     "SELECT 1 FROM maia_domains WHERE domain = '@%s'"
 # ':' (Maia's default) and an empty Transport mean "no special route".

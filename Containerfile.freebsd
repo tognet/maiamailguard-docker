@@ -6,7 +6,8 @@
 #
 #   base             FreeBSD, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
-#   ├─ maia-mx       the inbound mail server: Postfix, with MySQL lookups
+#   ├─ maia-mx       the inbound mail server: Postfix, with MySQL or PostgreSQL
+#   │                lookups (MAIA_DB_TYPE, when it is built)
 #   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5
 #   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
@@ -237,19 +238,29 @@ ENTRYPOINT ["maia-database-entrypoint"]
 # ---------------------------------------------------------------------------
 FROM base AS maia-mx
 
-# Postfix with MySQL lookup tables (FreeBSD's postfix-mysql package), for
-# reading Maia's list of domains from MariaDB. FreeBSD has no Postfix package
-# with both MySQL and PostgreSQL lookups: on FreeBSD the mail server works
-# with MAIA_DB_TYPE=mysql only. The configuration is written at container
-# start (maia-mx-configure).
+# The database Maia's list of domains is read from: mysql (MariaDB or MySQL)
+# or pgsql (PostgreSQL). FreeBSD packages Postfix with one kind of database
+# lookup each, postfix-mysql or postfix-pgsql, which cannot be installed side
+# by side, so this image is built for one: compose.freebsd.yaml passes the
+# MAIA_DB_TYPE of your .env. The configuration is written at container start
+# (maia-mx-configure).
+ARG MAIA_DB_TYPE=mysql
+
 RUN set -eux; \
-    pkg install -y postfix-mysql; \
+    case "${MAIA_DB_TYPE}" in \
+        mysql) client='^mysql[0-9]+-client$' ;; \
+        pgsql) client='^postgresql[0-9]+-client$' ;; \
+        *) echo "maia: MAIA_DB_TYPE must be mysql or pgsql, not '${MAIA_DB_TYPE}'" >&2; exit 1 ;; \
+    esac; \
+    pkg install -y "postfix-${MAIA_DB_TYPE}"; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
-    pkg query '%n-%v' postfix-mysql | sed 's/^/package: /'; \
-    # The MySQL client library Postfix's lookups use (MariaDB's server
-    # speaks the same protocol).
-    pkg query -x '%n-%v' '^mysql[0-9]+-client$' | sed 's/^/package: /'; \
+    pkg query '%n-%v' "postfix-${MAIA_DB_TYPE}" | sed 's/^/package: /'; \
+    # The client library Postfix's lookups use (MariaDB's server speaks
+    # MySQL's protocol).
+    pkg query -x '%n-%v' "$client" | sed 's/^/package: /'; \
+    # Which database this image reads, for maia-mx-configure to check.
+    echo "${MAIA_DB_TYPE}" >/usr/share/maia/mx-db-type; \
     # The package's master.cf as shipped; maia-mx-configure starts from it.
     master=/usr/local/etc/postfix/master.cf; \
     [ -f "$master" ] || master=/usr/local/etc/postfix/master.cf.sample; \
@@ -274,7 +285,7 @@ RUN set -eux; \
     postfix check; \
     postconf -n >/dev/null; \
     postconf -M >/dev/null; \
-    for type in mysql texthash proxy; do \
+    for type in "${MAIA_DB_TYPE}" texthash proxy; do \
         postconf -m | grep -qx "$type"; \
     done; \
     [ "$(postconf -h data_directory)" = /var/lib/postfix ]; \

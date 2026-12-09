@@ -4,7 +4,8 @@ name: freebsd
 # prepares a fresh FreeBSD host, the base stage builds, and the start-up
 # helpers, the health-check service and Docker Compose through Podman work
 # there (tests/freebsd/groundwork.sh); then each image is built and tested
-# (tests/freebsd/database.sh, cron.sh, web.sh, scan.sh and mx.sh).
+# (tests/freebsd/database.sh, cron.sh, web.sh, scan.sh and mx.sh), and all of
+# them with a PostgreSQL database of your own (pgsql.sh).
 #
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
@@ -64,7 +65,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The tests take about half an hour; each has a time limit of its own (see
     # the run step), and together they stay under this one.
-    timeout-minutes: 120
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
@@ -111,7 +112,7 @@ jobs:
           # the limit.
           run: |
             failed=""
-            for test in groundwork:20 database:15 cron:15 web:20 scan:20 mx:20; do
+            for test in groundwork:20 database:15 cron:15 web:20 scan:20 mx:20 pgsql:25; do
               name=${test%%:*}; minutes=${test#*:}
               timeout --foreground -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
                 status=$?
