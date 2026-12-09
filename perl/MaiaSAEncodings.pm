@@ -9,7 +9,8 @@
 # module on demand for the subjects it stores; this makes SpamAssassin see the
 # same text, in maiad and in maia-cron's learning alike.
 #
-# Loaded from /etc/spamassassin/maia-encodings.pre.
+# Loaded from maia-encodings.pre in SpamAssassin's folder (/etc/spamassassin
+# on Linux, /usr/local/etc/mail/spamassassin on FreeBSD).
 package Maia::SpamAssassin::Encodings;
 
 use strict;
