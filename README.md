@@ -1214,6 +1214,39 @@ changed later under System Configuration in the web interface.
 | `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
 | `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
+### A PostgreSQL database of the older layout
+
+A PostgreSQL database made from an older Maia schema may keep the mail and
+the addresses in `text` columns, where the current schema has `bytea`.
+There, mail with raw 8-bit text is garbled in the viewer and when released,
+and mail stored encrypted can not be read. `maiadbtool.pl` tells you which
+layout you have, and changes nothing:
+
+```sh
+docker compose exec maia-cron maia-cron-run maiadbtool.pl --check-pg-layout
+```
+
+It also upgrades the database to the current layout:
+
+1. Make a backup of the database, and deal with any problems the check
+   lists.
+2. Stop every filter that uses the database: `docker compose stop maia-scan`
+   on each host. A filter left running would go on storing mail the old way.
+3. Upgrade:
+
+   ```sh
+   docker compose exec maia-cron maia-cron-run maiadbtool.pl --upgrade-pg-layout
+   ```
+
+   It converts the columns in one transaction. If anything fails, nothing
+   is changed, and it says why.
+4. Start the filters again: `docker compose start maia-scan`.
+
+Mail with raw 8-bit text stored before the upgrade reads back as it was
+sent afterwards. Mail stored encrypted before it was cut short when it was
+stored, and stays unreadable. `docs/postgresql-text-layout.txt` in the Maia
+source has the details.
+
 **Building**
 
 ### On FreeBSD
