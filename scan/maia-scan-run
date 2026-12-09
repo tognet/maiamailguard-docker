@@ -277,7 +277,7 @@ maiad_left() {
             # (MAIA_SCAN_MEMORY), the kernel is to pick one of these processes
             # and not clamd, whose loss would take the whole filter down.
             # (Linux only: FreeBSD has nothing like it, and this does nothing.)
-            echo 700 >/proc/self/oom_score_adj 2>/dev/null || true
+            { echo 700 >/proc/self/oom_score_adj; } 2>/dev/null || true
             exec /usr/local/sbin/maiad foreground 2>&3
         ) &
         echo "$!" >"$maiad_pid_file"
