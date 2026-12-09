@@ -244,12 +244,23 @@ podman logs scan 2>&1 | grep -i -E 'Blocked|Passed|INFECTED|SPAM' | tail -n 4 | 
 
 # --- 4 ------------------------------------------------------------------------------------
 note "4. Memory limit; SpamAssassin's rule updates"
-limits=$(podman exec scan sh -c '. /usr/local/lib/maia/platform.sh; for p in $(maia_pids_of maiad); do procstat -l "$p" | awk "\$2 == \"vmemoryuse\" { print \$3 }"; done' 2>&1)
-echo "     vmemoryuse of each maiad process: $(echo "$limits" | tr '\n' ' ')"
-if [ -n "$limits" ] && ! echo "$limits" | grep -v -q -x '1073741824'; then
-    ok "every maiad process is limited to 1G of memory (MAIA_SCAN_TASK_MEMORY)"
+# procstat -l prints the limit in its own units: a process given 1G with
+# ulimit, as maia-scan-run does, shows what to expect.
+limits=$(podman exec -i scan sh -s <<'EOF'
+. /usr/local/lib/maia/platform.sh
+vm() { awk '$3 == "vmemoryuse" { print $4 $5 }'; }
+echo "expected $(bash -c 'ulimit -v 1048576; exec procstat -l $$' | vm)"
+for p in $(maia_pids_of maiad); do echo "maiad $p $(procstat -l "$p" | vm)"; done
+EOF
+)
+echo "$limits" | show
+expected=$(echo "$limits" | awk '$1 == "expected" { print $2 }')
+count=$(echo "$limits" | awk '$1 == "maiad"' | wc -l | tr -d ' ')
+others=$(echo "$limits" | awk -v want="$expected" '$1 == "maiad" && $3 != want' | wc -l | tr -d ' ')
+if [ -n "$expected" ] && [ "$count" -gt 0 ] && [ "$others" = 0 ]; then
+    ok "every maiad process ($count) is limited to 1G of memory, $expected (MAIA_SCAN_TASK_MEMORY)"
 else
-    fail "maiad's memory limit: $limits"
+    fail "maiad's memory limit: $count processes, $others not at $expected"
 fi
 if [ "$(podman exec scan readlink /var/db/spamassassin)" = /var/lib/spamassassin ] \
         && podman exec scan sh -c 'ls -d /var/lib/spamassassin/*/updates_spamassassin_org' >/dev/null 2>&1; then

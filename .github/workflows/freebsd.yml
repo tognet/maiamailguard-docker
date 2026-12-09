@@ -85,7 +85,7 @@ jobs:
           # the limit.
           run: |
             failed=""
-            for test in groundwork:30 scan:30; do
+            for test in groundwork:30 database:20 cron:25 web:30 scan:30; do
               name=${test%%:*}; minutes=${test#*:}
               timeout --foreground -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
                 status=$?
