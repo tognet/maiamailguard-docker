@@ -7,12 +7,14 @@
 # the fix it tests, and is skipped otherwise (a failure under
 # MAIA_TESTS_STRICT=1). The messages are made by tests/make-mail.py.
 
-# send_made KIND SUBJECT: a message of that kind from make-mail.py, handed to
-# the first filter over LMTP; prints send-mail.py's answer.
+# send_made KIND SUBJECT [OPTION...]: a message of that kind from make-mail.py,
+# with any more options given to it, handed to the first filter over LMTP;
+# prints send-mail.py's answer.
 send_made() {
-    docker exec "$sink" sh -c 'python /make-mail.py --kind "$1" --subject "$2" --to "$3" >/tmp/regression.eml \
-                               && python /send-mail.py --host "$4" --to "$3" --raw /tmp/regression.eml' \
-        sh "$1" "$2" "$admin" "$scan" 2>&1 || true
+    docker exec "$sink" sh -c 'kind=$1 subject=$2 to=$3 host=$4; shift 4
+                               python /make-mail.py --kind "$kind" --subject "$subject" --to "$to" "$@" >/tmp/regression.eml \
+                               && python /send-mail.py --host "$host" --to "$to" --raw /tmp/regression.eml' \
+        sh "$1" "$2" "$admin" "$scan" "${@:3}" 2>&1 || true
 }
 # virus_names SUBJECT: the virus names recorded for the message, one per line.
 virus_names() {
@@ -144,4 +146,80 @@ if maiad_has 'an item which merely could not be scanned is always kept'; then
     set_policy "bypass_virus_checks = 'N'"
 else
     skipped "this Maia source's maiad does not keep unscannable mail for a recipient who discards viruses"
+fi
+
+# --- every kind of archive reaches the virus scanner -----------------------------------
+# The test marker (make-mail.py) sits where only a scanner handed the right
+# file sees it; clamd reports it as Maia-Test-Marker. Each message has to end
+# up in the virus quarantine under that name, and not be delivered.
+note "regressions: archives reach the virus scanner"
+# found SUBJECT NAME ANSWER WHAT: the ok or fail line for one of these.
+found() {
+    if quarantined_as "$1" "$2" "$3"; then ok "$4 is found"; else fail "$4 is not found"; fi
+}
+# A RAR archive: maiad read only the listing of unrar 3 and 4. With a later
+# unrar it found no members, and the archive was dropped from what the
+# scanner is given.
+if maiad_has 'sub do_unrar_members'; then
+    docker exec "$scan" cat /usr/share/maia/selftest/rar-member.rar \
+        | docker exec -i "$sink" sh -c 'cat >/tmp/rar-member.rar'
+    answer=$(send_made attachment "Maia regression RAR" --attach /tmp/rar-member.rar --filename test.rar)
+    found "Maia regression RAR" Maia-Selftest-Rar-Member "$answer" "a file inside a RAR archive"
+else
+    skipped "this Maia source's maiad does not read the listing of current unrar versions"
+fi
+# Two ZIP archives joined into one file: Archive::Zip sees the last one only.
+# The archive is now handed to the scanner along with what was taken out of it.
+if maiad_has 'two archives joined into one file Archive::Zip'; then
+    answer=$(send_made joined-zip "Maia regression joined ZIP")
+    found "Maia regression joined ZIP" Maia-Test-Marker "$answer" "a file in the first of two joined ZIP archives"
+else
+    skipped "this Maia source's maiad does not hand a ZIP archive to the scanner with its members"
+fi
+# TNEF (winmail.dat): an attachment can be carried in the Attachment
+# attribute rather than in AttachData, and was left out.
+if maiad_has 'for my $attr_name (qw(AttachData Attachment))'; then
+    answer=$(send_made tnef "Maia regression TNEF")
+    found "Maia regression TNEF" Maia-Test-Marker "$answer" "an attachment carried in a TNEF Attachment attribute"
+else
+    skipped "this Maia source's maiad does not unpack the Attachment attribute of TNEF"
+fi
+# The preamble of a multipart message, which no MIME part holds: only the
+# message as a whole, handed to the scanner (@keep_decoded_original_maps
+# with MAIL), shows it.
+if docker exec "$scan" grep -q "^ *qr'\^MAIL\$'" /etc/maia/maiad.conf; then
+    answer=$(send_made preamble "Maia regression preamble")
+    found "Maia regression preamble" Maia-Test-Marker "$answer" "text in the preamble of a multipart message"
+else
+    skipped "this Maia source's maiad.conf does not hand the whole message to the virus scanner"
+fi
+# ARJ: maiad unpacks it with arj. ClamAV opens ARJ itself too, so what is
+# checked here is that maiad did not fail at it.
+arj_archive=$(mktemp)
+docker exec "$sink" python /make-mail.py --kind marker-file --to x \
+    | docker exec -i "$scan" sh -c 'd=$(mktemp -d) && cd "$d" && cat >marker.txt && arj a -y -m1 test.arj marker.txt >/dev/null && cat test.arj; rm -rf "$d"' \
+    >"$arj_archive" || true
+docker exec -i "$sink" sh -c 'cat >/tmp/test.arj' <"$arj_archive"
+rm -f "$arj_archive"
+scan_log_before=$(docker logs "$scan" 2>&1 | wc -l)
+answer=$(send_made attachment "Maia regression ARJ" --attach /tmp/test.arj --filename test.arj)
+found "Maia regression ARJ" Maia-Test-Marker "$answer" "a file inside an ARJ archive"
+arj_log=$(docker logs "$scan" 2>&1 | tail -n +"$((scan_log_before + 1))")
+if grep -q -i -e 'Decoding of .* failed' -e 'do_unarj' <<<"$arj_log"; then
+    fail "maiad failed to unpack the ARJ archive: $(grep -i -e 'Decoding of .* failed' -e 'do_unarj' <<<"$arj_log" | head -n 2 | cut -c1-200)"
+else
+    ok "maiad unpacked the ARJ archive without an error"
+fi
+# tar and cpio archives whose members are named ../../.. and /tmp/...:
+# unpacked, the marker inside is found, and nothing lands outside maiad's
+# temporary directory.
+for archive_kind in tar cpio; do
+    answer=$(send_made "$archive_kind-escape" "Maia regression $archive_kind escape")
+    found "Maia regression $archive_kind escape" Maia-Test-Marker "$answer" "a file in a $archive_kind archive with members named ../ and /tmp/"
+done
+escaped=$(docker exec "$scan" sh -c 'find / -xdev -name "*maia-escape*" ! -path "/var/lib/maia/tmp/*" 2>/dev/null' || true)
+if [ -z "$escaped" ]; then
+    ok "no member of those archives was written outside maiad's temporary directory"
+else
+    fail "members were written outside maiad's temporary directory: $(tr '\n' ' ' <<<"$escaped")"
 fi
