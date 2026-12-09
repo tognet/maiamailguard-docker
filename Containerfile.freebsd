@@ -546,7 +546,10 @@ ARG MAIA_CLAMAV_RAR
 # The second list is helpful but not required: a package FreeBSD does not have
 # is reported and skipped.
 RUN set -eux; \
+    # Pyzor's package is named for the Python it is built for (py311-pyzor).
+    pkg update -q; \
     pyzor=$(pkg rquery -g '%n' 'py3*-pyzor' | sort -V | tail -n 1); \
+    [ -n "$pyzor" ]; \
     pkg install -y \
         p5-MIME-Tools p5-Net-Server p5-Archive-Zip p5-Convert-TNEF p5-Convert-UUlib \
         p5-Unix-Syslog p5-Mail-SPF p5-Mail-DKIM p5-Net-CIDR-Lite p5-Encode-Detect \
