@@ -73,12 +73,18 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS base
 ARG MAIA_REPO
 ARG MAIA_REF
 
+# Packages from FreeBSD's latest branch, not the quarterly one, in this
+# image and every image built on it.
+COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+
 # bash for the entrypoints written in it, Perl for Maia. Both live under
 # /usr/local on FreeBSD; the links let the scripts name them as they do on
 # Linux (#!/bin/bash, #!/usr/bin/perl), Maia's own scripts included. /run is
 # where the scripts keep sockets, PID files and the key copy, as on Linux.
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
+    pkg -vv | grep -q '/latest"'; \
     pkg install -y bash perl5; \
     # Neither the downloaded packages nor the repository's catalogue are
     # needed in an image; pkg fetches the catalogue again when it runs.
@@ -129,8 +135,12 @@ ARG DBD_MYSQL_REPO
 ARG DBD_MYSQL_REF
 ARG DBD_MYSQL_VERSION
 
+# The same packages as the images it builds for.
+COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    pkg -vv | grep -q '/latest"'; \
     pkg install -y perl5 p5-DBI p5-Devel-CheckLib "${MARIADB_PKG}-client"; \
     mkdir -p /src /out; \
     fetch -q -o /tmp/dbd-mysql.tar.gz "${DBD_MYSQL_REPO}/archive/${DBD_MYSQL_REF}.tar.gz"; \
@@ -234,12 +244,8 @@ ARG SMOKE_TEST=fail
 
 # The PHP extensions are those Debian's PHP packages hold or build in, and
 # mcrypt: the web interface decrypts mail that maiad stored encrypted
-# (MAIA_KEY_FILE) with it. FreeBSD renamed mcrypt's package from
-# phpNN-pecl-mcrypt (1.0.7) to phpNN-mcrypt (1.0.9) in November 2026; the
-# quarterly branch has the old name until its next branch, in January 2027.
+# (MAIA_KEY_FILE) with it.
 RUN set -eux; \
-    mcrypt="${PHP_PKG}-mcrypt"; \
-    [ -n "$(pkg rquery '%n' "$mcrypt" 2>/dev/null)" ] || mcrypt="${PHP_PKG}-pecl-mcrypt"; \
     pkg install -y apache24 "mod_${PHP_PKG}" "${PHP_PKG}" \
         "${PHP_PKG}-pdo_mysql" "${PHP_PKG}-mysqli" "${PHP_PKG}-pdo_pgsql" "${PHP_PKG}-pgsql" \
         "${PHP_PKG}-mbstring" "${PHP_PKG}-bcmath" "${PHP_PKG}-gd" "${PHP_PKG}-ldap" \
@@ -247,7 +253,7 @@ RUN set -eux; \
         "${PHP_PKG}-xmlreader" "${PHP_PKG}-xmlwriter" \
         "${PHP_PKG}-session" "${PHP_PKG}-ctype" "${PHP_PKG}-iconv" "${PHP_PKG}-filter" \
         "${PHP_PKG}-tokenizer" "${PHP_PKG}-fileinfo" "${PHP_PKG}-zlib" \
-        "$mcrypt" \
+        "${PHP_PKG}-mcrypt" \
         "${PHP_PKG}-pear-Mail_Mime" "${PHP_PKG}-pear-Mail_mimeDecode" "${PHP_PKG}-pear-Pager" \
         "${PHP_PKG}-pear-Net_Socket" "${PHP_PKG}-pear-Net_SMTP" "${PHP_PKG}-pear-Net_POP3" \
         "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear" \
@@ -262,7 +268,7 @@ RUN set -eux; \
     [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
     pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
         | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
-    pkg query '%n-%v' apache24 "${PHP_PKG}" "$mcrypt" "smarty3-${PHP_PKG}" \
+    pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
     echo "package: pear Log-$(pear list | awk '$1 == "Log" { print $2 }')"; \
     php -v; \
