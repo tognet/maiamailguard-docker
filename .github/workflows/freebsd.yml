@@ -88,6 +88,19 @@ jobs:
         with:
           release: ${{ matrix.release }}
           copyback: false
+          # The machine's root is UFS: without ZFS, Podman keeps images as
+          # plain directories and copies the whole tree at every build step,
+          # which made the builds slow and filled the runner's disk. A pool in
+          # a file, with a dataset at /var/db/containers, which host-setup.sh
+          # then uses; its cache kept small, to leave memory for the tests.
+          prepare: |
+            kldload -n zfs
+            sysctl vfs.zfs.arc_max=1073741824 >/dev/null || true
+            df -h /
+            truncate -s 60G /var/tmp/maia-ci.zpool
+            zpool create -O mountpoint=none -O compression=lz4 maiaci /var/tmp/maia-ci.zpool
+            zfs create -o mountpoint=/var/db/containers maiaci/containers
+            zfs list maiaci/containers
           # The action runs this with "sh -e": a failing test must not stop
           # the ones after it. Each test has a time limit, in minutes: a hang
           # ends that test, its output so far is in the log, and the others

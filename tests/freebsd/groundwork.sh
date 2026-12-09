@@ -63,6 +63,15 @@ check "Podman's API socket is there" test -S /var/run/podman/podman.sock
 check "podman, podman_service and maia_healthchecks start at boot" sh -c '[ "$(sysrc -n podman_enable podman_service_enable maia_healthchecks_enable | tr "\n" " ")" = "YES YES YES " ]'
 check "maia_healthchecks is running" service maia_healthchecks status
 check "dnsmasq, which cni-dnsname runs, is installed" pkg info -e dnsmasq
+# Podman's images: in ZFS when a dataset is mounted at /var/db/containers
+# (the workflow gives this machine one), in plain directories otherwise.
+driver=$(podman info --format '{{.Store.GraphDriverName}}' 2>/dev/null)
+if zfs list -H -o mountpoint 2>/dev/null | grep -q -x /var/db/containers; then want=zfs; else want=vfs; fi
+if [ "$driver" = "$want" ]; then
+    ok "Podman keeps its images with the $driver driver"
+else
+    fail "Podman's storage driver is '$driver', not $want"
+fi
 # What rc.d's services are started with, and what Podman's API service has.
 grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -e command -e _cmd -e daemon | show
 # (Read a few times: just after the service starts, procstat sometimes
