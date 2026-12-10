@@ -136,7 +136,7 @@ t=$(now)
 if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
-    grep -e '^bash ' -e '^perl ' -e '^maia: base system' "$work/build.log" | show
+    grep -e '^bash ' -e '^perl ' -e '^locale ' -e '^maia: ' "$work/build.log" | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
     grep '^size: ' "$work/build.log" | sed 's/^size: //' | show
 else

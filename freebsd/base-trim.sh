@@ -22,6 +22,10 @@ while read -r name; do
     fi
 done <"$list"
 
+for name in $want; do
+    echo "maia: $name: needed by: $(p query '%rn' "$name" | tr '\n' ' ')"
+done
+
 # Drop what something outside the list depends on, until nothing changes:
 # a package kept keeps what it depends on in turn.
 changed=1
