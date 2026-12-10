@@ -41,7 +41,7 @@ export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
 make_host() {
     local dir=$work/$1
     mkdir -p "$dir"
-    cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
+    cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$root/compose.freebsd.yaml" "$dir/"
     if [ -n "${2:-}" ]; then
         cp "$2" "$dir/.env"
         printf '\nMAIA_DIR=%s\n' "$dir/opt-maia" >>"$dir/.env"
@@ -217,6 +217,57 @@ if [ "$got" = "maia-cron= maia-database= maia-mx=192.0.2.53,192.0.2.54 maia-scan
     ok "Docker Compose gives the named resolvers to maia-scan and maia-mx, and to no other container"
 else
     fail "dns: in Docker Compose's configuration: $got"
+fi
+
+# The same on FreeBSD (MAIA_SETUP_OS stands in for it): COMPOSE_FILE names
+# compose.freebsd.yaml and no compose.dns.yaml. There the filter and the mail
+# server read MAIA_DNS_RESOLVERS from .env themselves (maia-mx through dnsmasq
+# of its own, which keeps the other containers' names); a compose.dns.yaml an
+# earlier maia-setup wrote is taken away.
+dir=$(make_host check-dns-freebsd)
+mkdir -p "$dir/opt-maia"
+printf '%s\n' '# Written by maia-setup from MAIA_DNS_RESOLVERS in .env; it is replaced at' 'services: {}' \
+    >"$dir/opt-maia/compose.dns.yaml"
+if out=$(MAIA_SETUP_OS=FreeBSD setup_host "$dir" COMPOSE_PROFILES=database,mx,scan,web,cron MAIA_MX_HOSTNAME=mx1.example.com \
+        MAIA_DELIVER_HOST=mail.example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
+        "MAIA_DNS_RESOLVERS=192.0.2.53 192.0.2.54" 2>&1); then
+    if echo "$out" | grep -q "cd $dir && podman compose up -d --build"; then
+        ok "on FreeBSD, maia-setup tells you to start Maia with podman compose"
+    else
+        fail "on FreeBSD, maia-setup does not say podman compose"
+    fi
+    if [ ! -e "$dir/opt-maia/compose.dns.yaml" ] && echo "$out" | grep -q 'read the resolvers from .env'; then
+        ok "on FreeBSD, an earlier compose.dns.yaml is taken away, and maia-setup says why"
+    else
+        fail "on FreeBSD, compose.dns.yaml is still there, or maia-setup does not say why it went"
+    fi
+else
+    echo "$out" | tail -n 5 | sed 's/^/     /'
+    fail "maia-setup for FreeBSD with resolvers named"
+fi
+if grep -q -x "COMPOSE_FILE=compose.yaml:compose.freebsd.yaml" "$dir/.env"; then
+    ok "on FreeBSD, COMPOSE_FILE names compose.freebsd.yaml, and no compose.dns.yaml"
+else
+    fail "on FreeBSD, COMPOSE_FILE is: $(grep '^COMPOSE_FILE=' "$dir/.env")"
+fi
+got=$(compose "$dir" config --format json 2>/dev/null | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+out = []
+for name in sorted(services):
+    s = services[name]
+    env = s.get("environment") or {}
+    address = ((s.get("networks") or {}).get("default") or {}).get("ipv4_address") or ""
+    out.append("%s=%s;%s;%s" % (name, ",".join(s.get("dns") or []), address,
+                                s.get("build", {}).get("dockerfile", "")))
+    if name in ("maia-mx", "maia-scan"):
+        out.append("%s-env=%s;%s" % (name, env.get("MAIA_DNS_RESOLVERS"), env.get("MAIA_DB_HOST")))
+print(" ".join(out))')
+want="maia-cron=;;Containerfile.freebsd maia-database=;;Containerfile.freebsd maia-mx=;;Containerfile.freebsd maia-mx-env=192.0.2.53 192.0.2.54;maia-database maia-scan=;;Containerfile.freebsd maia-scan-env=192.0.2.53 192.0.2.54;maia-database maia-web=;;Containerfile.freebsd"
+if [ "$got" = "$want" ]; then
+    ok "on FreeBSD no container is given dns: or a fixed address; the filter and the mail server have MAIA_DNS_RESOLVERS; every image is built from Containerfile.freebsd"
+else
+    fail "on FreeBSD, Docker Compose's configuration: $got"
 fi
 
 dir=$(make_host check-override "$root/.env.example")

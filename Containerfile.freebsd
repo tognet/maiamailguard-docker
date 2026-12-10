@@ -244,6 +244,10 @@ FROM base AS maia-mx
 # by side, so this image is built for one: compose.freebsd.yaml passes the
 # MAIA_DB_TYPE of your .env. The configuration is written at container start
 # (maia-mx-configure).
+#
+# dnsmasq: with resolvers of your own (MAIA_DNS_RESOLVERS), the mail server
+# asks them through dnsmasq in the container, which still finds the other
+# containers through Podman (maia-mx-dns). Docker on Linux needs none.
 ARG MAIA_DB_TYPE=mysql
 
 RUN set -eux; \
@@ -252,10 +256,10 @@ RUN set -eux; \
         pgsql) client='^postgresql[0-9]+-client$' ;; \
         *) echo "maia: MAIA_DB_TYPE must be mysql or pgsql, not '${MAIA_DB_TYPE}'" >&2; exit 1 ;; \
     esac; \
-    pkg install -y "postfix-${MAIA_DB_TYPE}"; \
+    pkg install -y "postfix-${MAIA_DB_TYPE}" dnsmasq; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
-    pkg query '%n-%v' "postfix-${MAIA_DB_TYPE}" | sed 's/^/package: /'; \
+    pkg query '%n-%v' "postfix-${MAIA_DB_TYPE}" dnsmasq | sed 's/^/package: /'; \
     # The client library Postfix's lookups use (MariaDB's server speaks
     # MySQL's protocol).
     pkg query -x '%n-%v' "$client" | sed 's/^/package: /'; \
@@ -270,10 +274,16 @@ RUN set -eux; \
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
 COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+COPY mx/maia-mx-dns /usr/local/sbin/maia-mx-dns
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/sbin/maia-mx-dns; \
+    # What maia-mx-dns hands dnsmasq, with stand-in addresses, and the user
+    # and group dnsmasq runs as.
+    MAIA_DNS_RESOLVERS="192.0.2.53 2001:db8::53" maia-mx-dns --check; \
+    id nobody; getent group nobody; \
+    dnsmasq --version | head -n 1; \
     [ "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_POSTFIX_ETC")" = "$(postconf -h config_directory)" ]; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.

@@ -33,6 +33,15 @@
 # Nothing on this host is changed before the last question is answered.
 set -u
 
+# FreeBSD runs Maia's images under Podman, through its Docker Compose API
+# (freebsd/host-setup.sh sets it up): the commands are "podman compose", and
+# COMPOSE_FILE names compose.freebsd.yaml. MAIA_SETUP_OS stands in for this
+# host's system in the tests.
+case "${MAIA_SETUP_OS:-$(uname -s)}" in
+    FreeBSD) freebsd=1; engine=Podman; compose_cmd="podman compose"; compose_name="Podman with Docker Compose (freebsd/host-setup.sh)" ;;
+    *)       freebsd=0; engine=Docker; compose_cmd="docker compose"; compose_name="Docker Compose" ;;
+esac
+
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
@@ -917,8 +926,8 @@ fi
 
 # DNS resolvers: the filter's SpamAssassin and the mail server's MAIA_MX_RBLS
 # ask DNS blocklists, which refuse the big public resolvers. Named here, they
-# are asked directly (compose.dns.yaml and SpamAssassin's dns_server), whatever
-# this host uses.
+# are asked directly (compose.dns.yaml, or on FreeBSD dnsmasq in maia-mx, and
+# SpamAssassin's dns_server), whatever this host uses.
 if here mx || here scan; then
     _host_ns=$(host_resolvers)
     _public=""
@@ -932,9 +941,9 @@ if here mx || here scan; then
     elif [ -n "$_public" ]; then
         _about="This host uses: $_host_ns. Of these,${_public} is a public resolver that the blocklists refuse: left empty, the blocklist tests add nothing. Name a resolver of your own here."
     elif [ -n "$_loop" ]; then
-        _about="This host uses a resolver on this host itself ($_host_ns). Left empty, the containers reach it through Docker. It cannot be named here as ${_loop# }, which inside a container is the container; to name it, have it listen on an address the containers can reach and let the containers' network (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed) ask it."
+        _about="This host uses a resolver on this host itself ($_host_ns). Left empty, the containers reach it through $engine. It cannot be named here as ${_loop# }, which inside a container is the container; to name it, have it listen on an address the containers can reach and let the containers' network (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed) ask it."
     else
-        _about="This host uses: $_host_ns. Left empty, the filter and the mail server ask those too, through Docker."
+        _about="This host uses: $_host_ns. Left empty, the filter and the mail server ask those too, through $engine."
     fi
     ask MAIA_DNS_RESOLVERS ok_resolvers "" "DNS resolvers for the blocklists" "The mail filter and the mail server look up senders and links in DNS blocklists (Spamhaus, URIBL and others). Those refuse questions that come through the big public resolvers (Google, Cloudflare, Quad9 and the like), and then quietly add nothing.
 
@@ -961,6 +970,8 @@ host_memory_mb() {
         printf '%s' "$MAIA_SETUP_HOST_MEMORY_MB"
     elif [ -r /proc/meminfo ]; then
         awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+    elif _bytes=$(sysctl -n hw.physmem 2>/dev/null) && [ -n "$_bytes" ]; then
+        echo $((_bytes / 1048576))
     fi
 }
 # memory_mb VALUE: 4G, 2800M and the like, in megabytes.
@@ -1191,6 +1202,9 @@ if [ -r /etc/timezone ]; then
     _default=$(head -n 1 /etc/timezone)
 elif [ -L /etc/localtime ]; then
     _default=$(readlink /etc/localtime | sed -n 's|.*/zoneinfo/||p')
+elif [ -r /var/db/zoneinfo ]; then
+    # FreeBSD's tzsetup copies the zone to /etc/localtime and notes its name here.
+    _default=$(head -n 1 /var/db/zoneinfo)
 fi
 ok_tz "$_default" || _default=UTC
 host_zone=$_default
@@ -1231,7 +1245,7 @@ pick_zone() {
 if has_cli TZ || [ "$mode" != whiptail ]; then
     ask TZ ok_tz "$host_zone" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
 
-The names are listed by: timedatectl list-timezones
+The names are listed by: timedatectl list-timezones (on FreeBSD: tzsetup)
 and on Wikipedia under \"List of tz database time zones\"."
 else
     # Menus: what is set now, UTC, or region and city from this host's list.
@@ -1271,11 +1285,15 @@ settle MAIA_DIR ok_dir "$default_dir"
 # COMPOSE_FILE: compose.multihost.yaml publishes the ports named above. Any
 # other file that is in use (a compose.override.yaml, files of your own) stays.
 compose_files=compose.yaml
+# compose.freebsd.yaml: on FreeBSD, each image built from Containerfile.freebsd.
+[ "$freebsd" = 1 ] && compose_files="$compose_files:compose.freebsd.yaml"
 [ "$publish" = 1 ] && compose_files="$compose_files:compose.multihost.yaml"
 # compose.dns.yaml, in your folder: the resolvers named for the filter and the
 # mail server. maia-setup writes it, and takes it out again when none are named.
+# Not on FreeBSD: there the filter and the mail server read MAIA_DNS_RESOLVERS
+# from .env themselves (SpamAssassin's dns_server; dnsmasq in maia-mx).
 dns_file=""
-if { here mx || here scan; } && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
+if [ "$freebsd" = 0 ] && { here mx || here scan; } && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
     dns_file=$(get MAIA_DIR)/compose.dns.yaml
     compose_files="$compose_files:$dns_file"
 fi
@@ -1284,7 +1302,7 @@ if has_cli COMPOSE_FILE; then _extra=$(cli COMPOSE_FILE); elif has_old COMPOSE_F
 _had_override=0
 for _f in $(printf '%s' "$_extra" | tr ':' ' '); do
     case "$_f" in
-        compose.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
+        compose.yaml | compose.freebsd.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
         compose.override.yaml) _had_override=1 ;;
         *) compose_files="$compose_files:$_f" ;;
     esac
@@ -1319,7 +1337,7 @@ line() {
 }
 write_env() {
     echo "# Written by maia-setup. To change an answer, run maia-setup again or edit"
-    echo "# this file, then: docker compose up -d --build"
+    echo "# this file, then: $compose_cmd up -d --build"
     echo "# Docker Compose reads this file, and every line is also handed to the"
     echo "# containers. .env.example and the README describe every setting."
     echo
@@ -1395,7 +1413,11 @@ write_env() {
         fi
         line MAIA_SCAN_PROCESSES
         echo "# DNS resolvers the filter and the mail server ask directly, for the"
-        echo "# blocklists; empty: what this host uses. Written to compose.dns.yaml."
+        if [ "$freebsd" = 1 ]; then
+            echo "# blocklists; empty: what this host uses."
+        else
+            echo "# blocklists; empty: what this host uses. Written to compose.dns.yaml."
+        fi
         line MAIA_DNS_RESOLVERS
     fi
     if here web || here cron || here database; then
@@ -1551,7 +1573,7 @@ case "$state" in
 
 It can be kept with your other files instead:
   $home_now
-A link to it stays in this checkout, so every docker compose command works as before. One folder then holds everything that is yours, for backups and for a move to another host.
+A link to it stays in this checkout, so every $compose_cmd command works as before. One folder then holds everything that is yours, for backups and for a move to another host.
 
 Move it there?" no; then
                 target=$home_now
@@ -1586,21 +1608,22 @@ fi
 
 # Whether to start the containers afterwards: asked now, so that every
 # question comes before anything is done.
-compose_ready() { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }
+# shellcheck disable=SC2086 # "docker compose" or "podman compose"
+compose_ready() { command -v "${compose_cmd%% *}" >/dev/null 2>&1 && $compose_cmd version >/dev/null 2>&1; }
 no_compose=0
 if [ "$want_up" = ask ]; then
     if [ "$mode" = none ]; then
         want_up=no
     elif compose_ready; then
         _text="This runs, in $dir:
-  docker compose up -d --build
+  $compose_cmd up -d --build
 
 The first time, building the images takes several minutes, and the mail filter then downloads ClamAV's signatures. Later it rebuilds only what changed in this checkout and restarts only what changed."
         if ! here database; then
             _text="$_text
 
 If your database is new and empty, answer No and run this first, once:
-  docker compose run --rm maia-cron maia-db-init"
+  $compose_cmd run --rm maia-cron maia-db-init"
         fi
         if ui_yesno "Build the images and start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
     else
@@ -1652,7 +1675,11 @@ if [ -n "$dns_file" ]; then
         say "The resolvers for the filter and the mail server are in $dns_file"
     fi
 elif [ -f "$old_dns_file" ] && head -n 1 "$old_dns_file" | grep -q '^# Written by maia-setup'; then
-    rm -f "$old_dns_file" && say "No resolvers are named any more: $old_dns_file is removed"
+    if [ "$freebsd" = 1 ] && [ -n "$(get MAIA_DNS_RESOLVERS)" ]; then
+        rm -f "$old_dns_file" && say "On FreeBSD the filter and the mail server read the resolvers from .env: $old_dns_file is removed"
+    else
+        rm -f "$old_dns_file" && say "No resolvers are named any more: $old_dns_file is removed"
+    fi
 fi
 if [ "$changed" = 1 ]; then
     if [ "$target" != "$env_link" ]; then
@@ -1724,7 +1751,7 @@ here cron && folders="$folders cron"
 here scan && folders="$folders scan"
 here mx && folders="$folders mx tls"
 for _f in $folders; do
-    mkdir -p "$maia_dir/$_f" 2>/dev/null || { say "Could not create $maia_dir/$_f; Docker will create it at the first start."; break; }
+    mkdir -p "$maia_dir/$_f" 2>/dev/null || { say "Could not create $maia_dir/$_f; $engine will create it at the first start."; break; }
 done
 
 # --------------------------------------------------------------------------
@@ -1732,17 +1759,18 @@ done
 # --------------------------------------------------------------------------
 started=0
 if [ "$no_compose" = 1 ]; then
-    say "Docker Compose was not found on this host, so nothing can be started from here."
+    say "$compose_name was not found on this host, so nothing can be started from here."
 fi
 if [ "$want_up" = yes ]; then
-    compose_ready || die "Docker Compose was not found on this host; .env is written, nothing was started"
+    compose_ready || die "$compose_name was not found on this host; .env is written, nothing was started"
     say ""
-    say "Building and starting: docker compose up -d --build"
-    if ( cd "$dir" && docker compose up -d --build ); then
+    say "Building and starting: $compose_cmd up -d --build"
+    # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+    if ( cd "$dir" && $compose_cmd up -d --build ); then
         started=1
     else
         say ""
-        say "docker compose up -d --build did not finish. .env is written; look at the messages above, and at: docker compose logs"
+        say "$compose_cmd up -d --build did not finish. .env is written; look at the messages above, and at: $compose_cmd logs"
         exit 1
     fi
 fi
@@ -1754,11 +1782,11 @@ fi
     if [ "$started" = 0 ]; then
         if ! here database && here cron; then
             echo "  $_n. If your database is new and empty, set it up once:"
-            echo "     cd $dir && docker compose run --rm maia-cron maia-db-init"
+            echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
             _n=$((_n + 1))
         fi
         echo "  $_n. Build the images and start the containers:"
-        echo "     cd $dir && docker compose up -d --build"
+        echo "     cd $dir && $compose_cmd up -d --build"
         _n=$((_n + 1))
     fi
     if here mx; then
@@ -1770,7 +1798,7 @@ fi
     if here web; then
         if [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
             echo "  $_n. Create the administrator; the command prints the password:"
-            echo "     cd $dir && docker compose exec maia-web maia-create-admin you@example.com"
+            echo "     cd $dir && $compose_cmd exec maia-web maia-create-admin you@example.com"
             if [ "$https_open" = 1 ]; then
                 _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
                 echo "     Then log in at https://${_host:-THIS-SERVER}:$https_port$url_path/"

@@ -1,5 +1,12 @@
 #!/bin/sh
 # Container health check: Postfix's master process is running. (Asking
-# "postfix status" would write a line to the log every time.)
-pid=$(sed 's/[^0-9]//g' /var/spool/postfix/pid/master.pid 2>/dev/null) || exit 1
-[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+# "postfix status" would write a line to the log every time.) On FreeBSD with
+# MAIA_DNS_RESOLVERS, the DNS forwarder (maia-mx-dns) is running too.
+running() {
+    _pid=$(sed 's/[^0-9]//g' "$1" 2>/dev/null) && [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null
+}
+if [ -f /var/run/maia/dnsmasq.pid ] && ! running /var/run/maia/dnsmasq.pid; then
+    echo "the DNS forwarder (dnsmasq) is not running"
+    exit 1
+fi
+running /var/spool/postfix/pid/master.pid

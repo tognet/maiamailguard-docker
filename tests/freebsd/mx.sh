@@ -5,14 +5,15 @@
 # FreeBSD maia-scan and back, to the final mail server, tests/smtp-sink.py on
 # this host (smtp.test).
 #
-# maia-mx is given a resolver of its own (--dns), as compose.dns.yaml does
-# with MAIA_DNS_RESOLVERS. On FreeBSD that takes the network's container
-# names away from it, so it reaches the database and the filter by fixed
-# addresses.
+# maia-mx is given a resolver of your own, MAIA_DNS_RESOLVERS: it asks it
+# through dnsmasq in the container (maia-mx-dns), which finds the other
+# containers through Podman, so it reaches the database and the filter by name.
 #
 #   1  maia-mx builds (maia-database and maia-scan come from the cache)
-#   2  a database type this Postfix cannot read is refused, with the reason
-#   3  it starts with its own resolver, without container names
+#   2  a database type this Postfix cannot read is refused, with the reason;
+#      so is a loopback address for a resolver
+#   3  it starts with the resolver given, and finds the other containers by
+#      name, also after a restart
 #   4  mail: through the filter to the final server, over STARTTLS; an unknown
 #      recipient, another domain, a subdomain, an oversized message refused;
 #      a domain with its own Transport; a virus into the quarantine
@@ -61,6 +62,8 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Stopped by the workflow's time limit (SIGTERM): clean up all the same.
+trap 'exit 143' INT TERM
 
 egress=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
 host_ip=$(ifconfig "$egress" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
@@ -137,6 +140,14 @@ else
     echo "$out" | tail -n 3 | show
     fail "MAIA_DB_TYPE=pgsql: exit $status"
 fi
+out=$(timeout -k 5 60 podman run --rm -e MAIA_DNS_RESOLVERS="$resolver 127.0.0.1" "$image" true 2>&1)
+status=$?
+if [ "$status" != 0 ] && echo "$out" | grep -q "MAIA_DNS_RESOLVERS: '127.0.0.1' is a loopback address"; then
+    ok "MAIA_DNS_RESOLVERS with a loopback address in it: it stops and says why"
+else
+    echo "$out" | tail -n 3 | show
+    fail "MAIA_DNS_RESOLVERS=127.0.0.1: exit $status"
+fi
 
 # --- the database, the filter and a final mail server, at fixed addresses -------------------------
 podman network create --subnet "$subnet" "$net" >/dev/null
@@ -168,15 +179,16 @@ podman run -d --name scan --network "$net" --ip "$scan_ip" \
     "$scan_image" >/dev/null
 
 # --- 3 ------------------------------------------------------------------------------------
-note "3. maia-mx, with a resolver of its own"
+note "3. maia-mx, with a resolver of your own"
 mkdir -p "$work/mx"
 printf '%s\n' '# test settings' 'smtpd_sender_restrictions = reject_non_fqdn_sender' >"$work/mx/main.local.cf"
 chmod 0755 "$work/mx"; chmod 0644 "$work/mx/main.local.cf"
 t=$(now)
-podman run -d --name mx --network "$net" --ip "$mx_ip" --dns "$resolver" --add-host "smtp.test:$host_ip" \
-    -e MAIA_DB_TYPE=mysql -e MAIA_DB_HOST="$db_ip" -e MAIA_DB_PASSWORD="$pass" \
+podman run -d --name mx --network "$net" --ip "$mx_ip" --add-host "smtp.test:$host_ip" \
+    -e MAIA_DNS_RESOLVERS="$resolver" \
+    -e MAIA_DB_TYPE=mysql -e MAIA_DB_HOST=db -e MAIA_DB_PASSWORD="$pass" \
     -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_MAIL_DOMAIN=example.com \
-    -e MAIA_SCAN_HOST="$scan_ip" -e MAIA_MX_TRUSTED="$scan_ip" \
+    -e MAIA_SCAN_HOST=scan -e MAIA_MX_TRUSTED="$scan_ip" \
     -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
     -e MAIA_MESSAGE_SIZE_LIMIT=1M -e MAIA_DIR=/opt/maia \
     -v "$work/mx:/etc/maia/mx" \
@@ -194,13 +206,51 @@ podman logs mx 2>&1 | grep '^maia' | show
 podman logs mx 2>&1 | grep -q 'using your main.cf settings, /opt/maia/mx/main.local.cf' \
     && ok "your main.local.cf is applied, and the log names it by its path on the host" \
     || fail "your main.local.cf is not applied"
-if podman exec mx grep -q "^nameserver $resolver" /etc/resolv.conf && ! podman exec mx getent hosts db >/dev/null 2>&1; then
-    ok "with --dns $resolver it has no container names (FreeBSD), which is why it is given addresses"
-else
-    podman exec mx cat /etc/resolv.conf | show
-    fail "maia-mx's resolver is not the one given, or container names still resolve"
-fi
+# names CHECK-NAME: the container's resolvers are dnsmasq on 127.0.0.1 alone,
+# which forwards to $resolver, and both a container's name and a name
+# outside resolve.
+names() {
+    _ns=$(podman exec mx awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf | tr '\n' ' ')
+    if [ "$_ns" = "127.0.0.1 " ] && podman exec mx grep -q -x "server=$resolver" /etc/maia/dnsmasq.conf; then
+        ok "$1: it asks dnsmasq on 127.0.0.1, which forwards to $resolver"
+    else
+        podman exec mx cat /etc/resolv.conf /etc/maia/dnsmasq.conf 2>&1 | show
+        fail "$1: the resolvers are $_ns"
+    fi
+    if podman exec mx getent hosts db >/dev/null 2>&1 && podman exec mx getent hosts scan >/dev/null 2>&1; then
+        ok "$1: it finds the database and the filter by name (through Podman)"
+    else
+        fail "$1: it does not find the database and the filter by name"
+    fi
+    if podman exec mx getent hosts pkg.freebsd.org >/dev/null 2>&1; then
+        ok "$1: a name outside resolves (through $resolver)"
+    else
+        fail "$1: pkg.freebsd.org does not resolve"
+    fi
+}
+podman logs mx 2>&1 | grep -q "^maia: DNS: your resolvers (MAIA_DNS_RESOLVERS): $resolver;" \
+    && ok "the log says which resolvers it asks" || fail "no 'maia: DNS:' line in the log"
+names "at the first start"
 if podman exec mx maia-mx-healthcheck; then ok "maia-mx-healthcheck passes"; else fail "maia-mx-healthcheck fails"; fi
+# A restart keeps the container's files, /etc/resolv.conf included. It is to
+# be quick: dnsmasq stops with the container. (--foreground: FreeBSD's timeout
+# would otherwise wait for the container's conmon, which outlives podman.)
+t=$(now)
+timeout --foreground -k 10 120 podman restart -t 30 mx >/dev/null 2>&1
+restart_status=$?
+timed "podman restart" "$t"
+if [ "$restart_status" = 0 ] && [ $(($(now) - t)) -lt 25 ]; then
+    ok "it restarts at once, dnsmasq stopping with it"
+else
+    fail "podman restart: exit $restart_status after $(($(now) - t)) s"
+fi
+if wait_until 90 mx_answers; then
+    names "after a restart"
+    if podman exec mx maia-mx-healthcheck; then ok "after a restart, maia-mx-healthcheck passes"; else fail "after a restart, maia-mx-healthcheck fails"; fi
+else
+    podman logs mx 2>&1 | tail -n 20 | show
+    fail "after a restart, maia-mx does not answer on port 25"
+fi
 
 # --- 4 ------------------------------------------------------------------------------------
 note "4. Mail"
