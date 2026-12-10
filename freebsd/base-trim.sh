@@ -1,37 +1,59 @@
 #!/bin/sh
 # Used while the FreeBSD images are built (the base-root stage of
 # Containerfile.freebsd): removes the packages named in base-remove.list from
-# the base system under ROOT, and nothing else. pkg would also remove what
-# depends on them; when that is more than the list, this stops and says
-# what, so that a package that depends on one of them is never removed
-# unnoticed. The C.UTF-8 locale, which Maia's scripts run in, is kept.
+# the base system under ROOT, and nothing else. A listed package that a
+# package not listed depends on stays, and the log says which and why: what
+# is not listed is never removed. The C.UTF-8 locale, which Maia's scripts
+# run in, is kept.
 #   base-trim.sh ROOT LIST
 set -eu
 root=$1
 list=$2
 die() { echo "maia: $*" >&2; exit 1; }
+p() { pkg --rootdir "$root" "$@"; }
 
 want=""
-while read -r p; do
-    case "$p" in '' | '#'*) continue ;; esac
-    if pkg --rootdir "$root" info -e "$p"; then
-        want="$want $p"
+while read -r name; do
+    case "$name" in '' | '#'*) continue ;; esac
+    if p info -e "$name"; then
+        want="$want $name "
     else
-        echo "maia: $p is not installed"
+        echo "maia: $name is not installed"
     fi
 done <"$list"
-[ -n "$want" ] || exit 0
 
-# What pkg would remove: the list, and whatever depends on it.
+# Drop what something outside the list depends on, until nothing changes:
+# a package kept keeps what it depends on in turn.
+changed=1
+while [ "$changed" = 1 ]; do
+    changed=0
+    for name in $want; do
+        for user in $(p query '%rn' "$name"); do
+            case "$want" in *" $user "*) continue ;; esac
+            echo "maia: keeping $name: $user depends on it"
+            want=$(echo "$want" | sed "s/ $name / /")
+            changed=1
+            break
+        done
+    done
+done
+want=$(echo "$want" | tr -s ' ' | sed 's/^ //; s/ $//')
+[ -n "$want" ] || { echo "maia: nothing to remove"; exit 0; }
+
+# A package set is vital: pkg removes it only once it is not.
+for name in $want; do
+    [ "$(p query '%V' "$name")" = 1 ] && p set -y -v 0 "$name" >/dev/null
+done
+
+# What pkg would remove is the list, and nothing more.
 # shellcheck disable=SC2086
-plan=$(pkg --rootdir "$root" delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
+plan=$(p delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
 removed=$(echo "$plan" | awk '/to be REMOVED/ { p = 1; next } p && /^[[:space:]]+[^[:space:]]+:/ { n = $1; sub(":", "", n); print n; next } p && /^[^[:space:]]/ { p = 0 }' | sort)
-extra=$(echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n' | sed '/^$/d')" || true)
-if [ -n "$extra" ]; then
+extra=$(echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n')" || true)
+if [ -n "$extra" ] || [ -z "$removed" ]; then
     echo "$plan"
-    die "removing base-remove.list would also remove: $(echo "$extra" | tr '\n' ' '); they depend on what is listed; keep it, or list them too."
+    die "pkg would remove more than base-remove.list, or nothing: $(echo "$extra" | tr '\n' ' ')"
 fi
-[ -n "$removed" ] || { echo "$plan"; die "pkg plans to remove nothing; its output has changed"; }
 
 # C.UTF-8 belongs to FreeBSD-locales, and goes with it unless kept aside.
 keep=usr/share/locale/C.UTF-8
@@ -41,7 +63,7 @@ if [ -d "$root/$keep" ]; then
     tar -C "$root" -cf "$saved" "$keep"
 fi
 # shellcheck disable=SC2086
-pkg --rootdir "$root" delete -y $want
+p delete -y $want
 if [ -n "$saved" ]; then
     [ -d "$root/$keep" ] || { tar -C "$root" -xpf "$saved"; echo "maia: kept $keep"; }
     rm -f "$saved"
