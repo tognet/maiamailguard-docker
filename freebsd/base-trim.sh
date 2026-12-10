@@ -44,9 +44,10 @@ done
 want=$(echo "$want" | tr -s ' ' | sed 's/^ //; s/ $//')
 [ -n "$want" ] || { echo "maia: nothing to remove"; exit 0; }
 
-# A package set is vital: pkg removes it only once it is not.
+# A package set is vital: pkg removes it only once it is not. (Clearing the
+# flag of a package that does not have it changes nothing.)
 for name in $want; do
-    [ "$(p query '%V' "$name")" = 1 ] && p set -y -v 0 "$name" >/dev/null
+    p set -y -v 0 "$name"
 done
 
 # What pkg would remove is the list, and nothing more.
@@ -54,9 +55,11 @@ done
 plan=$(p delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
 removed=$(echo "$plan" | awk '/to be REMOVED/ { p = 1; next } p && /^[[:space:]]+[^[:space:]]+:/ { n = $1; sub(":", "", n); print n; next } p && /^[^[:space:]]/ { p = 0 }' | sort)
 extra=$(echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n')" || true)
-if [ -n "$extra" ] || [ -z "$removed" ]; then
+left=$(echo "$want" | tr ' ' '\n' | grep -v -x -F "$removed" || true)
+if [ -n "$extra" ] || [ -n "$left" ]; then
     echo "$plan"
-    die "pkg would remove more than base-remove.list, or nothing: $(echo "$extra" | tr '\n' ' ')"
+    [ -z "$extra" ] || die "pkg would also remove: $(echo "$extra" | tr '\n' ' ')"
+    die "pkg would leave in place: $(echo "$left" | tr '\n' ' ')"
 fi
 
 # C.UTF-8 belongs to FreeBSD-locales, and goes with it unless kept aside.
