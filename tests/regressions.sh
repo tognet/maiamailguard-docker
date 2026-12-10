@@ -599,3 +599,254 @@ fi
 # server's address, and SpamAssassin's sender reputation (TxRep) has taken
 # note: it would pull the scores of what tests/run.sh sends next. Forgotten.
 echo "DELETE FROM txrep;" | sql
+# --- quarantine processing, digests, reminders, the lists in the web interface ---------
+note "regressions: quarantine processing, digests, reminders and lists"
+# cron_has TEXT FILE: the file in the maia-cron image has that text in it.
+cron_has() { docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F -- "$1" "$2"; }
+admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+# A second account, on the administrator's policy and domain, as tests/run.sh
+# makes one further on.
+other=regress-other@example.com
+admin_domain=$(echo "SELECT maia_domain_id FROM users WHERE email = '$admin';" | sql | tr -d '[:space:]')
+echo "INSERT INTO users (priority, policy_id, email, maia_user_id, maia_domain_id)
+      VALUES (7, $admin_policy, '$other', 0, $admin_domain);" | sql
+other_address=$(echo "SELECT id FROM users WHERE email = '$other';" | sql | tr -d '[:space:]')
+sql <<SQL
+INSERT INTO maia_users (user_name, primary_email_id) VALUES ('$other', $other_address);
+UPDATE users SET maia_user_id = (SELECT id FROM maia_users WHERE user_name = '$other') WHERE email = '$other';
+INSERT INTO maia_stats (user_id) SELECT id FROM maia_users WHERE user_name = '$other';
+SQL
+other_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$other';" | sql | tr -d '[:space:]')
+# put_item SUBJECT SENDER SIZE SCORE CONTENTS TYPE RECIPIENT_ID...: a
+# quarantine item for those accounts; prints its id. (Each link token is made
+# of the item's id and the account's, so that it is unique however the
+# function is called.)
+put_item() {
+    local subject=$1 sender=$2 size=$3 score=$4 contents=$5 type=$6 recipient
+    shift 6
+    echo "INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+          VALUES (CURRENT_TIMESTAMP, $size, '$sender', '$admin', '$subject', '$contents', $score);" | sql
+    local id
+    id=$(echo "SELECT MAX(id) FROM maia_mail WHERE subject = '$subject';" | sql | tr -d '[:space:]')
+    for recipient in "$@"; do
+        echo "INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+              VALUES ($id, $recipient, '$type', '$(printf 'regressiontoken%024d%025d' "$id" "$recipient")');" | sql
+    done
+    echo "$id"
+}
+site_spam_count() { echo "SELECT COALESCE(MAX(spam_count), 0) FROM bayes_vars WHERE username = '$bayes_user';" | sql | tr -d '[:space:]'; }
+# sink_since LINE: the test mail server's records from that line of its log on.
+sink_lines() { docker logs "$sink" 2>/dev/null | wc -l; }
+sink_since() { docker logs "$sink" 2>/dev/null | tail -n +"$(($1 + 1))"; }
+# sink_pick LINE TO SUBJECT-PART FIELD: from the records since LINE, the
+# FIELD of each message to TO whose subject holds SUBJECT-PART, one per line
+# ("count" for how many there are).
+sink_pick() {
+    sink_since "$1" | docker exec -i "$sink" python -c '
+import json, sys
+to, part, field = sys.argv[1:4]
+found = []
+for line in sys.stdin:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        continue
+    if record.get("to") == [to] and part in record.get("subject", ""):
+        found.append(record)
+if field == "count":
+    print(len(found))
+else:
+    import base64
+    for record in found:
+        if field + "_b64" in record:
+            value = base64.b64decode(record[field + "_b64"]).decode("utf-8", "replace")
+        else:
+            value = record.get(field, "")
+        print("\n".join(value) if isinstance(value, list) else value)' "$2" "$3" "$4"
+}
+
+# An item that two accounts confirm as spam is learned once. The rows of one
+# item used to go to different workers, or the second found the item gone
+# and had an empty message learned. Whether two workers learning at once
+# count it twice depends on timing, so the check also looks at how many
+# workers the item's rows went to: one.
+if cron_has 'All rows of one mail item go to' /var/lib/maia/scripts/process-quarantine.pl; then
+    cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
+    before=$(site_spam_count)
+    learn_text="From: learner@example.net
+To: $admin, $other
+Subject: Maia regression learned once
+Message-ID: <regress-learned-once@example.net>
+
+Marigold cutlery quarterly orchard lantern velvet harbor kettle ribbon
+saddle meadow pewter thimble lagoon walnut tapestry brook."
+    put_item "Maia regression learned once" learner@example.net 400 9.5 "$learn_text" C "$admin_id" "$other_id" >/dev/null
+    cron_extra=(-e MAIA_PQ_LOG_LEVEL=info)
+    pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
+    cron_extra=()
+    after=$(site_spam_count)
+    if [ "$after" = $((before + 1)) ] && grep -q ': 0 learned ham, 1 learned spam' <<<"$pq_out" \
+            && grep -q 'Reducing number of workers to 1 for' <<<"$pq_out"; then
+        ok "a spam two accounts confirm is learned once ($before -> $after), by one worker, and counted once"
+    else
+        fail "a spam two accounts confirm: the site-wide Bayes database went $before -> $after; $({ grep -o 'Reducing number of workers to [0-9]*' <<<"$pq_out"; } || echo 'workers not reduced')"
+        { grep -E 'processed|learned|Learned' <<<"$pq_out" | tail -n 6; } || true
+    fi
+else
+    skipped "this Maia source's process-quarantine.pl learns an item once for each account that confirms it"
+fi
+
+# The digest of a domain's default account, which goes to each of the
+# domain's administrators: one digest each (the second used to get the
+# first's as well, and so on), with one "Domain Account" on the To: line;
+# each item under its own heading (virus, attachment and header items all
+# came under whichever heading was prepared first); a score of 12 shown as
+# 12.0 (MariaDB hands it back as 12, which showed as "(no score)"); and
+# what comes from the mail escaped in the HTML.
+if cron_has 'each admin gets one digest' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+    # the domain the first-time setup made (MAIA_MAIL_DOMAIN=First.Example)
+    domain_user=$(echo "SELECT id FROM maia_users WHERE user_name = '@first.example';" | sql | tr -d '[:space:]')
+    domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '@first.example';" | sql | tr -d '[:space:]')
+    admin_interval=$(echo "SELECT quarantine_digest_interval FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    sql <<SQL
+DELETE FROM maia_domain_admins WHERE domain_id = $domain_id AND admin_id IN ($admin_id, $other_id);
+INSERT INTO maia_domain_admins (domain_id, admin_id) VALUES ($domain_id, $admin_id);
+INSERT INTO maia_domain_admins (domain_id, admin_id) VALUES ($domain_id, $other_id);
+UPDATE maia_users SET quarantine_digest_interval = 0;
+UPDATE maia_users SET quarantine_digest_interval = 1, last_digest_sent = NULL WHERE id = $domain_user;
+SQL
+    put_item "Maia regression digest virus" virus@example.net 300 0 x V "$domain_user" >/dev/null
+    put_item "Maia regression digest header" header@example.net 300 0 x B "$domain_user" >/dev/null
+    put_item "<b>Maia regression digest markup</b>" "<i>mallory</i>@example.net" 300 12 x S "$domain_user" >/dev/null
+    from_line=$(sink_lines)
+    digest_out=$(cron maia-cron-run send-quarantine-digests.pl </dev/null 2>&1) || true
+    sleep 2
+    # Back as it was: the domain's account has no quarantine of its own in
+    # the rest of the tests.
+    sql <<SQL
+UPDATE maia_users SET quarantine_digest_interval = ${admin_interval:-0} WHERE id = $admin_id;
+UPDATE maia_users SET quarantine_digest_interval = 0 WHERE id = $domain_user;
+DELETE FROM maia_mail_recipients WHERE recipient_id = $domain_user;
+DELETE FROM maia_mail WHERE subject IN ('Maia regression digest virus', 'Maia regression digest header',
+                                        '<b>Maia regression digest markup</b>');
+DELETE FROM maia_domain_admins WHERE domain_id = $domain_id AND admin_id IN ($admin_id, $other_id);
+SQL
+    to_admin=$(sink_pick "$from_line" "$admin" 'Quarantine Digest' count)
+    to_other=$(sink_pick "$from_line" "$other" 'Quarantine Digest' count)
+    to_line=$(sink_pick "$from_line" "$other" 'Quarantine Digest' header | grep -i '^To:' || true)
+    if [ "$to_admin" = 1 ] && [ "$to_other" = 1 ] && [ "$(grep -o 'Domain Account' <<<"$to_line" | wc -l)" = 1 ]; then
+        ok "each of a domain's two administrators gets one digest of the domain's account, with one Domain Account on the To: line"
+    else
+        fail "the domain's digest: $to_admin to the first administrator, $to_other to the second; To: ${to_line:-none}"
+        tail -n 5 <<<"$digest_out"
+    fi
+    # Each administrator's digest is their own: its links are to their own
+    # account. (The second used to get the first one's digest as well.)
+    digest_ids() {
+        { sink_pick "$from_line" "$1" 'Quarantine Digest' html | grep -o 'viewer\.php?id=[0-9]*' \
+              | sed 's/.*=//' | sort -u | tr '\n' ' '; } || true
+    }
+    admin_ids=$(digest_ids "$admin")
+    other_ids=$(digest_ids "$other")
+    if [ "$admin_ids" = "$admin_id " ] && [ "$other_ids" = "$other_id " ]; then
+        ok "each administrator's digest links to their own account only"
+    else
+        fail "the digests' links: the first administrator's are to account(s) ${admin_ids:-none}, the second's to ${other_ids:-none}"
+    fi
+    if cron_has 'One statement per report type' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        html=$(sink_pick "$from_line" "$other" 'Quarantine Digest' html)
+        if [ "$(grep -o 'Maia regression digest virus' <<<"$html" | wc -l)" = 1 ] \
+                && [ "$(grep -o 'Maia regression digest header' <<<"$html" | wc -l)" = 1 ]; then
+            ok "the digest lists the virus and the bad-header item once each, each under its own heading"
+        else
+            fail "the digest lists the virus item $(grep -o 'Maia regression digest virus' <<<"$html" | wc -l) time(s), the bad-header item $(grep -o 'Maia regression digest header' <<<"$html" | wc -l) time(s)"
+        fi
+    else
+        skipped "this Maia source's digest lists the items of one type under every heading that shares its sort order"
+    fi
+    html=$(sink_pick "$from_line" "$other" 'Quarantine Digest' html)
+    if cron_has 'show one decimal place whichever database' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        if grep -q '>12\.0<' <<<"$html" && ! grep -q '(no score)' <<<"$html"; then
+            ok "a score of 12 is shown as 12.0 in the digest"
+        else
+            fail "a score of 12 is not shown as 12.0 in the digest: $(grep -o -e '>12[.0-9]*<' -e '(no score)' <<<"$html" | head -n 2 | tr '\n' ' ')"
+        fi
+    else
+        skipped "this Maia source's digest shows a whole-number score from MariaDB as (no score)"
+    fi
+    if cron_has '[% subject | html %]' /var/lib/maia/templates/digest.tpl; then
+        if grep -q -F '&lt;b&gt;Maia regression digest markup&lt;/b&gt;' <<<"$html" \
+                && grep -q -F '&lt;i&gt;mallory&lt;/i&gt;@example.net' <<<"$html" \
+                && ! grep -q -F '<b>Maia regression digest markup</b>' <<<"$html" && ! grep -q -F '<i>mallory</i>' <<<"$html"; then
+            ok "markup in a subject and a sender is escaped in the digest"
+        else
+            fail "markup in a subject or a sender reaches the digest as markup"
+        fi
+    else
+        skipped "this Maia source's digest takes subjects and senders into its HTML as they are"
+    fi
+else
+    skipped "this Maia source's digest script sends a domain's second administrator the first one's digest as well"
+fi
+
+# The reminder gives the size of the items with broken headers, where it
+# gave their number twice.
+if cron_has '(%%HEADERSIZE%% bytes)' /var/lib/maia/templates/reminder.tpl; then
+    put_item "Maia regression reminder header" header@example.net 4321 0 x B "$admin_id" >/dev/null
+    read -r bcount bsize <<<"$(echo "SELECT COUNT(*), COALESCE(SUM(m.size), 0) FROM maia_mail m
+                                      JOIN maia_mail_recipients r ON r.mail_id = m.id
+                                     WHERE r.recipient_id = $admin_id AND r.type = 'B';" | sql | tr -s '[:space:]' ' ')"
+    sql <<SQL
+UPDATE maia_config SET reminder_threshold_count = 1, reminder_threshold_size = 1;
+UPDATE maia_users SET reminders = 'Y' WHERE id = $admin_id;
+SQL
+    from_line=$(sink_lines)
+    cron maia-cron-run send-quarantine-reminders.pl </dev/null >/dev/null 2>&1 || true
+    sleep 2
+    reminder=$(sink_pick "$from_line" "$admin" 'Quarantine Reminder' text)
+    if grep -q -F "$bcount items with broken mail headers ($bsize bytes)" <<<"$reminder"; then
+        ok "the reminder gives the size of the items with broken headers ($bcount items, $bsize bytes)"
+    else
+        fail "the reminder does not say $bcount items with broken mail headers ($bsize bytes): $(grep -i 'broken' <<<"$reminder" | head -n 1)"
+    fi
+else
+    skipped "this Maia source's reminder gives the number of items with broken headers as their size"
+fi
+
+# The quarantine list in the web interface escapes the envelope sender and
+# the names of banned attachments, which come from the mail as they are.
+# (all on one page: the login takes the number of items per page along)
+echo "UPDATE maia_users SET items_per_page = 500 WHERE id = $admin_id;" | sql
+list_jar=$(mktemp)
+curl -s -o /dev/null -c "$list_jar" -b "$list_jar" \
+    -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+    -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php"
+list_page() { curl -s -b "$list_jar" "$base/hosted-mail/list-cache.php?cache_type=$1"; }
+spam_markup=$(put_item "Maia regression list sender" "<i>mallory</i>@example.net" 300 9 x S "$admin_id")
+banned_markup=$(put_item "Maia regression list attachment" banned@example.net 300 0 x F "$admin_id")
+# (oldest of all, so that it comes first in the list, which is sorted by date)
+echo "UPDATE maia_mail SET received_date = '2001-01-01 00:00:00' WHERE id = $banned_markup;" | sql
+echo "INSERT INTO maia_banned_attachments_found (mail_id, file_name, file_type)
+      VALUES ($banned_markup, '<img src=x onerror=alert(1)>.exe', 'exe');" | sql
+# (each item is known by its id in the page)
+spam_list=$(list_page spam)
+banned_list=$(list_page attachment)
+if grep -q "received_date$spam_markup\"" <<<"$spam_list" && grep -q "received_date$banned_markup\"" <<<"$banned_list"; then
+    if ! grep -q -F '<i>mallory</i>' <<<"$spam_list" && ! grep -q -F '<img src=x' <<<"$banned_list"; then
+        ok "the quarantine lists escape markup in an envelope sender and in the name of a banned attachment"
+    else
+        fail "markup in an envelope sender or a banned attachment's name reaches the quarantine list as markup"
+    fi
+else
+    fail "the quarantine lists do not show the test items $spam_markup and $banned_markup (spam list $(wc -c <<<"$spam_list") bytes, attachment list $(wc -c <<<"$banned_list") bytes)"
+    echo "       items in the spam list: $(grep -o 'received_date[0-9]*"' <<<"$spam_list" | tr -d '"' | sed 's/received_date//' | tr '\n' ' ' || true)"
+    echo "       items in the attachment list: $(grep -o 'received_date[0-9]*"' <<<"$banned_list" | tr -d '"' | sed 's/received_date//' | tr '\n' ' ' || true)"
+    echo "       the attachment list's end: $(sed -e 's/<[^>]*>/ /g' <<<"$banned_list" | tr -s ' \n\t' ' ' | tail -c 500)"
+fi
+view_page=$(curl -s -b "$list_jar" "$base/hosted-mail/view.php?id=$spam_markup&cache_type=spam")
+if ! grep -q -F '<i>mallory</i>' <<<"$view_page"; then
+    ok "the message viewer escapes markup in the envelope sender"
+else
+    fail "markup in the envelope sender reaches the message viewer as markup"
+fi
+rm -f "$list_jar"
