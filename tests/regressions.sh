@@ -850,3 +850,171 @@ else
     fail "markup in the envelope sender reaches the message viewer as markup"
 fi
 rm -f "$list_jar"
+
+# --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
+# A Dovecot server, as a mail server whose mailboxes Maia's users log in
+# with, and a maia-web of its own told to check passwords there
+# (config.local.php): over IMAP with STARTTLS (port 143), over IMAP on TLS
+# from the start (ssl://, port 993), and over POP3 (port 110). The image's
+# IMAP client checks the server's certificate, made here by the test CA.
+# Once is enough: the database plays no part beyond the new account.
+if [ "$kind" = maia-database ]; then
+    note "regressions: logging in with a mailbox's password, over IMAP and POP3"
+    imap_dir=$(mktemp -d)
+    mkdir "$imap_dir/tls" "$imap_dir/web"
+    openssl req -new -newkey rsa:2048 -nodes -keyout "$imap_dir/tls/server.key" -out "$imap_dir/tls/server.csr" \
+        -subj "/CN=imap.test" 2>/dev/null
+    printf 'subjectAltName=DNS:imap.test\n' >"$imap_dir/tls/san.ext"
+    openssl x509 -req -in "$imap_dir/tls/server.csr" -CA "$certs/ca.crt" -CAkey "$certs/ca.key" -CAcreateserial \
+        -out "$imap_dir/tls/server.crt" -days 2 -extfile "$imap_dir/tls/san.ext" 2>/dev/null
+    cp "$certs/ca.crt" "$imap_dir/web/imap-ca.crt"
+    cat >"$imap_dir/dovecot.conf" <<'CONF'
+protocols = imap pop3
+listen = *
+log_path = /dev/stderr
+auth_mechanisms = plain login
+disable_plaintext_auth = no
+ssl = yes
+ssl_cert = </etc/dovecot/tls/server.crt
+ssl_key = </etc/dovecot/tls/server.key
+passdb {
+  driver = passwd-file
+  args = scheme=PLAIN /etc/dovecot/users
+}
+userdb {
+  driver = static
+  args = uid=dovecot gid=dovecot home=/tmp/mail/%u
+}
+# the mailbox belongs to the system account "dovecot"
+first_valid_uid = 1
+first_valid_gid = 1
+mail_location = maildir:/tmp/mail/%u
+service imap-login {
+  inet_listener imap {
+    port = 143
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+service pop3-login {
+  inet_listener pop3 {
+    port = 110
+  }
+}
+CONF
+    # The same mailbox under its address and its local part: Maia hands the
+    # server whichever its settings make of the address.
+    printf '%s\n' 'mailbox@example.com:{PLAIN}mailbox-password' 'mailbox:{PLAIN}mailbox-password' >"$imap_dir/users"
+    chmod -R a+rX "$imap_dir"
+    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    if docker build -q -t maia-test-dovecot - >/dev/null 2>&1 <<'DOCKERFILE'
+FROM debian:12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends dovecot-imapd dovecot-pop3d \
+    && rm -rf /var/lib/apt/lists/*
+CMD ["dovecot", "-F"]
+DOCKERFILE
+    then
+        docker run -d --name "$imap" --network "$net" --network-alias imap.test \
+            -v "$imap_dir/dovecot.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
+            -v "$imap_dir/tls:/etc/dovecot/tls:ro" maia-test-dovecot >/dev/null
+        # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
+        # config.local.php; logs in, and prints where the login sent the browser
+        # ("index.php" when it worked).
+        web_login_as() {
+            printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
+            chmod 0644 "$imap_dir/web/config.local.php"
+            docker rm -f -v "$web_auth" >/dev/null 2>&1 || true
+            docker run -d --name "$web_auth" --network "$net" -p 127.0.0.1::80 \
+                -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+                -e MAIA_DIR=/opt/maia -e MAIA_BASE_URL=http://mail.example.com/maia \
+                -v "$imap_dir/web:/etc/maia/web" "${mail_env[@]}" "$WEB_IMAGE" >/dev/null
+            local attempt
+            for attempt in $(seq 1 30); do
+                if docker exec "$web_auth" maia-web-healthcheck 2>/dev/null; then break; fi
+                sleep 1
+            done
+            local auth_base
+            auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
+            curl -s -o /dev/null -D - \
+                -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
+                -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
+                | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
+        }
+        imap_ca="\$auth_imap_tls_ca_file = '/etc/maia/web/imap-ca.crt';"
+        where=$(web_login_as mailbox@example.com mailbox-password \
+            "\$auth_method = 'imap'; \$auth_imap_host = 'imap.test'; \$auth_imap_port = 143; $imap_ca")
+        accounts=$(echo "SELECT COUNT(*) FROM users WHERE email = 'mailbox@example.com' AND maia_user_id > 0;" | sql | tr -d '[:space:]')
+        if grep -q 'index\.php' <<<"$where" && [ "$accounts" = 1 ]; then
+            ok "a mailbox's password logs in over IMAP with STARTTLS, and the account is made"
+        else
+            fail "logging in over IMAP with STARTTLS: sent to '${where:-nowhere}', accounts: $accounts"
+            docker logs "$web_auth" 2>&1 | tail -n 8
+            docker logs "$imap" 2>&1 | tail -n 5
+        fi
+        where=$(web_login_as mailbox@example.com wrong-password \
+            "\$auth_method = 'imap'; \$auth_imap_host = 'imap.test'; \$auth_imap_port = 143; $imap_ca")
+        if ! grep -q 'index\.php' <<<"$where"; then
+            ok "a wrong password is refused over IMAP"
+        else
+            fail "a wrong password logs in over IMAP"
+        fi
+        where=$(web_login_as mailbox@example.com mailbox-password \
+            "\$auth_method = 'imap'; \$auth_imap_host = 'ssl://imap.test'; \$auth_imap_port = 993; $imap_ca")
+        if grep -q 'index\.php' <<<"$where"; then
+            ok "a mailbox's password logs in over IMAP on TLS from the start (ssl://, port 993)"
+        else
+            fail "logging in over IMAP on TLS from the start: sent to '${where:-nowhere}'"
+            docker logs "$web_auth" 2>&1 | tail -n 8
+        fi
+        where=$(web_login_as mailbox@example.com mailbox-password \
+            "\$auth_method = 'pop3'; \$auth_pop3_host = 'imap.test'; \$auth_pop3_port = 110;")
+        if grep -q 'index\.php' <<<"$where"; then
+            ok "a mailbox's password logs in over POP3"
+        else
+            fail "logging in over POP3: sent to '${where:-nowhere}'"
+            docker logs "$web_auth" 2>&1 | tail -n 8
+            docker logs "$imap" 2>&1 | tail -n 5
+        fi
+        where=$(web_login_as mailbox@example.com wrong-password \
+            "\$auth_method = 'pop3'; \$auth_pop3_host = 'imap.test'; \$auth_pop3_port = 110;")
+        if ! grep -q 'index\.php' <<<"$where"; then
+            ok "a wrong password is refused over POP3"
+        else
+            fail "a wrong password logs in over POP3"
+        fi
+        # An account made at its first login has no statistics row yet. The
+        # scripts that keep the statistics make one for it, and used to warn
+        # "Use of uninitialized value" on the way. An old item of the
+        # account's, which expire-quarantine-cache.pl expires, has it work
+        # out the statistics of every account again.
+        mailbox_id=$(echo "SELECT maia_user_id FROM users WHERE email = 'mailbox@example.com';" | sql | tr -d '[:space:]')
+        if cron_has 'my ($stats_user_id) = $sth2->fetchrow_array();' /var/lib/maia/scripts/expire-quarantine-cache.pl; then
+            mailbox_stats() { echo "SELECT COUNT(*) FROM maia_stats WHERE user_id = ${mailbox_id:-0};" | sql | tr -d '[:space:]'; }
+            stats_before=$(mailbox_stats)
+            old_item=$(put_item "Maia regression old item" old@example.net 300 9 x S "${mailbox_id:-0}")
+            echo "UPDATE maia_mail SET received_date = '2001-01-01 00:00:00' WHERE id = $old_item;" | sql
+            expire_out=$(cron maia-cron-run expire-quarantine-cache.pl </dev/null 2>&1) || true
+            stats_after=$(mailbox_stats)
+            if [ "$stats_before" = 0 ] && [ "$stats_after" = 1 ] && ! grep -q -i 'uninitialized' <<<"$expire_out"; then
+                ok "for an account made at its first login, expire-quarantine-cache.pl makes the statistics row, without a warning"
+            else
+                fail "an account made at its first login: statistics rows $stats_before -> $stats_after; $({ grep -i -m 1 'uninitialized' <<<"$expire_out"; } || echo 'no warning')"
+            fi
+        else
+            skipped "this Maia source's expire-quarantine-cache.pl warns for an account without a statistics row"
+        fi
+        # The account the logins made goes again, with its statistics.
+        sql <<SQL
+DELETE FROM maia_stats WHERE user_id = ${mailbox_id:-0};
+DELETE FROM users WHERE email = 'mailbox@example.com';
+DELETE FROM maia_users WHERE user_name IN ('mailbox@example.com', 'mailbox');
+SQL
+    else
+        fail "the Dovecot test server could not be built"
+    fi
+    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    docker run --rm -v "$imap_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+    rmdir "$imap_dir" 2>/dev/null || true
+fi

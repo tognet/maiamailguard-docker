@@ -53,6 +53,8 @@ scan_7zip=maia-test-$kind-scan-7zip
 scan_bayes=maia-test-$kind-scan-bayes
 scan_crypt=maia-test-$kind-scan-crypt
 scan_reg=maia-test-$kind-scan-reg
+imap=maia-test-$kind-imap
+web_auth=maia-test-$kind-web-auth
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 dns_a=maia-test-$kind-dns-a
@@ -83,7 +85,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" \
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$web_auth" \
         "$dns_a" "$dns_b" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
