@@ -77,10 +77,10 @@ else
 fi
 # What rc.d's services are started with, and what Podman's API service has.
 grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -e command -e _cmd -e daemon | show
-# (Read a few times: just after the service starts, procstat sometimes
-# shows no environment for it yet.)
+# (Read for up to 30 s: just after the service starts, procstat sometimes
+# shows no environment for it yet, once for over 10 s.)
 api_pid=""; api_path=""
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 30); do
     api_pid=$(pgrep -f '/podman system service' | head -n 1)
     api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
     [ -n "$api_path" ] && break

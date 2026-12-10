@@ -1257,6 +1257,10 @@ FreeBSD:
 
 What is different:
 
+- **The base system:** FreeBSD's image without what no Maia image uses
+  (firewalls, ZFS, ssh, telnet, inetd, manual pages, make, vi, and the
+  locales other than `C.UTF-8`); `freebsd/base-remove.list` names them and
+  says why the rest stays.
 - **The base system's fixes:** FreeBSD's image of a release stays as the
   release came out. The build brings its base system up to the newest patch
   level FreeBSD has published, from FreeBSD's packages of the base system
@@ -1637,6 +1641,9 @@ health checks and a start at boot. Then each image is built from
 `cron.sh`, `web.sh`, `scan.sh` and `mx.sh`, the last one the whole path in
 through `maia-mx` and `maia-scan`. After them:
 
+- `libraries.sh` checks that every program in the five images finds the
+  libraries it loads, since the base system leaves some of FreeBSD's
+  packages out;
 - `pgsql.sh` runs them all against a PostgreSQL server on the machine,
   outside Podman, with `maia-mx` built for it;
 - `setup.sh` runs `maia-setup` and starts all of Maia with `podman compose`,

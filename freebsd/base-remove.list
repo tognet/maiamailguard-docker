@@ -1,0 +1,36 @@
+# Packages of FreeBSD's notoolchain image that no Maia image uses, removed
+# from the base system when the images are built (freebsd/base-trim.sh, run
+# by the base-root stage of Containerfile.freebsd). Everything else stays as
+# FreeBSD ships it. What the images do use, beyond FreeBSD's runtime image,
+# was found by looking at every image: the libraries their programs load
+# (MariaDB's server needs FreeBSD-tcpd, Postfix FreeBSD-blocklist, clamd
+# FreeBSD-utilities) and the programs their scripts call (file, su, cron,
+# sendmail, xz and the everyday tools of FreeBSD-utilities).
+
+# A list of packages for a minimal jail: it holds the others below in place.
+FreeBSD-set-minimal-jail
+
+# Translations and character sets of other languages: Maia's scripts run in
+# C.UTF-8, which base-trim.sh keeps.
+FreeBSD-locales
+
+# Firewalls and network services, which belong to the host.
+FreeBSD-pf
+FreeBSD-ipf
+FreeBSD-ipfw
+FreeBSD-natd
+FreeBSD-netmap
+FreeBSD-inetd
+FreeBSD-telnet
+FreeBSD-ssh
+
+# ZFS, which belongs to the host.
+FreeBSD-zfs
+FreeBSD-zfs-lib
+
+# Manual pages and their reader, make and an editor: tools for a person at
+# a terminal, not for the services.
+FreeBSD-kernel-man
+FreeBSD-mandoc
+FreeBSD-bmake
+FreeBSD-vi
