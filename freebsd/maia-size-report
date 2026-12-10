@@ -1,0 +1,15 @@
+#!/bin/sh
+# Where an image's size is, for the build's log: each stage of
+# Containerfile.freebsd runs this after installing what it adds. The largest
+# packages, and the largest directories two levels down, whatever their files
+# come from.
+#   size-report LABEL [HOW-MANY]
+set -eu
+label=$1
+n=${2:-12}
+echo "size: [$label] the largest packages"
+pkg query -a '%sb %n-%v' | sort -n | tail -n "$n" \
+    | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1048576, $2 }'
+echo "size: [$label] the largest directories (/ is the whole image)"
+du -xk -d 2 / 2>/dev/null | sort -n | tail -n "$n" \
+    | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1024, $2 }'

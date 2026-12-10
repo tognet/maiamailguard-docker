@@ -126,6 +126,8 @@ done
 timed "building maia-mx, the others cached" "$t"
 grep -E -e '^package: ' -e '^3\.[0-9]+\.[0-9]+' "$work/build-maia-mx.log" | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+# Where the size is: the build's own report (Containerfile.freebsd).
+grep '^size: ' "$work/build-maia-mx.log" | sed 's/^size: //' | show
 
 # --- 2 ------------------------------------------------------------------------------------
 note "2. What this Postfix can read"

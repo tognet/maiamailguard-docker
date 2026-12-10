@@ -119,7 +119,7 @@ for target in maia-database maia-web; do
     fi
 done
 timed "building maia-web, with maia-database cached" "$t"
-grep -E -e '^(package|size): ' -e '^PHP [0-9]' -e '^maia: stored mail' -e '^maia-fix: ' \
+grep -E -e '^package: ' -e '^PHP [0-9]' -e '^maia: stored mail' -e '^maia-fix: ' \
     "$work/build-maia-web.log" | sort -u | show
 if grep -q '^RESULT: all checks passed' "$work/build-maia-web.log"; then
     ok "maia-smoke-test at build: $(grep '^RESULT:' "$work/build-maia-web.log" | head -n 1)"
@@ -128,6 +128,8 @@ else
     fail "maia-smoke-test at build did not pass"
 fi
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+# Where the size is: the build's own report (Containerfile.freebsd).
+grep '^size: ' "$work/build-maia-web.log" | sed 's/^size: //' | show
 
 # --- the database, a mail server to send to, and maia-web -----------------------------------
 podman network create "$net" >/dev/null
