@@ -295,12 +295,16 @@ $enable_global_cache = 1;
 $pax = 'cpio';
 # Without rar and unrar, the ARJ decoder still works.
 $unrar = undef;
-# No 7-Zip: the image's 7-Zip would take ZIP, ARJ, tar and cpio archives
-# over from the decoders these tests are about.
-$sevenzip = undef;
 # SpamAssassin's report in an X-Spam-Report header field.
 $sa_spam_report_header = 1;
 CONF
+    # No 7-Zip: the image's 7-Zip would take ZIP, ARJ, tar and cpio archives
+    # over from the decoders these tests are about. (Only for a maiad that
+    # knows the setting: one that does not, such as einheit's, would not
+    # start with it, and has no 7-Zip decoder to turn off.)
+    if maiad_has '$sevenzip'; then
+        printf '%s\n' '$sevenzip = undef;' >>"$reg_dir/scan/maiad.local.conf"
+    fi
     # A rule whose description has letters beyond ASCII: SpamAssassin's
     # report quotes it.
     mkdir "$reg_dir/spamassassin"
