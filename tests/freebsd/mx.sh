@@ -62,6 +62,8 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Stopped by the workflow's time limit (SIGTERM): clean up all the same.
+trap 'exit 143' INT TERM
 
 egress=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
 host_ip=$(ifconfig "$egress" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
@@ -230,8 +232,18 @@ podman logs mx 2>&1 | grep -q "^maia: DNS: your resolvers (MAIA_DNS_RESOLVERS): 
     && ok "the log says which resolvers it asks" || fail "no 'maia: DNS:' line in the log"
 names "at the first start"
 if podman exec mx maia-mx-healthcheck; then ok "maia-mx-healthcheck passes"; else fail "maia-mx-healthcheck fails"; fi
-# A restart keeps the container's files, /etc/resolv.conf included.
-timeout -k 10 120 podman restart -t 30 mx >/dev/null 2>&1
+# A restart keeps the container's files, /etc/resolv.conf included. It is to
+# be quick: dnsmasq stops with the container. (--foreground: FreeBSD's timeout
+# would otherwise wait for the container's conmon, which outlives podman.)
+t=$(now)
+timeout --foreground -k 10 120 podman restart -t 30 mx >/dev/null 2>&1
+restart_status=$?
+timed "podman restart" "$t"
+if [ "$restart_status" = 0 ] && [ $(($(now) - t)) -lt 25 ]; then
+    ok "it restarts at once, dnsmasq stopping with it"
+else
+    fail "podman restart: exit $restart_status after $(($(now) - t)) s"
+fi
 if wait_until 90 mx_answers; then
     names "after a restart"
     if podman exec mx maia-mx-healthcheck; then ok "after a restart, maia-mx-healthcheck passes"; else fail "after a restart, maia-mx-healthcheck fails"; fi

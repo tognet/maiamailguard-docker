@@ -40,6 +40,8 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Stopped by the workflow's time limit (SIGTERM): clean up all the same.
+trap 'exit 143' INT TERM
 
 note "the machine"
 freebsd-version -ku | show

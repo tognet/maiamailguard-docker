@@ -8,10 +8,12 @@
 # other containers' names, so instead dnsmasq runs in this container on
 # 127.0.0.1 and forwards:
 #   names in Podman's domain (dns.podman), and names without a dot
-#       to Podman's resolver, which knows the containers
+#       to Podman's resolver (the network's gateway), which knows the
+#       containers
 #   everything else
 #       to MAIA_DNS_RESOLVERS
-# It is written again at every start of the container.
+# It is written again at every start of the container. dnsmasq stays in the
+# container's process group, so that stopping the container stops it too.
 #
 #   maia-mx-dns --check   only writes the configuration, with a stand-in for
 #                         Podman's resolver, and has dnsmasq check it (the
@@ -53,9 +55,17 @@ elif [ "$(head -n 1 /etc/resolv.conf 2>/dev/null)" != "$marker" ]; then
 elif [ ! -f "$podman_conf" ]; then
     die "/etc/resolv.conf is maia-mx-dns's own, and what Podman wrote is gone; recreate the container: podman compose up -d --force-recreate maia-mx"
 fi
-podman_ns=$(awk '$1 == "nameserver" { print $2 }' "$podman_conf")
-[ -n "$podman_ns" ] \
+# Podman names its own resolver first, on the network's gateway, and then
+# this host's resolvers, which know nothing of the containers.
+named=$(awk '$1 == "nameserver" { print $2 }' "$podman_conf")
+[ -n "$named" ] \
     || die "Podman named no resolver in /etc/resolv.conf, so the other containers' names cannot be found"
+gateway=$(route -n get default 2>/dev/null | awk '$1 == "gateway:" { print $2 }') || gateway=""
+podman_ns=""
+for ns in $named; do
+    [ "$ns" != "$gateway" ] || podman_ns=$ns
+done
+[ -n "$podman_ns" ] || podman_ns=$(echo "$named" | head -n 1)
 
 {
     echo "# Written by maia-mx-dns at the start of maia-mx, from MAIA_DNS_RESOLVERS."
@@ -70,10 +80,8 @@ podman_ns=$(awk '$1 == "nameserver" { print $2 }' "$podman_conf")
     echo "no-hosts"
     # Your resolvers' DNSSEC verdict is passed on (DANE, if main.local.cf asks for it).
     echo "proxy-dnssec"
-    for ns in $podman_ns; do
-        echo "server=/dns.podman/$ns"
-        echo "server=//$ns"
-    done
+    echo "server=/dns.podman/$podman_ns"
+    echo "server=//$podman_ns"
     for r in $servers; do echo "server=$r"; done
 } >"$conf"
 if [ "${1:-}" = --check ]; then
@@ -85,8 +93,23 @@ fi
 install -d -m 0755 "$(dirname "$pid_file")"
 dnsmasq --test --conf-file="$conf" >/dev/null 2>&1 \
     || { dnsmasq --test --conf-file="$conf" >&2 || true; die "dnsmasq does not accept $conf"; }
-# dnsmasq goes into the background once it listens, and says why if it cannot.
-dnsmasq --conf-file="$conf" || die "dnsmasq did not start (above)"
+# In the foreground of its own, but in this container's process group: a
+# dnsmasq that went into the background by itself would leave that group, and
+# stopping the container would wait for it in vain. It writes its pid file
+# once it listens; one that cannot start says why and ends at once.
+rm -f "$pid_file"
+dnsmasq --keep-in-foreground --conf-file="$conf" &
+dns_pid=$!
+i=0
+until [ "$(cat "$pid_file" 2>/dev/null)" = "$dns_pid" ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 100 ]; then
+        kill "$dns_pid" 2>/dev/null || true
+        wait "$dns_pid" 2>/dev/null || true
+        die "dnsmasq did not start (above)"
+    fi
+    sleep 0.1
+done
 
 # Written in place: /etc/resolv.conf is a file Podman mounted.
 {
@@ -95,4 +118,4 @@ dnsmasq --conf-file="$conf" || die "dnsmasq did not start (above)"
     grep -E '^[[:space:]]*(search|domain|options)[[:space:]]' "$podman_conf" || true
 } >/etc/resolv.conf || die "could not write /etc/resolv.conf"
 
-echo "maia: DNS: your resolvers (MAIA_DNS_RESOLVERS):$servers; container names: Podman's resolver, $(printf '%s' "$podman_ns" | tr '\n' ' ')"
+echo "maia: DNS: your resolvers (MAIA_DNS_RESOLVERS):$servers; container names: Podman's resolver, $podman_ns"

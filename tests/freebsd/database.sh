@@ -49,6 +49,8 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Stopped by the workflow's time limit (SIGTERM): clean up all the same.
+trap 'exit 143' INT TERM
 
 # health NAME [SECONDS]: wait until the container reports healthy; print the
 # last status.

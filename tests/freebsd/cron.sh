@@ -52,6 +52,8 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Stopped by the workflow's time limit (SIGTERM): clean up all the same.
+trap 'exit 143' INT TERM
 
 egress=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
 host_ip=$(ifconfig "$egress" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
