@@ -353,6 +353,10 @@ docker compose build --pull --no-cache
 docker compose up -d
 ```
 
+On FreeBSD the same two commands, as `podman compose`, pick up FreeBSD's
+package updates and the fixes for its base system (see
+[On FreeBSD](#on-freebsd)).
+
 Virus signatures and SpamAssassin's rules need none of this: the filter
 fetches both by itself, every day.
 
@@ -1253,6 +1257,12 @@ FreeBSD:
 
 What is different:
 
+- **The base system's fixes:** FreeBSD's image of a release stays as the
+  release came out. The build brings its base system up to the newest patch
+  level FreeBSD has published, from FreeBSD's packages of the base system
+  (pkgbase); the build's log names it (`maia: base system: 15.1-RELEASE-p…`).
+  A build from the cache keeps the patch level it had: build with
+  `--no-cache` for the newest (see [Updating](#updating)).
 - **Health checks:** Podman on FreeBSD does not run an image's health check
   by itself. The `maia_healthchecks` service does, at each image's interval,
   so `podman compose ps` and Compose's `depends_on` see `healthy` as on

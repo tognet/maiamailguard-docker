@@ -116,6 +116,8 @@ timed "building maia-cron, with maia-database cached" "$t"
 grep -E -e '^SpamAssassin version' -e 'updates_spamassassin_org' -e '^[a-z]*/postgresql[0-9]+-client' \
     "$work/build-maia-cron.log" | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+# Where the size is: the build's own report (Containerfile.freebsd).
+grep '^size: ' "$work/build-maia-cron.log" | sed 's/^size: //' | show
 
 # --- the database, and a mail server to send to ---------------------------------------------
 podman network create "$net" >/dev/null

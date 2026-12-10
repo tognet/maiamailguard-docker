@@ -13,6 +13,9 @@
 #      ├─ maia-cron     runs those scripts on a schedule
 #      └─ maia-scan     the mail filter: maiad, ClamAV and SpamAssassin
 #
+# base is FreeBSD's image of the release with the fixes FreeBSD has published
+# for its base system since then (the base-root stage).
+#
 # Build an image with Podman, in Docker's image format (Podman's own format
 # drops HEALTHCHECK):
 #   podman build --format docker -f Containerfile.freebsd --target maia-database -t maia-database .
@@ -73,12 +76,71 @@ RUN set -eux; \
     [ "$(sha256 -q /out/mimeDecode.php)" = "${MIMEDECODE_FIX_SHA256}" ]
 
 # ---------------------------------------------------------------------------
-# base: what every Maia image shares
+# freebsd: FreeBSD's own image of the release, as FreeBSD publishes it
 # ---------------------------------------------------------------------------
 # freebsd-notoolchain and not the smaller freebsd-runtime: the start-up
 # scripts use awk, getent, stat, timeout, nc, su and cron, which only this one
-# of the two has. Its layers are shared by all the images on a host.
-FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS base
+# of the two has.
+FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd
+
+# ---------------------------------------------------------------------------
+# base-root: FreeBSD's image, with the base system's fixes since the release
+# ---------------------------------------------------------------------------
+# FreeBSD's image of a release stays as it was when the release came out. The
+# security and errata fixes since then are packages of FreeBSD's base system
+# (pkgbase), in its FreeBSD-base repository. They are installed here into a
+# copy of the image's files, in /rootfs, with pkg --rootdir, the way FreeBSD
+# builds its images. Not into the container's own files: in a container,
+# Podman mounts /etc/hosts and /etc/resolv.conf over the image's, and pkg
+# cannot replace a file that something is mounted over (the FreeBSD Handbook
+# calls this "Cross-device link"). Only /rootfs leaves this stage.
+#
+# The newest fixes are those FreeBSD has when this stage is built: a build
+# that takes the stage from its cache keeps the patch level it had. Build
+# with --no-cache to bring it up to date.
+FROM freebsd AS base-root
+
+COPY --from=freebsd / /rootfs/
+COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY freebsd/tree-list.sh /tree-list.sh
+
+RUN set -eux; \
+    # The copy is FreeBSD's image: the same files, with the same owners,
+    # modes and hard links (this container's own files are still the image's).
+    sh /tree-list.sh / >/tmp/image.list; \
+    sh /tree-list.sh /rootfs >/tmp/rootfs.list; \
+    if ! diff -u /tmp/image.list /tmp/rootfs.list >/tmp/copy.diff; then \
+        head -n 40 /tmp/copy.diff; \
+        echo "maia: the copy of FreeBSD's image differs from the image (above)"; \
+        exit 1; \
+    fi; \
+    echo "maia: base system as FreeBSD's image has it: $(sh /rootfs/bin/freebsd-version -u)"; \
+    # FreeBSD-base on, in this stage alone: the images leave it off (see
+    # freebsd/pkg-repos.conf). pkg itself comes from ports.
+    printf 'FreeBSD-base: {\n  enabled: yes\n}\n' >/usr/local/etc/pkg/repos/base.conf; \
+    env ASSUME_ALWAYS_YES=yes pkg bootstrap -f -r FreeBSD-ports; \
+    # The fixes, from FreeBSD-base alone; the copy has nothing from ports.
+    # A time limit, so that a download that stalls ends the build, and says
+    # where, instead of holding it until the CI job's own limit.
+    env IGNORE_OSVERSION=yes timeout -k 30 1200 pkg --rootdir /rootfs upgrade -y -r FreeBSD-base; \
+    out=$(env IGNORE_OSVERSION=yes timeout -k 30 600 pkg --rootdir /rootfs upgrade -n -r FreeBSD-base 2>&1) || true; \
+    echo "$out" | tail -n 3; \
+    echo "$out" | grep -q 'Your packages are up to date'; \
+    echo "maia: base system: $(sh /rootfs/bin/freebsd-version -u)"; \
+    # As FreeBSD's image: no downloaded packages, no repository catalogue.
+    rm -rf /rootfs/var/cache/pkg/* /rootfs/var/db/pkg/repos; \
+    # What the base stage checks its own copy against.
+    sh /tree-list.sh /rootfs >/rootfs.list
+
+# ---------------------------------------------------------------------------
+# base: what every Maia image shares
+# ---------------------------------------------------------------------------
+# FreeBSD, as base-root left it. Its layer is shared by all the images on a
+# host.
+FROM scratch AS base
+
+COPY --from=base-root /rootfs/ /
+CMD ["/bin/sh"]
 
 ARG MAIA_REPO
 ARG MAIA_REF
@@ -86,12 +148,24 @@ ARG MAIA_REF
 # Packages from FreeBSD's latest branch, not the quarterly one, in this
 # image and every image built on it.
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY --from=base-root /rootfs.list /tmp/rootfs.list
+COPY freebsd/tree-list.sh /tmp/tree-list.sh
 
 # bash for the entrypoints written in it, Perl for Maia. Both live under
 # /usr/local on FreeBSD; the links let the scripts name them as they do on
 # Linux (#!/bin/bash, #!/usr/bin/perl), Maia's own scripts included. /run is
 # where the scripts keep sockets, PID files and the key copy, as on Linux.
 RUN set -eux; \
+    # This image's files are base-root's copy, owners, modes and hard links
+    # included.
+    sh /tmp/tree-list.sh / >/tmp/base.list; \
+    if ! diff -u /tmp/rootfs.list /tmp/base.list >/tmp/copy.diff; then \
+        head -n 40 /tmp/copy.diff; \
+        echo "maia: this image's files differ from base-root's (above)"; \
+        exit 1; \
+    fi; \
+    rm /tmp/tree-list.sh /tmp/rootfs.list /tmp/base.list /tmp/copy.diff; \
+    echo "maia: base system: $(freebsd-version -u)"; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
@@ -115,10 +189,12 @@ COPY --from=source /src/LICENSE.txt /usr/share/doc/maia/LICENSE.txt
 COPY common/maia-common.sh /usr/local/lib/maia/common.sh
 COPY common/maia-platform.sh /usr/local/lib/maia/platform.sh
 COPY common/maia-install-templates common/maia-as-maia /usr/local/bin/
+COPY freebsd/maia-size-report /usr/local/lib/maia/size-report
 
 RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/common.sh /usr/local/lib/maia/platform.sh; \
-    chmod 0755 /usr/local/bin/maia-install-templates /usr/local/bin/maia-as-maia; \
+    chmod 0755 /usr/local/bin/maia-install-templates /usr/local/bin/maia-as-maia \
+               /usr/local/lib/maia/size-report; \
     chmod -R u=rwX,go=rX /usr/share/maia/local; \
     # The shell helpers load in both shells the entrypoints use, and know
     # where they are.
@@ -128,7 +204,8 @@ RUN set -eux; \
     maia-install-templates; \
     test -r /var/lib/maia/templates/digest.tpl; \
     test -s /usr/share/maia/schema/maia-mysql.sql; \
-    test -s /usr/share/maia/schema/maia-pgsql.sql
+    test -s /usr/share/maia/schema/maia-pgsql.sql; \
+    /usr/local/lib/maia/size-report base
 
 # ---------------------------------------------------------------------------
 # dbd-mysql: Perl's DBD::mysql, built against MariaDB's client library
@@ -181,9 +258,7 @@ RUN set -eux; \
     pkg install -y "${MARIADB_PKG}-server" p5-DBI; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
-    # The largest packages, for the build's log.
-    pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
-        | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
+    /usr/local/lib/maia/size-report maia-database; \
     rm -rf /usr/local/etc/mysql /usr/local/etc/my.cnf; \
     mkdir -p /usr/local/etc/mysql/conf.d; \
     install -d -o mysql -g mysql -m 0755 /var/lib/mysql /run/mysqld; \
@@ -217,9 +292,7 @@ RUN set -eux; \
     mariadbd --print-defaults | grep -q -e '--datadir=/var/lib/mysql'; \
     mariadbd --print-defaults | grep -q -e '--bind-address=0.0.0.0'; \
     mariadbd --print-defaults | grep -q -e '--skip-name-resolve'; \
-    mariadbd --user=mysql --help --verbose >/dev/null; \
-    du -sh /usr/local/lib /usr/local/libexec /usr/local/share /usr/local/lib/perl5 /var/db/pkg 2>/dev/null \
-        | sed 's/^/size: /'
+    mariadbd --user=mysql --help --verbose >/dev/null
 
 EXPOSE 3306
 VOLUME ["/var/lib/mysql"]
@@ -269,7 +342,8 @@ RUN set -eux; \
     master=/usr/local/etc/postfix/master.cf; \
     [ -f "$master" ] || master=/usr/local/etc/postfix/master.cf.sample; \
     install -m 0644 "$master" /usr/share/maia/postfix-master.cf; \
-    install -d -m 0755 /etc/maia
+    install -d -m 0755 /etc/maia; \
+    /usr/local/lib/maia/size-report maia-mx
 
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
@@ -361,8 +435,7 @@ RUN set -eux; \
     timeout -k 10 300 pear install "Log-${PEAR_LOG_VERSION}" || true; \
     rm -rf /tmp/pear; \
     [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
-    pkg query -a '%sb %n-%v' | sort -n | tail -n 12 \
-        | awk '{ printf "size: %5.0f MB  %s\n", $1 / 1048576, $2 }'; \
+    /usr/local/lib/maia/size-report maia-web; \
     pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
     echo "package: pear Log-$(pear list | awk '$1 == "Log" { print $2 }')"; \
@@ -524,7 +597,8 @@ RUN set -eux; \
     # to sa-update, which fetches the current ones and checks their signature
     # (status 1 is "nothing newer", which cannot be on a first run).
     sa-update -v; \
-    ls -d /var/db/spamassassin/*/updates_spamassassin_org
+    ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
+    /usr/local/lib/maia/size-report perl-base
 
 COPY --from=dbd-mysql /out/usr/local/lib/perl5/ /usr/local/lib/perl5/
 COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
@@ -672,7 +746,8 @@ RUN set -eux; \
     cp -Rp /var/db/spamassassin/. /var/lib/spamassassin/; \
     rm -rf /var/db/spamassassin; \
     ln -s /var/lib/spamassassin /var/db/spamassassin; \
-    ls -d /var/db/spamassassin/*/updates_spamassassin_org
+    ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
+    /usr/local/lib/maia/size-report maia-scan
 
 # maiad is started as root, so it goes where only root can change it.
 COPY --from=source /src/linux/maiad /usr/local/sbin/maiad

@@ -4,7 +4,8 @@
 #
 #   1  freebsd/host-setup.sh prepares the host, and a second run changes nothing
 #   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
-#   3  its base stage builds, in Docker's image format
+#   3  its base stage builds, in Docker's image format, with the fixes FreeBSD
+#      has published for the base system since the release
 #   4  in a container of it, platform.sh and maia-as-maia do what the start-up
 #      scripts need (tests/freebsd/platform-check.sh)
 #   5  maia_container_log_pipe carries a child's output to the container log
@@ -135,13 +136,34 @@ t=$(now)
 if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
-    grep -e '^bash ' -e '^perl ' "$work/build.log" | show
+    grep -e '^bash ' -e '^perl ' -e '^maia: base system' "$work/build.log" | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+    grep '^size: ' "$work/build.log" | sed 's/^size: //' | show
 else
     tail -n 30 "$work/build.log" | show
     fail "the base stage does not build"
 fi
 timed "building the base stage" "$t"
+
+# The base system has the fixes FreeBSD has published since the release
+# (base-root): FreeBSD-base, which the image leaves off, has nothing newer.
+# And the image's own pkg settings keep FreeBSD-base off.
+podman run --rm "$image" freebsd-version -u | sed 's/^/     base system: /'
+if out=$(timeout -k 10 600 podman run --rm "$image" sh -c '
+        printf "FreeBSD-base: {\n  enabled: yes\n}\n" >/usr/local/etc/pkg/repos/base.conf
+        IGNORE_OSVERSION=yes pkg upgrade -n -r FreeBSD-base' 2>&1) \
+        && echo "$out" | grep -q 'Your packages are up to date'; then
+    ok "the base system is at FreeBSD's newest patch level: FreeBSD-base has nothing newer"
+else
+    echo "$out" | tail -n 15 | show
+    fail "FreeBSD-base has newer packages than the image's base system"
+fi
+if podman run --rm "$image" pkg -vv 2>&1 | awk '/^ *FreeBSD-base: *[{]/ { b = 1 }
+        b && /enabled *: *yes/ { on = 1 }  b && /^ *[}]/ { b = 0 }  END { exit !on }'; then
+    fail "the image's pkg settings have FreeBSD-base on"
+else
+    ok "the image's pkg settings leave FreeBSD-base off (the base system is updated by rebuilding)"
+fi
 
 # --- 4 ------------------------------------------------------------------------------------
 note "4. platform.sh and maia-as-maia in a container"

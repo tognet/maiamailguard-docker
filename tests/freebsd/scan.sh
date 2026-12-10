@@ -125,6 +125,8 @@ timed "building maia-scan, with maia-database and perl-base cached" "$t"
 grep -E -e '^package: ' -e '^maia: ' -e '^ClamAV [0-9]' -e '^#!/usr/bin/perl' \
     "$work/build-maia-scan.log" | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+# Where the size is: the build's own report (Containerfile.freebsd).
+grep '^size: ' "$work/build-maia-scan.log" | sed 's/^size: //' | show
 
 # --- the database, a mail server to hand mail back to, and your folders ----------------------
 podman network create --subnet "$subnet" "$net" >/dev/null
