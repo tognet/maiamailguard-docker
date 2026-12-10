@@ -88,6 +88,17 @@ close($in);
 $conf =~ s/^1;[^\n]*\n\s*\z//m
     or die "maia: $template does not end the way this image expects (a final '1;' line)\n";
 
+# maiad_knows TEXT: whether the installed maiad has TEXT in it, as a setting
+# it reads. (If maiad can not be read, the setting is written all the same.)
+sub maiad_knows {
+    my ($text) = @_;
+    open(my $mf, '<', '/usr/local/sbin/maiad') or return 1;
+    while (my $line = <$mf>) {
+        return 1 if index($line, $text) >= 0;
+    }
+    return 0;
+}
+
 my @lines = (
     '',
     '###########################################################################',
@@ -142,11 +153,18 @@ my @lines = (
     '# 1 = SpamAssassin runs no tests that need the network (DNS blocklists,',
     '# Razor); for hosts without a resolver of their own.',
     '$sa_local_tests_only = ' . (env_bool('MAIA_SA_LOCAL_TESTS_ONLY', 0) ? 1 : 0) . ';',
-    '',
-    '# 1 = each account has a Bayes database of its own, used for its mail once',
-    '# it has learned enough (MAIA_PER_USER_BAYES).',
-    '$sa_per_user_bayes = ' . ($per_user_bayes ? 1 : 0) . ';',
 );
+# maiad reads this file under "use strict", so a setting it does not know
+# stops it. A maiad without per-user Bayes (einheit's, for one) gets the file
+# without that setting.
+if (maiad_knows('$sa_per_user_bayes')) {
+    push @lines, '',
+        '# 1 = each account has a Bayes database of its own, used for its mail once',
+        '# it has learned enough (MAIA_PER_USER_BAYES).',
+        '$sa_per_user_bayes = ' . ($per_user_bayes ? 1 : 0) . ';';
+} elsif ($per_user_bayes) {
+    print STDERR "maia: MAIA_PER_USER_BAYES is set, but this maiad has no Bayes database per account; left out\n";
+}
 if (defined(my $key_file = key_file_copy())) {
     push @lines, '',
         '# Mail is stored encrypted, with this key (MAIA_KEY_FILE; the entrypoint',
