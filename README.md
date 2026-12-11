@@ -1217,38 +1217,45 @@ changed later under System Configuration in the web interface.
 | `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
 | `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
-### A PostgreSQL database of the older layout
+### A database of an older Maia
 
-A PostgreSQL database made from an older Maia schema may keep the mail and
-the addresses in `text` columns, where the current schema has `bytea`.
-There, mail with raw 8-bit text is garbled in the viewer and when released,
-and mail stored encrypted can not be read. `maiadbtool.pl` tells you which
-layout you have, and changes nothing:
+A database made from an older Maia schema, back to Maia 1.0.2a, PostgreSQL
+or MySQL/MariaDB, can lack columns, keys and functions the current one has,
+or keep the mail and the addresses as text where the current schema has
+binary columns. There, mail with raw 8-bit text is garbled in the viewer and
+when released, and mail stored encrypted can not be read. It includes a
+database the web upgrader of older Maia versions left part-way.
+`maiadbtool.pl` tells you what upgrading it takes, and changes nothing:
 
 ```sh
-docker compose exec maia-cron maia-cron-run maiadbtool.pl --check-pg-layout
+docker compose exec maia-cron maia-cron-run maiadbtool.pl --check-layout
 ```
 
-It also upgrades the database to the current layout:
+It ends with 0 when the database has the current layout, 2 when it can be
+upgraded, and 1 when something is in the way. It also upgrades the
+database:
 
 1. Make a backup of the database, and deal with any problems the check
    lists.
-2. Stop every filter that uses the database: `docker compose stop maia-scan`
-   on each host. A filter left running would go on storing mail the old way.
+2. Stop what uses the database: `docker compose stop maia-scan maia-web
+   maia-cron` on each host. A filter left running would go on storing mail
+   the old way.
 3. Upgrade:
 
    ```sh
-   docker compose exec maia-cron maia-cron-run maiadbtool.pl --upgrade-pg-layout
+   docker compose run --rm maia-cron maia-cron-run maiadbtool.pl --upgrade-layout
    ```
 
-   It converts the columns in one transaction. If anything fails, nothing
-   is changed, and it says why.
-4. Start the filters again: `docker compose start maia-scan`.
+   On PostgreSQL it makes every change in one transaction: if anything
+   fails, nothing is changed, and it says why. On MySQL and MariaDB each
+   change is kept as it is made: if one fails, it stops there and says why,
+   and once the cause is dealt with, running it again goes on from there.
+4. Start them again: `docker compose start maia-cron maia-web maia-scan`.
 
 Mail with raw 8-bit text stored before the upgrade reads back as it was
 sent afterwards. Mail stored encrypted before it was cut short when it was
-stored, and stays unreadable. `docs/postgresql-text-layout.txt` in the Maia
-source has the details.
+stored, and stays unreadable. `docs/database-layout.txt` in the Maia source
+has the details.
 
 **Building**
 

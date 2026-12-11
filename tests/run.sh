@@ -1892,7 +1892,7 @@ SQL
             # answers 451. Then the web interface has to show and release
             # exactly what was sent. The older layout, with the mail in a text
             # column, keeps ASCII as it was sent, backslashes included, but not
-            # raw 8-bit text (docs/postgresql-text-layout.txt in the Maia
+            # raw 8-bit text (docs/database-layout.txt in the Maia
             # source): there only the ASCII part is checked.
             if [ "$db_type" = pgsql ]; then
                 bytes_line='MAIA-BYTES C:\Users\tog let’s café'
@@ -2453,16 +2453,22 @@ SQL
     fi
 
     # --- the older layout upgraded to the current one ---------------------------
-    # postgres-text only. maiadbtool.pl --upgrade-pg-layout makes the older
-    # layout's text columns bytea, and gives back the bytes stored in them. A
-    # message with raw 8-bit text is stored first, while they are text; after
-    # the upgrade it has to read back as it was sent. The filter is stopped for
-    # the upgrade and started again, as the steps in the Maia source's
-    # docs/postgresql-text-layout.txt say. The rest of the tests, mail stored
-    # encrypted among them, then run against the upgraded database.
+    # postgres-text only. maiadbtool.pl --upgrade-layout (--upgrade-pg-layout
+    # in older sources) makes the older layout's text columns bytea, and gives
+    # back the bytes stored in them. A message with raw 8-bit text is stored
+    # first, while they are text; after the upgrade it has to read back as it
+    # was sent. The filter is stopped for the upgrade and started again, as the
+    # steps in the Maia source's docs/database-layout.txt say. The rest of the
+    # tests, mail stored encrypted among them, then run against the upgraded
+    # database.
     pg_still_text=0
+    layout_check=--check-layout layout_upgrade=--upgrade-layout
     if [ "$kind" = postgres-text ] \
-            && ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'upgrade-pg-layout' /var/lib/maia/scripts/maiadbtool.pl; then
+            && ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'upgrade-layout' /var/lib/maia/scripts/maiadbtool.pl; then
+        layout_check=--check-pg-layout layout_upgrade=--upgrade-pg-layout
+    fi
+    if [ "$kind" = postgres-text ] \
+            && ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F -e "${layout_upgrade#--}" /var/lib/maia/scripts/maiadbtool.pl; then
         pg_still_text=1
         skipped "this Maia source's maiadbtool.pl can not upgrade the older layout, so the upgrade is not tested"
     elif [ "$kind" = postgres-text ]; then
@@ -2484,29 +2490,36 @@ SQL
         fi
 
         layout_rc=0
-        layout_out=$(cron maia-cron-run maiadbtool.pl --check-pg-layout </dev/null 2>&1) || layout_rc=$?
-        layout_text=$({ grep -c 'text, to be made bytea' <<<"$layout_out"; } || true)
-        if [ "$layout_rc" = 0 ] && [ "$layout_text" = 5 ] && grep -q -F 'maia.maia_mail.contents: text' <<<"$layout_out"; then
-            ok "maiadbtool.pl --check-pg-layout finds the five text columns in the schema maia, and nothing in the way"
+        layout_out=$(cron maia-cron-run maiadbtool.pl $layout_check </dev/null 2>&1) || layout_rc=$?
+        if [ "$layout_check" = --check-layout ]; then
+            # Exit 2: an upgrade is needed, and nothing is in the way.
+            layout_text=$({ grep -c -E 'users: email to bytea|mailaddr: email to bytea|maia_mail: sender_email, envelope_to and contents to bytea' <<<"$layout_out"; } || true)
+            layout_found() { [ "$layout_rc" = 2 ] && [ "$layout_text" = 3 ] && ! grep -q 'In the way' <<<"$layout_out"; }
         else
-            fail "maiadbtool.pl --check-pg-layout: exit $layout_rc, $layout_text text column(s)"
+            layout_text=$({ grep -c 'text, to be made bytea' <<<"$layout_out"; } || true)
+            layout_found() { [ "$layout_rc" = 0 ] && [ "$layout_text" = 5 ] && grep -q -F 'maia.maia_mail.contents: text' <<<"$layout_out"; }
+        fi
+        if layout_found; then
+            ok "maiadbtool.pl $layout_check finds the five text columns in the schema maia, and nothing in the way"
+        else
+            fail "maiadbtool.pl $layout_check: exit $layout_rc, $layout_text line(s) for the text columns"
             sed 's/^.*\] //' <<<"$layout_out" | tail -n 15
         fi
 
         docker stop --time 30 "$scan" >/dev/null
         upgrade_rc=0
-        upgrade_out=$(cron maia-cron-run maiadbtool.pl --upgrade-pg-layout </dev/null 2>&1) || upgrade_rc=$?
+        upgrade_out=$(cron maia-cron-run maiadbtool.pl $layout_upgrade </dev/null 2>&1) || upgrade_rc=$?
         if [ "$upgrade_rc" = 0 ] && [ "$(pg_layout_count bytea)" = 5 ] && grep -q 'Upgraded:' <<<"$upgrade_out"; then
-            ok "maiadbtool.pl --upgrade-pg-layout makes them bytea"
+            ok "maiadbtool.pl $layout_upgrade makes them bytea"
         else
-            fail "maiadbtool.pl --upgrade-pg-layout: exit $upgrade_rc, $(pg_layout_count bytea) of the five columns bytea"
+            fail "maiadbtool.pl $layout_upgrade: exit $upgrade_rc, $(pg_layout_count bytea) of the five columns bytea"
             sed 's/^.*\] //' <<<"$upgrade_out" | tail -n 15
         fi
         pg_contents_bytes=contents
-        if cron maia-cron-run maiadbtool.pl --check-pg-layout </dev/null 2>&1 | grep -q 'has the current layout'; then
-            ok "afterwards --check-pg-layout reports the current layout"
+        if cron maia-cron-run maiadbtool.pl $layout_check </dev/null 2>&1 | grep -q 'has the current layout'; then
+            ok "afterwards $layout_check reports the current layout"
         else
-            fail "afterwards --check-pg-layout does not report the current layout"
+            fail "afterwards $layout_check does not report the current layout"
         fi
         docker start "$scan" >/dev/null
         if wait_for_scan "$scan"; then
@@ -3242,6 +3255,206 @@ if [ "$scan_up" = 1 ]; then
     docker rm -f -v "$mx" "$scan2" >/dev/null 2>&1 || true
 else
     fail "skipped, because the mail filter did not come up"
+fi
+
+# --- a Maia 1.0.2a database brought to the current layout ------------------------
+# mariadb and postgres. The database is taken back to the layout of Maia 1.0.2a
+# (schema version 9): the columns, keys and functions later versions added are
+# dropped, and the mail and the addresses are text again, holding messages
+# stored the way old filters stored them. maiadbtool.pl --upgrade-layout must
+# bring it back to the current layout, the messages' bytes as they were sent,
+# and the filter must work on it afterwards. postgres-text tests the text
+# columns alone, further up.
+if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
+    note "a Maia 1.0.2a database brought to the current layout"
+    if [ "$db_type" = mysql ]; then layout_code=layout_plan_mysql; else layout_code=layout_plan_pg; fi
+    if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F "$layout_code" /var/lib/maia/scripts/maiadbtool.pl; then
+        skipped "this Maia source's maiadbtool.pl can not upgrade a $kind database of an older layout, so that is not tested"
+    else
+        old_admin=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+        old_token=$(printf 'old%061d' 1)
+        # The bytes of the messages, and of the subject, as sent.
+        old_subject_hex=4d61696120312e302e3261204772c3bcc39f65
+        old_mail_hex=5375626a6563743a204d61696120312e302e3261204772c3bcc39f650d0a0d0a4d4149412d4f4c4420433a5c55736572735c746f6720636166e9206c6574e28099730d0a
+        old_utf8_hex=5375626a6563743a204d61696120312e302e3261205554462d380d0a0d0a4d4149412d4f4c442d5554463820e4b8ade6968720636166c3a90d0a
+        old_awl_hex=636166c3a9406f6c642e6578616d706c65
+        old_clear="DELETE FROM maia_mail_recipients; DELETE FROM maia_sa_rules_triggered;
+                   DELETE FROM maia_banned_attachments_found; DELETE FROM maia_viruses_detected;
+                   DELETE FROM maia_mail; DELETE FROM awl;"
+        if [ "$db_type" = mysql ]; then
+            # A latin1 database, as MySQL made them then: the mail as maiad sent
+            # it over a latin1 connection, byte for byte, its subject the raw
+            # UTF-8 of the header. awl in utf8, its address stored one
+            # character per byte, as over a latin1 connection.
+            old_sql="$old_clear
+                ALTER TABLE maia_users DROP INDEX primary_email_idx;
+                ALTER TABLE maia_domains DROP COLUMN routing_domain, DROP COLUMN transport;
+                ALTER TABLE maia_mail DROP INDEX maia_mail_idx_sender_email, DROP INDEX maia_mail_idx_subject,
+                    DROP INDEX maia_mail_idx_score, DROP COLUMN autolearn_status,
+                    MODIFY sender_email VARCHAR(255) CHARACTER SET latin1 NOT NULL,
+                    MODIFY envelope_to TEXT CHARACTER SET latin1 NOT NULL,
+                    MODIFY subject VARCHAR(255) CHARACTER SET latin1 NOT NULL,
+                    MODIFY contents LONGTEXT CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE users MODIFY email VARCHAR(255) CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE mailaddr MODIFY email VARCHAR(255) CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE awl DROP PRIMARY KEY, DROP COLUMN signedby, DROP COLUMN lastupdate,
+                    MODIFY email VARCHAR(200) CHARACTER SET utf8mb3 NOT NULL DEFAULT '',
+                    MODIFY ip VARCHAR(10) CHARACTER SET latin1 NOT NULL DEFAULT '',
+                    MODIFY totscore FLOAT DEFAULT 0, ADD PRIMARY KEY (username, email, ip);
+                ALTER TABLE bayes_token MODIFY token CHAR(5) CHARACTER SET latin1 NOT NULL DEFAULT '';
+                UPDATE schema_info SET version = 9;
+                INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+                    VALUES (NOW(), 100, 'old@sender.example', '$admin', x'$old_subject_hex', x'$old_mail_hex', 0);
+                INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+                    VALUES (LAST_INSERT_ID(), $old_admin, 'V', '$old_token');
+                INSERT INTO awl (username, email, ip, count, totscore)
+                    VALUES ('$admin', CONVERT(x'$old_awl_hex' USING latin1), '192.0.2', 1, NULL);"
+        else
+            # A UTF8 database: one message one character per byte, as stored
+            # through a current DBD::Pg; one as UTF-8 characters, as an old
+            # DBD::Pg sent it. The functions and the trigger later versions
+            # added are dropped, and the themes' sequence left where 1.0.2a
+            # left it.
+            old_sql="$old_clear
+                DROP INDEX primary_email_idx;
+                ALTER TABLE maia_domains DROP COLUMN routing_domain, DROP COLUMN transport;
+                DROP INDEX maia_mail_idx_sender_email, maia_mail_idx_subject, maia_mail_idx_score;
+                ALTER TABLE maia_mail DROP COLUMN autolearn_status,
+                    ALTER COLUMN sender_email TYPE varchar(255) USING convert_from(sender_email, 'LATIN1'),
+                    ALTER COLUMN envelope_to TYPE text USING convert_from(envelope_to, 'LATIN1'),
+                    ALTER COLUMN contents TYPE text USING convert_from(contents, 'LATIN1');
+                ALTER TABLE users ALTER COLUMN email TYPE varchar(255) USING convert_from(email, 'LATIN1');
+                ALTER TABLE mailaddr ALTER COLUMN email TYPE varchar(255) USING convert_from(email, 'LATIN1');
+                DROP TRIGGER awl_stamp ON awl;
+                DROP FUNCTION awl_stamp();
+                ALTER TABLE awl DROP CONSTRAINT awl_pkey, DROP COLUMN signedby, DROP COLUMN lastupdate,
+                    ALTER COLUMN email DROP DEFAULT,
+                    ALTER COLUMN email TYPE varchar(200) USING convert_from(email, 'LATIN1'),
+                    ALTER COLUMN email SET DEFAULT '', ALTER COLUMN ip TYPE varchar(10),
+                    ALTER COLUMN count DROP NOT NULL, ALTER COLUMN totscore DROP NOT NULL;
+                CREATE UNIQUE INDEX awl_pkey ON awl (username, email, ip);
+                DROP FUNCTION put_tokens(integer, bytea[], integer, integer, integer);
+                DROP FUNCTION greatest_int(integer, integer);
+                DROP FUNCTION least_int(integer, integer);
+                SELECT setval(pg_get_serial_sequence('maia_themes', 'id'), 1, false);
+                UPDATE schema_info SET version = 9;
+                INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+                    VALUES (now(), 100, 'old@sender.example', '$admin', 'Maia 1.0.2a bytes',
+                            convert_from('\\x$old_mail_hex'::bytea, 'LATIN1'), 0);
+                INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+                    VALUES (currval(pg_get_serial_sequence('maia_mail', 'id')), $old_admin, 'V', '$old_token');
+                INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+                    VALUES (now(), 100, 'old@sender.example', '$admin', 'Maia 1.0.2a UTF-8',
+                            convert_from('\\x$old_utf8_hex'::bytea, 'UTF8'), 0);
+                INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+                    VALUES (currval(pg_get_serial_sequence('maia_mail', 'id')), $old_admin, 'V', '${old_token%1}2');"
+        fi
+        if echo "$old_sql" | sql >/dev/null; then
+            ok "the database taken back to the 1.0.2a layout, with messages stored the old way"
+        else
+            fail "the database could not be taken back to the 1.0.2a layout"
+        fi
+
+        old_rc=0
+        old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
+        if [ "$old_rc" = 2 ] && grep -q 'schema_info: version 9 to 15' <<<"$old_out" \
+                && grep -q 'maia_mail: sender_email, envelope_to and contents to b' <<<"$old_out" \
+                && ! grep -q 'In the way' <<<"$old_out"; then
+            ok "maiadbtool.pl --check-layout lists the upgrade, and nothing in the way (exit 2)"
+        else
+            fail "maiadbtool.pl --check-layout on the 1.0.2a layout: exit $old_rc"
+            sed 's/^.*\] //' <<<"$old_out" | tail -n 25
+        fi
+        old_rc=0
+        old_out=$(cron maia-cron-run maiadbtool.pl --upgrade-layout </dev/null 2>&1) || old_rc=$?
+        if [ "$old_rc" = 0 ] && grep -q 'Upgraded:' <<<"$old_out"; then
+            ok "maiadbtool.pl --upgrade-layout upgrades it"
+        else
+            fail "maiadbtool.pl --upgrade-layout on the 1.0.2a layout: exit $old_rc"
+            sed 's/^.*\] //' <<<"$old_out" | tail -n 15
+        fi
+        old_rc=0
+        old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
+        if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out"; then
+            ok "afterwards --check-layout reports the current layout (exit 0)"
+        else
+            fail "afterwards --check-layout: exit $old_rc"
+            sed 's/^.*\] //' <<<"$old_out" | tail -n 15
+        fi
+
+        # What the upgrade made, looked at apart from the tool itself.
+        if [ "$db_type" = mysql ]; then
+            old_types=$(echo "SELECT GROUP_CONCAT(CONCAT(table_name, '.', column_name, '=', column_type)
+                                  ORDER BY table_name, column_name SEPARATOR ' ')
+                              FROM information_schema.columns WHERE table_schema = 'maia'
+                              AND (table_name, column_name) IN (('users','email'), ('maia_mail','contents'),
+                                  ('maia_mail','subject'), ('awl','email'), ('bayes_token','token'));" | sql)
+            old_bytes=$(echo "SELECT COUNT(*) FROM maia_mail WHERE HEX(contents) = UPPER('$old_mail_hex')
+                                  AND HEX(subject) = UPPER('$old_subject_hex');
+                              SELECT COUNT(*) FROM awl WHERE HEX(email) = UPPER('$old_awl_hex');" | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
+            old_bytes_want="1 1"
+            old_keys=$(echo "SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics
+                             WHERE table_schema = 'maia' AND table_name = 'awl' AND index_name = 'PRIMARY';" | sql | tr -d '[:space:]')
+        else
+            old_types=$(echo "SELECT string_agg(table_name || '.' || column_name || '=' || data_type, ' '
+                                  ORDER BY table_name, column_name)
+                              FROM information_schema.columns WHERE table_schema = 'public'
+                              AND (table_name, column_name) IN (('users','email'), ('maia_mail','contents'),
+                                  ('maia_mail','subject'), ('awl','email'), ('bayes_token','token'));" | sql)
+            old_bytes=$(echo "SELECT COUNT(*) FROM maia_mail WHERE contents IN ('\\x$old_mail_hex'::bytea, '\\x$old_utf8_hex'::bytea);
+                              SELECT COUNT(*) FROM pg_proc WHERE proname IN ('put_tokens', 'greatest_int', 'least_int', 'awl_stamp');
+                              SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'awl_stamp';" | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
+            old_bytes_want="2 4 1"
+            old_keys=$(echo "SELECT string_agg(a.attname, ',' ORDER BY k.ord) FROM pg_index i
+                             JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+                             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                             WHERE i.indrelid = 'awl'::regclass AND i.indisprimary;" | sql | tr -d '[:space:]')
+        fi
+        if grep -q -E 'maia_mail.contents=(longblob|bytea)' <<<"$old_types" \
+                && grep -q -E 'users.email=(varbinary\(255\)|bytea)' <<<"$old_types" \
+                && grep -q -E 'awl.email=(varbinary\(255\)|bytea)' <<<"$old_types" \
+                && grep -q -E 'bayes_token.token=(binary\(5\)|bytea)' <<<"$old_types"; then
+            ok "the mail and the addresses are binary columns again"
+        else
+            fail "the converted columns: $old_types"
+        fi
+        if [ "$old_bytes" = "$old_bytes_want" ]; then
+            ok "the messages stored the old way hold the bytes that were sent$([ "$db_type" = pgsql ] && echo ', and the functions and the trigger are back')"
+        else
+            fail "after the upgrade: $old_bytes, not $old_bytes_want"
+        fi
+        if [ "$old_keys" = username,email,signedby,ip ]; then
+            ok "awl has its primary key (username, email, signedby, ip)"
+        else
+            fail "awl's primary key: ${old_keys:-none}"
+        fi
+        old_domains=$(echo "SELECT COUNT(*) FROM maia_domains WHERE routing_domain <> CASE WHEN domain = '@.' THEN '*'
+                            ELSE SUBSTRING(domain, 2) END OR transport <> ':';" | sql | tr -d '[:space:]')
+        if [ "$old_domains" = 0 ]; then
+            ok "each domain has its routing domain again"
+        else
+            fail "$old_domains domain(s) without the routing domain the upgrade should give them"
+        fi
+        if cron maia-db-init </dev/null >/dev/null 2>&1; then
+            ok "maia-db-init takes the upgraded database"
+        else
+            fail "maia-db-init refuses the upgraded database"
+        fi
+
+        # The filter on the upgraded database.
+        if [ "$scan_up" = 1 ]; then
+            docker start "$scan" >/dev/null
+            old_sent() { lmtp --kind 8bit-virus --subject "Maia after the 1.0.2a upgrade" >/dev/null 2>&1; }
+            old_stored() { local n; n=$(quarantined 'Maia after the 1.0.2a upgrade' "'V'"); [ "${n:-0}" -ge 1 ]; }
+            if wait_for_scan "$scan" && wait_until 120 old_sent && wait_until 60 old_stored; then
+                ok "the filter quarantines mail in the upgraded database"
+            else
+                fail "the filter did not quarantine mail in the upgraded database"
+                { docker logs --since 5m "$scan" 2>&1 | tail -n 12; } || true
+            fi
+            docker stop --time 30 "$scan" >/dev/null
+        fi
+    fi
 fi
 
 # --- a damaged database is left alone ----------------------------------------------
