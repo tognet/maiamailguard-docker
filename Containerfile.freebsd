@@ -270,8 +270,19 @@ ARG DBD_MYSQL_VERSION
 # (freebsd/database/my.cnf), which put data and socket where the Linux image
 # has them. Its server is in /usr/local/libexec; the link lets the entrypoint
 # start it by name, as on Linux.
+#
+# What Maia's database never uses comes out of FreeBSD's MariaDB packages
+# in the same step that installs them, so no layer keeps it: the embedded
+# server, tests, Galera clustering with boost and ICU, engines with
+# libraries of their own, mariadb-backup, static libraries and headers
+# (freebsd/database/trim.sh says why each, and checks what is left).
+COPY freebsd/database/trim.sh /tmp/maia-database-trim.sh
+
 RUN set -eux; \
     pkg install -y "${MARIADB_PKG}-server" p5-DBI; \
+    echo "maia: the server's dependencies: $(pkg query %dn "${MARIADB_PKG}-server" | tr '\n' ' ')"; \
+    sh /tmp/maia-database-trim.sh; \
+    rm /tmp/maia-database-trim.sh; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
     /usr/local/lib/maia/size-report maia-database; \

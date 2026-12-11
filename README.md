@@ -1314,6 +1314,11 @@ What is different:
   so at its start when they disagree.
 - **Versions:** PHP 8.5, the newest PHP that FreeBSD builds the mcrypt
   extension for (8.6 on Linux), and MariaDB 12.3 in `maia-database`.
+- **MariaDB's extras:** FreeBSD's MariaDB packages come with more than
+  Debian's server: Galera clustering, an embedded server, tests, the
+  CONNECT, Spider and Sphinx engines, and `mariadb-backup`. `maia-database`
+  leaves them out, as the Linux image does (`freebsd/database/trim.sh`).
+  For backups, `mariadb-dump` is there on both.
 - **Memory limits** (`MAIA_SCAN_MEMORY` and the like): Podman accepts them,
   but FreeBSD enforces none without resource accounting
   (`kern.racct.enable=1` in `/boot/loader.conf`, then a reboot). That has
