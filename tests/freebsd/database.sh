@@ -88,6 +88,8 @@ if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfi
     grep -E -e '^MariaDB client:' -e '^DBD::mysql ' -e 'libmariadb|libmysqlclient' -e 'mariadbd +Ver' \
         "$work/build.log" | sort -u | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
+    echo "     what came out of MariaDB's packages (freebsd/database/trim.sh):"
+    grep '^maia: ' "$work/build.log" | sed 's/^maia: //' | show
     echo "     where the size is (the build's own report):"
     grep '^size: ' "$work/build.log" | sed 's/^size: //' | show
     echo "     its layers, largest first:"
