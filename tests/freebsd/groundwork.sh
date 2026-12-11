@@ -2,9 +2,11 @@
 # The FreeBSD groundwork, on a fresh FreeBSD, as root
 # (.github/workflows/freebsd.yml runs it in a virtual machine):
 #
-#   1  freebsd/host-setup.sh: --show prints its steps and changes nothing; it
-#      prepares the host, and a second run changes nothing; a pf of your own
-#      is never turned on, reloaded or edited
+#   1  freebsd/host-setup.sh: --show prints its steps and changes nothing;
+#      maia-setup --yes looks with it and changes nothing either; maia-setup
+#      --host-setup prepares the host with it, and a second run of it
+#      changes nothing; a pf of your own is never turned on, reloaded or
+#      edited
 #   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
 #   3  its base stage builds, in Docker's image format, with the fixes FreeBSD
 #      has published for the base system since the release
@@ -67,14 +69,33 @@ else
     show <"$work/show.log"
     fail "--show on a fresh host failed, changed something, or left out a step"
 fi
-t=$(now)
-if sh "$root/freebsd/host-setup.sh" >"$work/setup.log" 2>&1; then
-    ok "host-setup.sh prepares a fresh host"
+# maia-setup on the same fresh host, as an administrator runs it: --yes
+# alone looks (host-setup.sh --show) and changes nothing of the host, and
+# its next steps begin with preparing it; --host-setup prepares it, with
+# host-setup.sh, once .env is written.
+mkdir -p "$work/setup-check"
+cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$work/setup-check/"
+maia_setup() {
+    MAIA_SETUP_DEFAULT_DIR="$work/setup-check/default" "$root/maia-setup" --yes --no-up --dir "$work/setup-check" \
+        MAIA_DIR="$work/setup-check/opt" MAIA_MX_HOSTNAME=mx.example.com MAIA_BASE_URL=https://mailcp.example.com/maia "$@"
+}
+before=$(host_state)
+if maia_setup >"$work/maia-setup.log" 2>&1 && [ "$(host_state)" = "$before" ] \
+        && grep -q '^  1\. Prepare this host for Podman, as root:$' "$work/maia-setup.log"; then
+    ok "maia-setup --yes sees that this host is not prepared, changes nothing of it, and begins its next steps with that"
 else
-    fail "host-setup.sh on a fresh host"
+    show <"$work/maia-setup.log"
+    fail "maia-setup --yes on a fresh host: it failed, changed the host, or did not see that it is not prepared"
+fi
+t=$(now)
+if maia_setup --host-setup >"$work/setup.log" 2>&1 && grep -q '^This host is prepared for Podman\.$' "$work/setup.log" \
+        && [ -f "$work/setup-check/opt/.env" ]; then
+    ok "maia-setup --host-setup prepares a fresh host with host-setup.sh"
+else
+    fail "maia-setup --host-setup on a fresh host"
 fi
 show <"$work/setup.log"
-timed "host-setup.sh" "$t"
+timed "host-setup.sh, through maia-setup" "$t"
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
@@ -144,6 +165,14 @@ if sh "$root/freebsd/host-setup.sh" --show >"$work/show2.log" 2>&1 \
 else
     show <"$work/show2.log"
     fail "--show on a prepared host still lists commands, or fails"
+fi
+before=$(host_state)
+if maia_setup --host-setup >"$work/maia-setup2.log" 2>&1 && [ "$(host_state)" = "$before" ] \
+        && grep -q 'prepared for Podman already' "$work/maia-setup2.log" && ! grep -q 'Prepare this host' "$work/maia-setup2.log"; then
+    ok "maia-setup --host-setup on a prepared host finds nothing to do, and changes nothing"
+else
+    show <"$work/maia-setup2.log"
+    fail "maia-setup --host-setup on a prepared host"
 fi
 # A pf.conf of your own, with Podman's lines, and pf off: never turned on.
 egress=$(route -n get default | awk '/interface:/ { print $2 }')

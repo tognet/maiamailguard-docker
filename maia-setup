@@ -22,13 +22,21 @@
 # password: it is written for its owner only, and one that other accounts on
 # this host could read is closed, with a line saying so.
 #
+# On FreeBSD, run as root, it also offers to prepare the host for Podman with
+# freebsd/host-setup.sh, if that is not done yet: to do it, after .env is
+# written; to print its commands for this host and change nothing; or to skip
+# it. When pf runs or ipfw is loaded, printing the commands is offered first.
+# --yes alone never changes the host.
+#
 # Options:
-#   --plain       plain text questions, no menus
-#   --yes         no questions: command line, current .env and defaults decide
-#   --up          build and start the containers afterwards without asking
-#   --no-up       do not offer to build and start them
-#   --print       show the .env that would be written, and write nothing
-#   --dir DIR     where compose.yaml is (default: beside this script)
+#   --plain          plain text questions, no menus
+#   --yes            no questions: command line, current .env and defaults decide
+#   --up             build and start the containers afterwards without asking
+#   --no-up          do not offer to build and start them
+#   --host-setup     on FreeBSD, as root: prepare the host without asking
+#   --no-host-setup  on FreeBSD: do not offer to prepare the host
+#   --print          show the .env that would be written, and write nothing
+#   --dir DIR        where compose.yaml is (default: beside this script)
 #
 # Nothing on this host is changed before the last question is answered.
 set -u
@@ -557,8 +565,9 @@ settle() {
 # --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------
-want_plain=0 want_yes=0 want_up=ask want_print=0
-dir=$(cd "$(dirname "$0")" && pwd)
+want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask
+self_dir=$(cd "$(dirname "$0")" && pwd)
+dir=$self_dir
 cli_names=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -566,6 +575,8 @@ while [ "$#" -gt 0 ]; do
         --yes | --non-interactive) want_yes=1 ;;
         --up) want_up=yes ;;
         --no-up) want_up=no ;;
+        --host-setup) want_host=yes ;;
+        --no-host-setup) want_host=no ;;
         --print) want_print=1 ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a folder"
@@ -590,6 +601,18 @@ done
 [ -d "$dir" ] || die "there is no folder $dir"
 dir=$(cd "$dir" && pwd)
 [ -f "$dir/compose.yaml" ] || die "there is no compose.yaml in $dir; run maia-setup from the folder that has it, or name the folder with --dir"
+
+# FreeBSD: freebsd/host-setup.sh, beside this script, prepares the host for
+# Podman. It runs as root only: maia-setup never calls sudo. In the tests,
+# MAIA_SETUP_HOST_SETUP stands in for the script and MAIA_SETUP_UID for this
+# account's user ID.
+host_setup=${MAIA_SETUP_HOST_SETUP:-$self_dir/freebsd/host-setup.sh}
+host_root=0
+[ "${MAIA_SETUP_UID:-$(id -u)}" = 0 ] && host_root=1
+if [ "$freebsd" = 1 ] && [ "$want_host" = yes ]; then
+    [ "$host_root" = 1 ] || die "--host-setup needs root: freebsd/host-setup.sh changes this system. Run maia-setup as root, or without --host-setup."
+    [ -f "$host_setup" ] || die "--host-setup: there is no $host_setup"
+fi
 
 # --------------------------------------------------------------------------
 # Where .env is
@@ -1606,6 +1629,79 @@ if [ "$changed" = 1 ] && [ "$mode" != none ]; then
 $_where" yes || leave
 fi
 
+# FreeBSD: the host itself. freebsd/host-setup.sh --show says what it would
+# do here and changes nothing: commands to run, or only comments when the
+# host is prepared. It exits 3 when it would stop at pf (a pf of yours, which
+# it never changes) and 1 on an error.
+#   host_action  none  nothing to do or ask: Linux, a prepared host, or
+#                      --no-host-setup
+#                do    run host-setup.sh after .env is written
+#                show  print its commands for this host, and change nothing
+#                skip  leave the host as it is; the next steps name it
+#                root  not root: the next steps name it, to run as root
+host_action=none
+host_plan=""
+host_status=0
+pf_running() { pfctl -s info 2>/dev/null | grep -q '^Status: Enabled'; }
+ipfw_loaded() { kldstat -q -m ipfw 2>/dev/null; }
+if [ "$freebsd" = 1 ] && [ "$want_host" != no ]; then
+    if [ "$host_root" = 0 ]; then
+        host_action=root
+    elif [ ! -f "$host_setup" ]; then
+        say "maia-setup: there is no $host_setup, so this host is not looked at."
+    else
+        host_plan=$(sh "$host_setup" --show 2>&1)
+        host_status=$?
+        if [ "$host_status" = 0 ] && ! printf '%s\n' "$host_plan" | grep -q -v -e '^#' -e '^[[:space:]]*$'; then
+            host_action=none
+        elif [ "$want_host" = yes ]; then
+            host_action="do"
+        elif [ "$mode" = none ]; then
+            host_action=skip
+        else
+            # What host-setup.sh finds of pf, in its own words, and of ipfw.
+            _found=$(printf '%s\n' "$host_plan" | sed -n 's/^# pf: /pf: /p')
+            if [ "$host_status" = 1 ]; then
+                _found=$(printf '%s\n' "$host_plan" | sed -n 's/^maia-host: //p' | tail -n 3)
+            fi
+            if ipfw_loaded; then
+                _found="$_found${_found:+
+}ipfw is loaded: it is not changed, and its rules must let the containers through (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed)."
+            fi
+            _not_ready="This host is not ready yet to run Maia's images under Podman."
+            if [ "$host_status" = 0 ]; then
+                _default="do"
+                if pf_running || ipfw_loaded; then _default=show; fi
+                host_action=$(ui_menu "Prepare this host for Podman" "$_not_ready freebsd/host-setup.sh prepares it after .env is written, changing only what is not in place and never touching a pf ruleset of yours.
+
+$_found
+
+Shown instead, its commands for this host are printed with their reasons, and nothing on this host is changed." \
+                    "$_default" \
+                    "do" "Prepare it now (freebsd/host-setup.sh)" \
+                    show "Show me its commands; change nothing on this host" \
+                    skip "Skip; I will prepare it myself") || leave
+            else
+                if [ "$host_status" = 3 ]; then
+                    _why="freebsd/host-setup.sh, which prepares it, would stop at pf before changing anything:"
+                    _then="A pf ruleset of yours is never touched from here: that part is yours to do. Shown, the commands for this host, pf's included, are printed with their reasons, and nothing on this host is changed."
+                else
+                    _why="freebsd/host-setup.sh, which prepares it, could not tell what it would do here:"
+                    _then="Shown, its output is printed, and nothing on this host is changed."
+                fi
+                host_action=$(ui_menu "Prepare this host for Podman" "$_not_ready $_why
+
+$_found
+
+$_then" \
+                    show \
+                    show "Show me its commands; change nothing on this host" \
+                    skip "Skip; I will prepare it myself") || leave
+            fi
+        fi
+    fi
+fi
+
 # Whether to start the containers afterwards: asked now, so that every
 # question comes before anything is done.
 # shellcheck disable=SC2086 # "docker compose" or "podman compose"
@@ -1614,7 +1710,10 @@ no_compose=0
 if [ "$want_up" = ask ]; then
     if [ "$mode" = none ]; then
         want_up=no
-    elif compose_ready; then
+    elif [ "$host_action" = show ] || [ "$host_action" = skip ]; then
+        # The host is not prepared: starting comes after that.
+        want_up=no
+    elif compose_ready || [ "$host_action" = "do" ]; then
         _text="This runs, in $dir:
   $compose_cmd up -d --build
 
@@ -1755,10 +1854,45 @@ for _f in $folders; do
 done
 
 # --------------------------------------------------------------------------
+# FreeBSD: preparing the host, after .env is written and before anything
+# starts
+# --------------------------------------------------------------------------
+case "$host_action" in
+    "do")
+        say ""
+        say "Preparing this host for Podman: sh $host_setup"
+        sh "$host_setup" >&2
+        _status=$?
+        if [ "$_status" != 0 ]; then
+            say ""
+            if [ "$_status" = 3 ]; then
+                say "freebsd/host-setup.sh stopped at pf, before changing anything (above)."
+            else
+                say "freebsd/host-setup.sh did not finish (status $_status; above)."
+            fi
+            say ".env is written; nothing was started. When the host is ready:"
+            say "  sh $host_setup"
+            say "  cd $dir && $compose_cmd up -d --build"
+            exit 1
+        fi
+        say "This host is prepared for Podman."
+        ;;
+    show)
+        say ""
+        printf '%s\n' "$host_plan" >&2
+        ;;
+    none)
+        if [ "$freebsd" = 1 ] && [ "$want_host" = yes ]; then
+            say "This host is prepared for Podman already: freebsd/host-setup.sh finds nothing to do."
+        fi
+        ;;
+esac
+
+# --------------------------------------------------------------------------
 # Start, and what comes next
 # --------------------------------------------------------------------------
 started=0
-if [ "$no_compose" = 1 ]; then
+if [ "$no_compose" = 1 ] && [ "$host_action" != root ]; then
     say "$compose_name was not found on this host, so nothing can be started from here."
 fi
 if [ "$want_up" = yes ]; then
@@ -1779,6 +1913,24 @@ fi
     echo
     echo "What comes next:"
     _n=1
+    case "$host_action" in
+        show | skip)
+            echo "  $_n. Prepare this host for Podman, as root:"
+            if [ "$host_action" = show ]; then
+                echo "     the commands above, or: sh $host_setup"
+            else
+                echo "     sh $host_setup --show    (its commands; changes nothing)"
+                echo "     sh $host_setup"
+            fi
+            _n=$((_n + 1))
+            ;;
+        root)
+            echo "  $_n. Unless this host is prepared for Podman already, as root:"
+            echo "     sh $host_setup --show    (its commands; changes nothing)"
+            echo "     sh $host_setup"
+            _n=$((_n + 1))
+            ;;
+    esac
     if [ "$started" = 0 ]; then
         if ! here database && here cron; then
             echo "  $_n. If your database is new and empty, set it up once:"
