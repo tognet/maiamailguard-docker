@@ -11,7 +11,8 @@
 # An .env that is a plain file beside compose.yaml stays one unless you say
 # otherwise.
 #
-#   ./maia-setup                       ask, with menus when whiptail is installed
+#   ./maia-setup                       ask, with menus: bsddialog on FreeBSD,
+#                                      whiptail on Linux when installed
 #   ./maia-setup --plain               ask as plain text
 #   ./maia-setup --yes NAME=value ...  ask nothing; answers on the command line
 #
@@ -310,15 +311,17 @@ ok_dir() {
 
 # --------------------------------------------------------------------------
 # Asking: three ways, one set of questions.
-#   mode=whiptail  menus on the terminal
-#   mode=plain     plain text questions
-#   mode=none      no questions (--yes)
+#   mode=menus  menus on the terminal, drawn by $menu_prog: bsddialog, from
+#               FreeBSD's base system, or whiptail
+#   mode=plain  plain text questions
+#   mode=none   no questions (--yes)
 # --------------------------------------------------------------------------
 mode=""
+menu_prog=""
 backtitle="Maia Mailguard setup"
 
 leave() {
-    if [ "$mode" = whiptail ]; then
+    if [ "$mode" = menus ]; then
         clear >/dev/tty 2>/dev/null || true
     fi
     say ""
@@ -332,7 +335,13 @@ box_height() {
         { n += (length($0) == 0) ? 1 : int((length($0) + 67) / 68) }
         END { h = n + extra; if (h > 22) h = 22; print h }'
 }
-wt() { whiptail --backtitle "$backtitle" "$@" 3>&1 1>/dev/tty 2>&3 </dev/tty; }
+# wt ARGS: one box, drawn by $menu_prog on the terminal; the answer is
+# printed. Both programs take the same boxes and arguments; two options are
+# named differently: no_names hides the tags of a menu's items, default_no
+# puts the focus on "No". bsddialog also merges repeated spaces in a text
+# unless told not to (text_as_is), which would undo indented lines.
+wt() { "$menu_prog" ${text_as_is:+"$text_as_is"} --backtitle "$backtitle" "$@" 3>&1 1>/dev/tty 2>&3 </dev/tty; }
+no_names=--notags default_no=--defaultno text_as_is=""
 
 # show_text TEXT: for plain text questions, wrapped and set in a little.
 show_text() { printf '%s\n' "$1" | fold -s -w 74 | sed -e 's/[[:space:]]*$//' -e 's/^/  /' >&2; }
@@ -340,7 +349,7 @@ show_text() { printf '%s\n' "$1" | fold -s -w 74 | sed -e 's/[[:space:]]*$//' -e
 # ui_note TITLE TEXT
 ui_note() {
     case "$mode" in
-        whiptail) wt --title "$1" --msgbox "$2" "$(box_height "$2" 7)" 74 || true ;;
+        menus) wt --title "$1" --msgbox "$2" "$(box_height "$2" 7)" 74 || true ;;
         plain) say ""; say "$1"; show_text "$2" ;;
     esac
 }
@@ -350,7 +359,7 @@ ui_note() {
 # "-" means none.
 ui_input() {
     case "$mode" in
-        whiptail)
+        menus)
             _box=--inputbox
             [ "${4:-}" = secret ] && _box=--passwordbox
             wt --title "$1" "$_box" "$2" "$(box_height "$2" 8)" 74 "$3" || return 1
@@ -388,11 +397,11 @@ ui_menu() {
     _title=$1 _text=$2 _default=$3
     shift 3
     case "$mode" in
-        whiptail)
+        menus)
             # A long list scrolls within twelve rows.
             _count=$(($# / 2))
             [ "$_count" -gt 12 ] && _count=12
-            wt --title "$_title" --default-item "$_default" --notags \
+            wt --title "$_title" --default-item "$_default" "$no_names" \
                 --menu "$_text" "$(box_height "$_text" $((8 + _count)))" 74 "$_count" "$@" || return 1
             ;;
         plain)
@@ -428,9 +437,9 @@ ui_menu() {
 # ui_yesno TITLE TEXT DEFAULT(yes|no)
 ui_yesno() {
     case "$mode" in
-        whiptail)
+        menus)
             if [ "$3" = no ]; then
-                wt --title "$1" --defaultno --yesno "$2" "$(box_height "$2" 7)" 74
+                wt --title "$1" "$default_no" --yesno "$2" "$(box_height "$2" 7)" 74
             else
                 wt --title "$1" --yesno "$2" "$(box_height "$2" 7)" 74
             fi
@@ -723,7 +732,12 @@ read_env() {
 # --------------------------------------------------------------------------
 # How to ask
 # --------------------------------------------------------------------------
-whiptail_hint() {
+menus_hint() {
+    if [ "$freebsd" = 1 ]; then
+        say "bsddialog, which FreeBSD's base system has, was not found, and neither"
+        say "was whiptail, so setup will ask its questions as plain text."
+        return 0
+    fi
     _how="install whiptail (often packaged as newt)"
     if [ -r /etc/os-release ]; then
         _like=$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-}" "${ID_LIKE:-}")
@@ -741,11 +755,16 @@ if [ "$want_yes" = 1 ]; then
     mode=none
 elif [ "$want_plain" = 1 ] || [ ! -t 0 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = dumb ]; then
     mode=plain
+elif [ "$freebsd" = 1 ] && command -v bsddialog >/dev/null 2>&1; then
+    mode=menus
+    menu_prog=bsddialog
+    no_names=--no-names default_no=--default-no text_as_is=--text-unchanged
 elif command -v whiptail >/dev/null 2>&1; then
-    mode=whiptail
+    mode=menus
+    menu_prog=whiptail
 else
     mode=plain
-    whiptail_hint
+    menus_hint
 fi
 
 if [ "$mode" != none ]; then
@@ -855,7 +874,7 @@ else
             own) put COMPOSE_PROFILES mx,scan,web,cron ;;
             pick)
                 while :; do
-                    if [ "$mode" = whiptail ]; then
+                    if [ "$mode" = menus ]; then
                         _on() { case ",$_current," in *",$1,"*) echo ON ;; *) echo OFF ;; esac; }
                         _picked=$(wt --title "The parts on this host" --separate-output --checklist \
                             "Space switches a part on or off. What you leave out has to run on another host; the database can also be a server you already have." 16 74 5 \
@@ -1265,7 +1284,7 @@ pick_zone() {
     done
 }
 
-if has_cli TZ || [ "$mode" != whiptail ]; then
+if has_cli TZ || [ "$mode" != menus ]; then
     ask TZ ok_tz "$host_zone" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
 
 The names are listed by: timedatectl list-timezones (on FreeBSD: tzsetup)
@@ -1731,7 +1750,7 @@ If your database is new and empty, answer No and run this first, once:
     fi
 fi
 # The menus are done: back to an ordinary screen for what follows.
-if [ "$mode" = whiptail ]; then
+if [ "$mode" = menus ]; then
     clear >/dev/tty 2>/dev/null || true
 fi
 

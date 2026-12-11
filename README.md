@@ -615,7 +615,8 @@ with nothing but the standard tools every Linux has.
   It makes up the database password itself.
 - **Menus or plain text.** With `whiptail` installed (it is on Debian and
   Ubuntu) the questions come as menus; otherwise, or with `--plain`, as plain
-  text, and the tool names the package that would bring the menus. Every
+  text, and the tool names the package that would bring the menus. On
+  FreeBSD the menus are drawn by `bsddialog`, from the base system. Every
   answer is checked the way the containers check it at start.
 - **Short answers.** The web interface is asked for as a host name
   (`mailcp.example.com`) and becomes `https://mailcp.example.com/maia`; an
@@ -1272,6 +1273,8 @@ It sees that it runs on FreeBSD:
 - `COMPOSE_FILE` names `compose.freebsd.yaml`, which builds every image from
   `Containerfile.freebsd` and restarts them at boot;
 - the commands it offers and prints are `podman compose`;
+- its menus are FreeBSD's own: `bsddialog`, from the base system, as in
+  `bsdinstall`. `whiptail` is used only where `bsddialog` is missing;
 - after its last question, it offers to prepare the host for Podman with
   `freebsd/host-setup.sh`, unless that is done already. It asks
   `host-setup.sh --show` first, which changes nothing, and quotes what that
@@ -1746,7 +1749,9 @@ host: when it is asked and with which choice first, what each choice does
 and in which order, and that `--yes` alone, `--no-host-setup` and a run that
 is not root's leave the host alone. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
-run, leaving with Esc, and the FreeBSD host's question.
+run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
+what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
+`freebsd/host-setup.sh`) are in `tests/stand-ins.sh`.
 
 `tests/compose.sh` checks that Docker Compose accepts what `maia-setup`
 writes for each layout, brings up `compose.yaml` on one host as its
@@ -1761,7 +1766,9 @@ GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` checks
 `freebsd/host-setup.sh --show` and `maia-setup --yes` on the fresh machine,
 which must change nothing, prepares it with `maia-setup --host-setup`,
 checks that a pf of your own is never turned on or changed, and checks
-Podman, Compose, the health checks and a start at boot. Then each image is built from
+Podman, Compose, the health checks and a start at boot. `menus.sh` runs
+`tests/setup-menus.py` with `bsddialog`, and the plain-text questions
+through a pipe, with what they propose from the machine. Then each image is built from
 `Containerfile.freebsd` and tested, as its Linux tests do: `database.sh`,
 `cron.sh`, `web.sh`, `scan.sh` and `mx.sh`, the last one the whole path in
 through `maia-mx` and `maia-scan`. After them:

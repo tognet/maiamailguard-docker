@@ -3,7 +3,8 @@ name: freebsd
 # Maia's FreeBSD images (Containerfile.freebsd). freebsd/host-setup.sh
 # prepares a fresh FreeBSD host, the base stage builds, and the start-up
 # helpers, the health-check service and Docker Compose through Podman work
-# there (tests/freebsd/groundwork.sh); then each image is built and tested
+# there (tests/freebsd/groundwork.sh); maia-setup's questions, in bsddialog's
+# menus and as plain text (menus.sh); then each image is built and tested
 # (tests/freebsd/database.sh, cron.sh, web.sh, scan.sh and mx.sh), every
 # program in them finds its libraries (libraries.sh), and all of them work
 # with a PostgreSQL database of your own (pgsql.sh); last, maia-setup and
@@ -33,6 +34,8 @@ on:
       - 'scan/**'
       - 'mx/**'
       - 'maia-setup'
+      - 'tests/setup-menus.py'
+      - 'tests/stand-ins.sh'
       - 'perl/**'
       - 'tests/smtp-sink.py'
       - 'tests/send-mail.py'
@@ -61,6 +64,8 @@ on:
       - 'scan/**'
       - 'mx/**'
       - 'maia-setup'
+      - 'tests/setup-menus.py'
+      - 'tests/stand-ins.sh'
       - 'perl/**'
       - 'tests/smtp-sink.py'
       - 'tests/send-mail.py'
@@ -169,7 +174,7 @@ jobs:
           # the limit.
           run: |
             failed=""
-            for test in groundwork:20 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
+            for test in groundwork:20 menus:10 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
               name=${test%%:*}; minutes=${test#*:}
               timeout --foreground -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
                 status=$?

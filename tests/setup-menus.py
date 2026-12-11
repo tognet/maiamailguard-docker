@@ -21,10 +21,18 @@ screen's title has been drawn and then presses keys.
 what it is asked to do (in the file named by DOCKER_LOG); so must "podman",
 "pfctl" and "kldstat", and HOST_SETUP_STANDIN must name its stand-in for
 freebsd/host-setup.sh, or 6 and 7 are left out.
+
+MENU_PROGRAM names the program expected to draw the menus: whiptail (the
+default), or bsddialog, which maia-setup uses on FreeBSD. With bsddialog,
+every run is one on FreeBSD (MAIA_SETUP_OS), and 1 to 5 on a host that is
+prepared for Podman already, so that they ask the same questions as on
+Linux. The two programs label their buttons differently, which tells which
+one drew a screen.
 """
 import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import struct
@@ -33,8 +41,24 @@ import termios
 import time
 
 ENTER, TAB, ESC = "\r", "\t", "\x1b"
-LEFT, DOWN = "\x1b[D", "\x1b[B"
+PROGRAM = os.environ.get("MENU_PROGRAM", "whiptail")
+OK = "[  OK  ]" if PROGRAM == "bsddialog" else "<Ok>"
+# The arrow keys as a terminal sends them. bsddialog (ncurses) puts an xterm
+# into its application mode, where they are ESC O and a letter.
+if PROGRAM == "bsddialog":
+    LEFT, DOWN = "\x1bOD", "\x1bOB"
+else:
+    LEFT, DOWN = "\x1b[D", "\x1b[B"
 failures = 0
+
+
+def plain(raw):
+    """The text of what was drawn: colors and character sets left out, and
+    every other control sequence (a cursor move, mostly) a space. bsddialog
+    colors the first letter of each button and item, which otherwise splits
+    them."""
+    text = re.sub(r"\x1b\[[0-9;?]*m|\x1b[()][0-9A-Za-z]", "", raw)
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>78]", " ", text)
 
 
 def ok(text):
@@ -56,12 +80,13 @@ def drive(command, steps, seconds=20):
         os.environ["TERM"] = "xterm"
         os.execvp(command[0], command)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    stream = ""
     drawn = ""
     seen = 0
     open_ = True
 
     def read_some(wait):
-        nonlocal drawn, open_
+        nonlocal stream, drawn, open_
         ready, _, _ = select.select([fd], [], [], wait)
         if not ready:
             return
@@ -72,7 +97,8 @@ def drive(command, steps, seconds=20):
         if not data:
             open_ = False
             return
-        drawn += data.decode("utf-8", "replace")
+        stream += data.decode("utf-8", "replace")
+        drawn = plain(stream)
 
     missing = None
     for text, keys in steps:
@@ -141,13 +167,19 @@ def main():
     os.environ["DOCKER_LOG"] = log
     # Never this machine's real /opt/maia.
     os.environ.setdefault("MAIA_SETUP_DEFAULT_DIR", os.path.join(work, "default-folder"))
+    if PROGRAM == "bsddialog":
+        if not os.environ.get("HOST_SETUP_STANDIN"):
+            fail("MENU_PROGRAM=bsddialog needs HOST_SETUP_STANDIN")
+            return
+        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_UID="0", HOST_STATE="prepared",
+                          MAIA_SETUP_HOST_SETUP=os.environ["HOST_SETUP_STANDIN"])
     command = [setup, "--dir", host, f"MAIA_DIR={host}/opt"]
     env_file = os.path.join(host, ".env")
 
     # --- 1. a first setup ------------------------------------------------------
     first = [
         ("Maia Mailguard setup", ""),                       # the screen is up
-        ("<Ok>", ENTER),                                    # the opening note
+        (OK, ENTER),                                    # the opening note
         ("What runs on this host", ENTER),                  # everything
         ("Name of this mail server", "mx.example.net" + ENTER),
         ("Your mail domain", ENTER),
@@ -217,7 +249,7 @@ def main():
     before = open(env_file).read() if os.path.exists(env_file) else ""
     again = [
         ("Maia Mailguard setup", ""),
-        ("<Ok>", ENTER),
+        (OK, ENTER),
         ("What runs on this host", ENTER),
         ("Name of this mail server", ENTER),
         ("Your mail domain", ENTER),
@@ -264,7 +296,7 @@ def main():
     shutil.copy(os.path.join(root, "compose.yaml"), fresh)
     status, drawn, missing = drive([setup, "--dir", fresh, f"MAIA_DIR={fresh}/opt"], [
         ("Maia Mailguard setup", ""),
-        ("<Ok>", ENTER),
+        (OK, ENTER),
         ("What runs on this host", ESC),
     ])
     if not missing and status == 1 and "Nothing was written" in drawn and not os.path.exists(os.path.join(fresh, ".env")) \
@@ -369,9 +401,9 @@ def main():
             lines = []
         return result + (lines,)
 
-    status, drawn, missing, calls = freebsd("menus-freebsd", {}, [
+    status, drawn, missing, calls = freebsd("menus-freebsd", {"HOST_STATE": "fresh"}, [
         ("Maia Mailguard setup", ""),
-        ("<Ok>", ENTER),
+        (OK, ENTER),
         ("Write these answers?", ENTER),
         ("Prepare this host for Podman", ENTER),                # prepare it now
         ("Build the images and start Maia now?", ENTER),
@@ -389,7 +421,7 @@ def main():
 
     status, drawn, missing, calls = freebsd("menus-freebsd-stop", {"HOST_STATE": "stop", "IPFW_LOADED": "1"}, [
         ("Maia Mailguard setup", ""),
-        ("<Ok>", ENTER),
+        (OK, ENTER),
         ("Write these answers?", ENTER),
         ("Prepare this host for Podman", ENTER),                # show the commands
     ])
