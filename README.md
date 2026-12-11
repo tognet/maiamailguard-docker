@@ -1258,9 +1258,9 @@ FreeBSD:
 What is different:
 
 - **The base system:** FreeBSD's image without what no Maia image uses
-  (firewalls, ZFS, ssh, telnet, inetd, manual pages, make, vi, and the
-  locales other than `C.UTF-8`); `freebsd/base-remove.list` names them and
-  says why the rest stays.
+  (firewalls, ZFS's tools, ssh, telnet, inetd, manual pages, make, vi, and
+  the locales other than `C.UTF-8`), 51 MB less in every image;
+  `freebsd/base-remove.list` names them and says why the rest stays.
 - **The base system's fixes:** FreeBSD's image of a release stays as the
   release came out. The build brings its base system up to the newest patch
   level FreeBSD has published, from FreeBSD's packages of the base system
