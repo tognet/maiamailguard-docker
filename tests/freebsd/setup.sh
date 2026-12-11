@@ -7,7 +7,8 @@
 # host (smtp.test).
 #
 #   1  maia-setup writes .env: compose.freebsd.yaml in COMPOSE_FILE, and no
-#      compose.dns.yaml (the containers read MAIA_DNS_RESOLVERS from .env)
+#      compose.dns.yaml (the containers read MAIA_DNS_RESOLVERS from .env);
+#      it finds the host prepared, and says nothing of preparing it
 #   2  podman compose up -d --build starts all five; those with a health
 #      check become healthy
 #   3  maia-mx asks the resolver through dnsmasq of its own, and still finds
@@ -119,6 +120,8 @@ fi
 echo "$out" | grep -E 'podman compose|resolver' | show
 echo "$out" | grep -q 'podman compose up -d --build' && ok "it says to start Maia with podman compose" \
     || fail "maia-setup does not say podman compose"
+echo "$out" | grep -q 'Prepare this host' && fail "maia-setup says to prepare a host that is prepared" \
+    || ok "it finds this host prepared (host-setup.sh --show), and says nothing of preparing it"
 grep '^COMPOSE_FILE=' "$opt/.env" | show
 grep -q "^COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:compose.test.yaml$" "$opt/.env" \
     && ok "COMPOSE_FILE names compose.freebsd.yaml, and keeps compose.test.yaml" \

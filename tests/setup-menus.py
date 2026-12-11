@@ -12,9 +12,15 @@ screen's title has been drawn and then presses keys.
   4. An .env that is a plain file in the checkout, readable by everyone: "yes"
      to moving it to the folder for your own files.
   5. Two .env files that differ: the one in the folder is chosen.
+  6. FreeBSD, every other answer given: Enter at the offer to prepare the
+     host runs host-setup.sh after .env is written, before Maia starts.
+  7. FreeBSD where host-setup.sh would stop at pf, with ipfw loaded: only
+     showing the commands and skipping are offered, and Enter shows them.
 
 "docker" on PATH must be the stand-in from tests/setup.sh, which only notes
-what it is asked to do (in the file named by DOCKER_LOG).
+what it is asked to do (in the file named by DOCKER_LOG); so must "podman",
+"pfctl" and "kldstat", and HOST_SETUP_STANDIN must name its stand-in for
+freebsd/host-setup.sh, or 6 and 7 are left out.
 """
 import fcntl
 import os
@@ -320,6 +326,82 @@ def main():
         ok("of two .env files, the one chosen is kept in the folder, with a link, and the other as a backup")
     else:
         fail(f"two .env files: status {status}, a link: {os.path.islink(link)}, backups hold {held}")
+        print(drawn[-1500:])
+
+    # --- 6 and 7. FreeBSD: preparing the host ------------------------------------
+    standin = os.environ.get("HOST_SETUP_STANDIN")
+    if not standin:
+        print("(no HOST_SETUP_STANDIN: the FreeBSD screens are left out)")
+        return
+    answers = [
+        "COMPOSE_PROFILES=database,mx,scan,web,cron", "MAIA_MX_HOSTNAME=mx.example.com",
+        "MAIA_BASE_URL=https://mailcp.example.com/maia", "MAIA_MAIL_DOMAIN=example.com",
+        "MAIA_DELIVER_HOST=mail.example.com", "MAIA_DELIVER_PORT=25", "MAIA_DNS_RESOLVERS=",
+        "MAIA_SCAN_MEMORY=3G", "MAIA_SCAN_PROCESSES=4", "MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141",
+        "MAIA_AUTH_METHOD=imap", "MAIA_IMAP_HOST=ssl://mail.example.com", "MAIA_ADDRESS_REWRITING_TYPE=4",
+        "MAIA_SMTP_HOST=mail.example.com", "MAIA_SMTP_SECURITY=starttls", "MAIA_SMTP_PORT=587",
+        "MAIA_SMTP_USER=", "MAIA_SMTP_PASSWORD=", "MAIA_ADMIN_EMAIL=postmaster@example.com", "TZ=UTC",
+    ]
+    choices = ("Prepare it now (freebsd/host-setup.sh)", "Show me its commands; change nothing on this host",
+               "Skip; I will prepare it myself")
+
+    def freebsd(name, extra, steps):
+        """maia-setup as on FreeBSD, as root, in a new checkout; returns
+        (status, drawn, missing, the stand-ins' calls)."""
+        path = os.path.join(work, name)
+        shutil.rmtree(path, ignore_errors=True)
+        os.makedirs(path)
+        for file in ("compose.yaml", "compose.multihost.yaml"):
+            shutil.copy(os.path.join(root, file), path)
+        calls = os.path.join(path, "log")
+        saved = dict(os.environ)
+        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_UID="0", MAIA_SETUP_HOST_SETUP=standin,
+                          HOST_ENV=os.path.join(path, "opt", ".env"), DOCKER_LOG=calls, **extra)
+        try:
+            result = drive([setup, "--dir", path, f"MAIA_DIR={path}/opt"] + answers, steps)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        try:
+            with open(calls) as handle:
+                lines = [line.rstrip("\n") for line in handle if "compose version" not in line]
+        except FileNotFoundError:
+            lines = []
+        return result + (lines,)
+
+    status, drawn, missing, calls = freebsd("menus-freebsd", {}, [
+        ("Maia Mailguard setup", ""),
+        ("<Ok>", ENTER),
+        ("Write these answers?", ENTER),
+        ("Prepare this host for Podman", ENTER),                # prepare it now
+        ("Build the images and start Maia now?", ENTER),
+    ])
+    want = ["host-setup --show (without .env)", "host-setup (with .env)"]
+    if missing:
+        fail(f"FreeBSD: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and all(choice in drawn for choice in choices) and calls[:2] == want \
+            and len(calls) == 3 and "compose up -d --build" in calls[2]:
+        ok("FreeBSD: all three choices are drawn, and Enter prepares the host after .env is written, before Maia starts")
+    else:
+        fail(f"FreeBSD, preparing the host: status {status}, calls {calls}")
+        print(drawn[-1500:])
+
+    status, drawn, missing, calls = freebsd("menus-freebsd-stop", {"HOST_STATE": "stop", "IPFW_LOADED": "1"}, [
+        ("Maia Mailguard setup", ""),
+        ("<Ok>", ENTER),
+        ("Write these answers?", ENTER),
+        ("Prepare this host for Podman", ENTER),                # show the commands
+    ])
+    if missing:
+        fail(f"FreeBSD, stopping at pf: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and choices[0] not in drawn and all(choice in drawn for choice in choices[1:]) \
+            and "MAIA_NETWORK_SUBNET" in drawn and "pf's included" in drawn and calls == want[:1] and "pfctl -nf /etc/pf.conf" in drawn \
+            and "Build the images and start Maia now?" not in drawn:
+        ok("FreeBSD, stopping at pf with ipfw loaded: the whole question fits, Enter shows the commands, and the host is left alone")
+    else:
+        fail(f"FreeBSD, stopping at pf: status {status}, calls {calls}")
         print(drawn[-1500:])
 
 

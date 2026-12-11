@@ -41,6 +41,54 @@ esac
 exit 0
 STUB
 chmod +x "$stub/docker"
+# FreeBSD's side, where MAIA_SETUP_OS=FreeBSD stands in for the system:
+# Podman, as Docker above (its calls go to the same log); pfctl and kldstat,
+# for whether pf runs and ipfw is loaded; and freebsd/host-setup.sh
+# (MAIA_SETUP_HOST_SETUP), which notes each call in DOCKER_LOG, in order with
+# Podman's, and whether HOST_ENV, the .env being written, was there yet.
+#   PF_RUNNING=1, IPFW_LOADED=1
+#   HOST_STATE         what --show finds: fresh (the default), prepared,
+#                      stop (exit 3, at pf) or error (exit 1)
+#   HOST_SETUP_STATUS  exit status of a run without --show
+sed 's/^echo "docker /echo "podman /' "$stub/docker" >"$stub/podman"
+cat >"$stub/pfctl" <<'STUB'
+#!/bin/sh
+[ "$*" = "-s info" ] || exit 1
+if [ "${PF_RUNNING:-0}" = 1 ]; then echo "Status: Enabled for 0 days 01:00:00"; else echo "Status: Disabled"; fi
+STUB
+cat >"$stub/kldstat" <<'STUB'
+#!/bin/sh
+[ "$*" = "-q -m ipfw" ] && [ "${IPFW_LOADED:-0}" = 1 ]
+STUB
+cat >"$stub/host-setup" <<'STUB'
+#!/bin/sh
+if [ -e "${HOST_ENV:-/nonexistent}" ]; then _env="with .env"; else _env="without .env"; fi
+echo "host-setup${1:+ $1} ($_env)" >>"${DOCKER_LOG:-/dev/null}"
+if [ "${1:-}" != --show ]; then
+    echo "maia-host: (stand-in) done"
+    exit "${HOST_SETUP_STATUS:-0}"
+fi
+echo "# What freebsd/host-setup.sh would do on this host (test), as the"
+echo "# commands it would run. Nothing has been changed."
+case "${HOST_STATE:-fresh}" in
+    prepared)
+        printf '\n%s\n' "# pf: runs, with Podman's anchors and table loaded: no rule of it is loaded or changed."
+        printf '\n%s\n%s\n' "# 1. Podman" "#   in place: podman-suite is installed" ;;
+    stop)
+        printf '\n%s\n' "# pf: pf runs, with rules that lack the lines Podman needs"
+        echo "# host-setup.sh would stop here, before changing anything. By hand:"
+        echo "pfctl -nf /etc/pf.conf && pfctl -f /etc/pf.conf"
+        printf '\n%s\n%s\n' "# 1. Podman" "pkg install -y podman-suite"
+        exit 3 ;;
+    error)
+        echo "maia-host: no default route: cannot tell which interface containers' connections leave through" >&2
+        exit 1 ;;
+    *)
+        printf '\n%s\n' "# pf: there is no /etc/pf.conf and pf is off: step 4 writes one from Podman's sample, checks it, and turns pf on."
+        printf '\n%s\n%s\n' "# 1. Podman" "pkg install -y podman-suite" ;;
+esac
+STUB
+chmod +x "$stub/podman" "$stub/pfctl" "$stub/kldstat" "$stub/host-setup"
 export PATH="$stub:$PATH"
 # The memory of the "host" the tool proposes from, whatever machine this is.
 export MAIA_SETUP_HOST_MEMORY_MB=8192
@@ -54,6 +102,14 @@ new_host() {
     mkdir -p "$dir"
     cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$dir/"
     echo "$dir"
+}
+# bsd FOLDER ARGS...: maia-setup as on FreeBSD, for that folder, as root
+# unless BSD_UID names another account; the stand-ins' calls go to FOLDER/log.
+bsd() {
+    local host=$1
+    shift
+    MAIA_SETUP_OS=FreeBSD MAIA_SETUP_UID=${BSD_UID:-0} MAIA_SETUP_HOST_SETUP="$stub/host-setup" \
+        HOST_ENV="$host/opt/.env" DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" "$@"
 }
 # value FILE NAME: the value of that setting in a .env, quotes removed.
 value() { sed -n "s/^$2=//p" "$1" | sed -e "s/^'\(.*\)'\$/\1/"; }
@@ -673,6 +729,142 @@ run_suite() {
         fail "Enter at the offer to start did not start the containers: $(tail -n 5 "$host/out")"
     fi
 
+    note "[${shell[*]}] FreeBSD: preparing the host for Podman"
+    # Every answer on the command line: only the last questions are asked.
+    local bsd_all=(COMPOSE_PROFILES=database,mx,scan,web,cron MAIA_MX_HOSTNAME=mx.example.com
+        MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_MAIL_DOMAIN=example.com
+        MAIA_DELIVER_HOST=mail.example.com MAIA_DELIVER_PORT=25 MAIA_DNS_RESOLVERS=
+        MAIA_SCAN_MEMORY=3G MAIA_SCAN_PROCESSES=4 MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141
+        MAIA_AUTH_METHOD=imap MAIA_IMAP_HOST=ssl://mail.example.com MAIA_ADDRESS_REWRITING_TYPE=4
+        MAIA_SMTP_HOST=mail.example.com MAIA_SMTP_SECURITY=starttls MAIA_SMTP_PORT=587
+        MAIA_SMTP_USER= MAIA_SMTP_PASSWORD= MAIA_ADMIN_EMAIL=postmaster@example.com TZ=UTC)
+    local look="host-setup --show (without .env)" flat
+    host=$(new_host bsd-yes)
+    if bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ "$(cat "$host/log")" = "$look" ] \
+            && [ -f "$host/opt/.env" ] && grep -q '^  1\. Prepare this host for Podman, as root:$' "$host/out" \
+            && grep -q -F "sh $stub/host-setup --show    (its commands; changes nothing)" "$host/out"; then
+        ok "--yes alone only looks (host-setup.sh --show), and the next steps begin with preparing the host"
+    else
+        fail "--yes on a host not prepared: $(cat "$host/log" 2>/dev/null); $(tail -n 12 "$host/out")"
+    fi
+    host=$(new_host bsd-do)
+    if bsd "$host" --yes --host-setup --up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(grep -v 'compose version' "$host/log")" = "$look
+host-setup (with .env)
+podman compose up -d --build (in $host)" ] \
+            && grep -q '^This host is prepared for Podman\.$' "$host/out" && ! grep -q 'Prepare this host' "$host/out"; then
+        ok "--host-setup prepares the host after .env is written, and before Maia starts"
+    else
+        fail "--host-setup --up: $(cat "$host/log" 2>/dev/null); $(tail -n 12 "$host/out")"
+    fi
+    host=$(new_host bsd-stopped)
+    if HOST_SETUP_STATUS=3 bsd "$host" --yes --host-setup --up "${bsd_all[@]}" >"$host/out" 2>&1; then
+        fail "a host-setup.sh that stopped at pf was reported as success"
+    elif grep -q 'stopped at pf, before changing anything' "$host/out" && [ -f "$host/opt/.env" ] \
+            && grep -q -F "sh $stub/host-setup" "$host/out" && ! grep -q 'compose up' "$host/log"; then
+        ok "when host-setup.sh stops at pf, that is said, .env is written all the same, and nothing starts"
+    else
+        fail "host-setup.sh stopped: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host bsd-ready)
+    if HOST_STATE=prepared bsd "$host" --yes --host-setup --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(cat "$host/log")" = "$look" ] && grep -q 'prepared for Podman already' "$host/out" \
+            && ! grep -q 'Prepare this host' "$host/out"; then
+        ok "on a prepared host, --host-setup finds nothing to do, and the next steps leave it out"
+    else
+        fail "--host-setup on a prepared host: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host bsd-no)
+    if bsd "$host" --yes --no-host-setup --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ ! -s "$host/log" ] \
+            && ! grep -q 'Prepare this host' "$host/out"; then
+        ok "--no-host-setup does not even look at the host"
+    else
+        fail "--no-host-setup: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host bsd-user)
+    if BSD_UID=1000 bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ ! -s "$host/log" ] \
+            && grep -q 'Unless this host is prepared for Podman already, as root:' "$host/out" \
+            && grep -q -F "sh $stub/host-setup --show" "$host/out"; then
+        ok "not root: host-setup.sh is not run, and the next steps say to run it as root"
+    else
+        fail "not root: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host bsd-user-asks)
+    if BSD_UID=1000 bsd "$host" --yes --host-setup --no-up "${bsd_all[@]}" >"$host/out" 2>&1; then
+        fail "--host-setup without root was accepted"
+    elif grep -q -- '--host-setup needs root' "$host/out" && [ ! -e "$host/opt" ] && [ ! -s "$host/log" ]; then
+        ok "--host-setup without root is refused before anything is written"
+    else
+        fail "--host-setup without root: $(tail -n 3 "$host/out")"
+    fi
+    host=$(new_host linux-host-setup)
+    if DOCKER_LOG="$host/log" MAIA_SETUP_HOST_SETUP="$stub/host-setup" setup --yes --host-setup --no-up \
+            --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" >"$host/out" 2>&1 && [ ! -s "$host/log" ]; then
+        ok "on Linux, host-setup.sh is never run"
+    else
+        fail "--host-setup on Linux: $(cat "$host/log" 2>/dev/null); $(tail -n 3 "$host/out")"
+    fi
+    # As plain text. Answers: write the answers (Enter), then the host's
+    # question, then the offer to start, when it comes.
+    host=$(new_host bsd-plain-do)
+    if printf '%s\n' "" "" "n" | bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(grep -v 'compose version' "$host/log")" = "$look
+host-setup (with .env)" ] && grep -q 'Number \[1\]' "$host/out" \
+            && grep -q '^  pf: there is no /etc/pf.conf' "$host/out" && grep -q 'Build the images and start Maia now?' "$host/out"; then
+        ok "asked, with pf off: preparing it is offered first, with what host-setup.sh finds of pf, and then starting"
+    else
+        fail "the host's question, pf off: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-pf)
+    if printf '%s\n' "" "" | PF_RUNNING=1 bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(cat "$host/log")" = "$look" ] && grep -q 'Number \[2\]' "$host/out" \
+            && grep -q '^pkg install -y podman-suite$' "$host/out" && grep -q -F "the commands above, or: sh $stub/host-setup" "$host/out" \
+            && ! grep -q 'Build the images and start Maia now?' "$host/out"; then
+        ok "with pf running, showing the commands is offered first; they are printed, the host is left alone, and starting is not offered"
+    else
+        fail "the host's question, pf running: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-ipfw)
+    if printf '%s\n' "" "" | IPFW_LOADED=1 bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(cat "$host/log")" = "$look" ] && grep -q 'Number \[2\]' "$host/out" && grep -q '^  ipfw is loaded' "$host/out"; then
+        ok "with ipfw loaded too, and the question says so"
+    else
+        fail "the host's question, ipfw loaded: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-stop)
+    printf '%s\n' "" "" | HOST_STATE=stop bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1
+    flat=$(tr -s ' \n' '  ' <"$host/out")
+    if [ "$(cat "$host/log")" = "$look" ] && grep -q 'would stop at pf before changing anything: pf: pf runs, with rules that lack' <<<"$flat" \
+            && ! grep -q 'Prepare it now' "$host/out" && grep -q '^pfctl -nf /etc/pf.conf' "$host/out"; then
+        ok "where host-setup.sh would stop at pf, preparing it is not offered; the commands, pf's included, are"
+    else
+        fail "the host's question, stopping at pf: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-error)
+    printf '%s\n' "" "" | HOST_STATE=error bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1
+    flat=$(tr -s ' \n' '  ' <"$host/out")
+    if grep -q 'could not tell what it would do here: no default route' <<<"$flat" && ! grep -q 'Prepare it now' "$host/out" \
+            && [ -f "$host/opt/.env" ]; then
+        ok "where host-setup.sh cannot tell, its message is in the question, and preparing it is not offered"
+    else
+        fail "the host's question, an error: $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-skip)
+    if printf '%s\n' "" "3" | bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1 && [ "$(cat "$host/log")" = "$look" ] \
+            && ! grep -q 'pkg install' "$host/out" && grep -q -F "sh $stub/host-setup --show    (its commands" "$host/out"; then
+        ok "skipped: nothing printed but the next steps, which name host-setup.sh"
+    else
+        fail "the host's question, skipped: $(cat "$host/log" 2>/dev/null); $(tail -n 12 "$host/out")"
+    fi
+    host=$(new_host bsd-plain-left)
+    if printf '%s\n' "" | bsd "$host" "${bsd_all[@]}" >"$host/out" 2>&1; then
+        fail "setup went on although the host's question had no answer"
+    elif [ ! -e "$host/opt" ] && grep -q 'Nothing was written' "$host/out" && [ "$(cat "$host/log")" = "$look" ]; then
+        ok "left at the host's question: nothing is written, and the host is only looked at"
+    else
+        fail "left at the host's question: $(tail -n 5 "$host/out")"
+    fi
+
     note "[${shell[*]}] the questions as plain text, answered through a pipe"
     host=$(new_host plain)
     # Enter takes what is offered. Answers, in order: layout; server name
@@ -750,7 +942,8 @@ done
 
 note "the menus, driven through a pseudo-terminal"
 if command -v whiptail >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    out=$(DOCKER_LOG="$work/menus-docker.log" python3 "$root/tests/setup-menus.py" "$root/maia-setup" "$work" 2>&1) || true
+    out=$(DOCKER_LOG="$work/menus-docker.log" HOST_SETUP_STANDIN="$stub/host-setup" \
+        python3 "$root/tests/setup-menus.py" "$root/maia-setup" "$work" 2>&1) || true
     printf '%s\n' "$out"
     failures=$((failures + $(grep -c '^FAIL' <<<"$out" || true)))
     grep -q '^ok' <<<"$out" || fail "the menu test printed no result"

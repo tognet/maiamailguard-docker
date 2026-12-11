@@ -85,8 +85,8 @@ that each person can look through in the web interface.
 
 - **A Linux server** with Docker, its Compose plugin and `git`, and 4 GB of
   memory or more: the virus scanner alone holds about 1 GB. Or a FreeBSD
-  15.1 server with Podman, which `freebsd/host-setup.sh` sets up, or shows
-  you how to: see [On FreeBSD](#on-freebsd).
+  15.1 server with Podman, which `maia-setup` offers to set up for you, or to
+  show you how: see [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
   that your MX record will point to, such as `mx.example.com`.
 - **Your mail server,** the one that holds the mailboxes. Maia delivers the
@@ -636,7 +636,9 @@ with nothing but the standard tools every Linux has.
 
 - **What it changes.** `.env`, the folders under `/opt/maia`, and, if you say
   yes at the end or give `--up`, it runs `docker compose up -d --build`.
-  `--print` shows the `.env` it would write and changes nothing.
+  `--print` shows the `.env` it would write and changes nothing. On FreeBSD,
+  run as root, it also offers to prepare the host for Podman; see
+  [On FreeBSD](#on-freebsd).
 - **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
@@ -1257,12 +1259,42 @@ and FreeBSD's packages, from the `latest` branch. Podman runs them, and
 Docker Compose works through Podman's API: every `docker compose` command in
 this README is `podman compose` there.
 
-**Prepare the host once,** as root. See first what it would do on this
-host; nothing is changed:
+**Set it up as on Linux,** as root:
 
 ```sh
 git clone https://github.com/tognet/maiamailguard-docker
 cd maiamailguard-docker
+./maia-setup
+```
+
+It sees that it runs on FreeBSD:
+
+- `COMPOSE_FILE` names `compose.freebsd.yaml`, which builds every image from
+  `Containerfile.freebsd` and restarts them at boot;
+- the commands it offers and prints are `podman compose`;
+- after its last question, it offers to prepare the host for Podman with
+  `freebsd/host-setup.sh`, unless that is done already. It asks
+  `host-setup.sh --show` first, which changes nothing, and quotes what that
+  finds of pf. You choose:
+  - **Prepare it now:** `host-setup.sh` runs once `.env` is written, before
+    anything starts.
+  - **Show me its commands:** they are printed, each with its reason, and
+    nothing on the host is changed. Run them yourself, or `host-setup.sh`,
+    then `podman compose up -d --build`.
+  - **Skip:** the next steps say how to do it.
+
+  When pf runs or ipfw is loaded, showing the commands is offered first.
+  Where `host-setup.sh` would stop at pf (below), preparing is not offered.
+  Without questions, `--host-setup` prepares the host and `--no-host-setup`
+  leaves it alone, unlooked at; `--yes` alone never changes the host, and its
+  next steps say how. Not run as root, `maia-setup` writes `.env` and leaves
+  the host alone; its next steps name the commands to run as root. It never
+  calls `sudo`.
+
+**Preparing the host,** with `maia-setup` or without it. See first what
+`host-setup.sh` would do on this host; nothing is changed:
+
+```sh
 sh freebsd/host-setup.sh --show
 ```
 
@@ -1331,13 +1363,6 @@ It can be run again; it changes only what is not yet in place. In order:
 
 When it stops at pf, it exits with status 3, having changed nothing: do
 what it shows, then run it again.
-
-**Then set Maia up as on Linux:** `./maia-setup`. It sees that it runs on
-FreeBSD:
-
-- `COMPOSE_FILE` names `compose.freebsd.yaml`, which builds every image from
-  `Containerfile.freebsd` and restarts them at boot;
-- the commands it offers and prints are `podman compose`.
 
 What is different:
 
@@ -1715,9 +1740,13 @@ fresh database and exercises the images against it:
 
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when
-run again, and its plain-text questions answered through a pipe.
-`tests/setup-menus.py` then works the menus through a pseudo-terminal, screen
-by screen: a first setup, a second run, and leaving with Esc.
+run again, and its plain-text questions answered through a pipe. With
+stand-ins for FreeBSD's side, it also checks the offer to prepare a FreeBSD
+host: when it is asked and with which choice first, what each choice does
+and in which order, and that `--yes` alone, `--no-host-setup` and a run that
+is not root's leave the host alone. `tests/setup-menus.py` then works the
+menus through a pseudo-terminal, screen by screen: a first setup, a second
+run, leaving with Esc, and the FreeBSD host's question.
 
 `tests/compose.sh` checks that Docker Compose accepts what `maia-setup`
 writes for each layout, brings up `compose.yaml` on one host as its
@@ -1728,9 +1757,11 @@ at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
 `tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
-GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` prepares
-the machine with `freebsd/host-setup.sh` and checks Podman, Compose, the
-health checks and a start at boot. Then each image is built from
+GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` checks
+`freebsd/host-setup.sh --show` and `maia-setup --yes` on the fresh machine,
+which must change nothing, prepares it with `maia-setup --host-setup`,
+checks that a pf of your own is never turned on or changed, and checks
+Podman, Compose, the health checks and a start at boot. Then each image is built from
 `Containerfile.freebsd` and tested, as its Linux tests do: `database.sh`,
 `cron.sh`, `web.sh`, `scan.sh` and `mx.sh`, the last one the whole path in
 through `maia-mx` and `maia-scan`. After them:
