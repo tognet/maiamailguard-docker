@@ -40,7 +40,7 @@ status_file=$(mktemp)
 {
     maia-as-maia "$script" "$@" 2>&1
     echo "$?" >"$status_file"
-} | sed -u "s|^|[$name] |"
+} | maia_log_prefix "$name"
 status=$(cat "$status_file")
 rm -f "$status_file"
 
