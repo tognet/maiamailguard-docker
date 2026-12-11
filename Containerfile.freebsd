@@ -14,7 +14,8 @@
 #      └─ maia-scan     the mail filter: maiad, ClamAV and SpamAssassin
 #
 # base is FreeBSD's image of the release with the fixes FreeBSD has published
-# for its base system since then (the base-root stage).
+# for its base system since then, without the packages no Maia image uses
+# (the base-root stage).
 #
 # Build an image with Podman, in Docker's image format (Podman's own format
 # drops HEALTHCHECK):
@@ -80,11 +81,12 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 # freebsd-notoolchain and not the smaller freebsd-runtime: the start-up
 # scripts use awk, getent, stat, timeout, nc, su and cron, which only this one
-# of the two has.
+# of the two has. What the images do not use comes out in base-root.
 FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd
 
 # ---------------------------------------------------------------------------
-# base-root: FreeBSD's image, with the base system's fixes since the release
+# base-root: FreeBSD's image, with the base system's fixes since the release,
+# without what the images do not use
 # ---------------------------------------------------------------------------
 # FreeBSD's image of a release stays as it was when the release came out. The
 # security and errata fixes since then are packages of FreeBSD's base system
@@ -95,6 +97,9 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd
 # cannot replace a file that something is mounted over (the FreeBSD Handbook
 # calls this "Cross-device link"). Only /rootfs leaves this stage.
 #
+# Before that, the packages no Maia image uses come out
+# (freebsd/base-remove.list says which, and why the rest stays).
+#
 # The newest fixes are those FreeBSD has when this stage is built: a build
 # that takes the stage from its cache keeps the patch level it had. Build
 # with --no-cache to bring it up to date.
@@ -102,7 +107,7 @@ FROM freebsd AS base-root
 
 COPY --from=freebsd / /rootfs/
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
-COPY freebsd/tree-list.sh /tree-list.sh
+COPY freebsd/tree-list.sh freebsd/base-trim.sh freebsd/base-remove.list /
 
 RUN set -eux; \
     # The copy is FreeBSD's image: the same files, with the same owners,
@@ -119,6 +124,7 @@ RUN set -eux; \
     # freebsd/pkg-repos.conf). pkg itself comes from ports.
     printf 'FreeBSD-base: {\n  enabled: yes\n}\n' >/usr/local/etc/pkg/repos/base.conf; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f -r FreeBSD-ports; \
+    sh /base-trim.sh /rootfs /base-remove.list; \
     # The fixes, from FreeBSD-base alone; the copy has nothing from ports.
     # A time limit, so that a download that stalls ends the build, and says
     # where, instead of holding it until the CI job's own limit.
@@ -129,6 +135,9 @@ RUN set -eux; \
     echo "maia: base system: $(sh /rootfs/bin/freebsd-version -u)"; \
     # As FreeBSD's image: no downloaded packages, no repository catalogue.
     rm -rf /rootfs/var/cache/pkg/* /rootfs/var/db/pkg/repos; \
+    echo "maia: base packages left: $(pkg --rootdir /rootfs query -a %n | wc -l | tr -d ' ')"; \
+    du -Ask /rootfs/usr/share/* | sort -n | tail -n 8 \
+        | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1024, $2 }'; \
     # What the base stage checks its own copy against.
     sh /tree-list.sh /rootfs >/rootfs.list
 
@@ -170,6 +179,13 @@ RUN set -eux; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y bash perl5; \
+    # What base-root removed leaves no program without a library it loads,
+    # and C.UTF-8, which Maia's scripts run in, is still a locale.
+    find /bin /sbin /lib /libexec /usr/bin /usr/sbin /usr/lib /usr/libexec /usr/local/bin \
+        -type f \( -perm -100 -o -name '*.so*' \) -print0 \
+        | xargs -0 ldd 2>/dev/null | awk '/:$/ { f = $0 } / not found/ { print f, $0; bad = 1 } END { exit bad }'; \
+    [ -z "$(env LANG=C.UTF-8 perl -e 1 2>&1)" ]; \
+    env LANG=C.UTF-8 perl -MPOSIX -e 'print "locale ", setlocale(LC_ALL, ""), "\n"'; \
     # Neither the downloaded packages nor the repository's catalogue are
     # needed in an image; pkg fetches the catalogue again when it runs.
     pkg clean -ay; \

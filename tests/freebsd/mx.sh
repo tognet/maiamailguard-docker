@@ -224,9 +224,22 @@ names() {
     else
         fail "$1: it does not find the database and the filter by name"
     fi
-    if podman exec mx getent hosts pkg.freebsd.org >/dev/null 2>&1; then
+    # A few tries: the resolver is the CI machine's, outside these tests.
+    _i=0
+    until podman exec mx getent hosts pkg.freebsd.org >/dev/null 2>&1; do
+        _i=$((_i + 1))
+        [ "$_i" -lt 4 ] || break
+        sleep 5
+    done
+    if [ "$_i" -lt 4 ]; then
         ok "$1: a name outside resolves (through $resolver)"
     else
+        # The same name, asked of the same resolver from the host, outside
+        # the container: tells the container from the resolver.
+        echo "     from the host, through $resolver:" \
+            "$(host -W 5 pkg.freebsd.org "$resolver" 2>&1 | tail -n 2 | tr '\n' ' ')"
+        podman exec mx getent hosts pkg.freebsd.org 2>&1 | show
+        podman logs mx 2>&1 | grep -i dnsmasq | tail -n 5 | show
         fail "$1: pkg.freebsd.org does not resolve"
     fi
 }

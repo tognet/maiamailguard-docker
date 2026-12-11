@@ -77,10 +77,10 @@ else
 fi
 # What rc.d's services are started with, and what Podman's API service has.
 grep -v '^[[:space:]]*#' /usr/local/etc/rc.d/podman_service 2>/dev/null | grep -e command -e _cmd -e daemon | show
-# (Read a few times: just after the service starts, procstat sometimes
-# shows no environment for it yet.)
+# (Read for up to 30 s: just after the service starts, procstat sometimes
+# shows no environment for it yet, once for over 10 s.)
 api_pid=""; api_path=""
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 30); do
     api_pid=$(pgrep -f '/podman system service' | head -n 1)
     api_path=$(procstat -e "$api_pid" 2>/dev/null | tr ' ' '\n' | grep '^PATH=' | head -n 1)
     [ -n "$api_path" ] && break
@@ -136,7 +136,7 @@ t=$(now)
 if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
-    grep -e '^bash ' -e '^perl ' -e '^maia: base system' "$work/build.log" | show
+    grep -e '^bash ' -e '^perl ' -e '^locale ' -e '^maia: ' "$work/build.log" | show
     podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
     grep '^size: ' "$work/build.log" | sed 's/^size: //' | show
 else
