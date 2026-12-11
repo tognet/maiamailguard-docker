@@ -1476,7 +1476,9 @@ What is different:
 - **Logs:** `podman compose logs`. Postfix writes its log into a named pipe
   whose lines go to the container's log: FreeBSD gives the pipe behind
   `/dev/stdout` no hard link, and Postfix refuses a log file without one.
-- **Not yet:** DCC in the filter, and arm64.
+- **DCC** is built as on Linux, with `MAIA_BUILD_DCC=1` (see [DCC](#dcc)),
+  with FreeBSD's compiler image, which stays out of `maia-scan`.
+- **Not yet:** arm64.
 
 ### Building
 
@@ -1514,8 +1516,8 @@ What a build of your own can change:
 
 DCC, the Distributed Checksum Clearinghouse, recognizes bulk mail much as
 Razor and Pyzor do. It is not in these images and will not be in published
-ones, because its license does not allow that; Debian has no package of it
-either. Built on your own host it is yours to use within its license, so
+ones, because its license does not allow that; neither Debian nor FreeBSD
+has a package of it either. Built on your own host it is yours to use within its license, so
 read that first: <https://www.dcc-servers.net/dcc/LICENSE>. As its authors
 put it on their site, it is free for organizations that filter mail for
 their own users, Internet providers included, and not for those who sell
@@ -1530,6 +1532,9 @@ MAIA_BUILD_DCC=1
 ```sh
 docker compose up -d --build
 ```
+
+On FreeBSD the same line does it, and the command is `podman compose up -d
+--build`.
 
 - **While building**, DCC's source is downloaded from its authors' site and
   its client programs are compiled into `maia-scan`. That site offers the
@@ -1805,7 +1810,10 @@ fresh database and exercises the images against it:
   there, and the EICAR test quarantined. The mail server and filter know each
   other by address only, as on two hosts;
 - for `maia-database`, a restart, a replacement container on the same volume,
-  and a changed password.
+  and a changed password;
+- for `maia-database`, also a filter image built with DCC: `dccifd` kept
+  running, SpamAssassin asking DCC through it, and running `dccproc` while
+  `dccifd` is gone. The ordinary filter image must have no DCC in it.
 
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when

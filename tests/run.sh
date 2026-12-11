@@ -1825,8 +1825,7 @@ SQL
         asked() {
             with_dcc sh -c 'printf "%s\n" "From: sender@example.net" "To: admin@example.com" "Subject: a test for DCC" "" \
                     "This is a test message with enough ordinary words in its body for a checksum." >/tmp/dcc-test.eml
-                setpriv --reuid=maia --regid=maia --init-groups env -i HOME=/var/lib/maia PATH=/usr/local/bin:/usr/bin:/bin \
-                    spamassassin -D dcc -t </tmp/dcc-test.eml 2>&1 | grep "dbg: dcc: "' 2>&1
+                maia-as-maia spamassassin -D dcc -t </tmp/dcc-test.eml 2>&1 | grep "dbg: dcc: "' 2>&1
         }
         dcc_socket() { with_dcc test -S /var/dcc/dccifd; }
         if wait_for_scan "$scan_dcc" && with_dcc dccproc -V >/dev/null 2>&1 \

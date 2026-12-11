@@ -54,6 +54,18 @@ ARG DBD_MYSQL_VERSION=4.055
 # /usr/local/share/licenses/clamav-unrar, with or without the unrar program.
 ARG MAIA_CLAMAV_RAR=1
 
+# DCC, the Distributed Checksum Clearinghouse, as in the Dockerfile: left out
+# unless the build is told MAIA_BUILD_DCC=1 (in .env, when building through
+# Compose). Its license does not let these images be published with it
+# inside, and FreeBSD builds no package of its port, mail/dcc-dccd, for the
+# same reason. Built on your own host for your own mail, it is yours to use
+# within that license:
+#   https://www.dcc-servers.net/dcc/LICENSE
+# MAIA_DCC_SOURCE is where its source is downloaded from: its authors' site,
+# which offers only the current release under this name.
+ARG MAIA_BUILD_DCC=0
+ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
+
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
 # ---------------------------------------------------------------------------
@@ -274,6 +286,42 @@ RUN set -eux; \
     make; \
     make install DESTDIR=/out; \
     find /out -name mysql.so
+
+# ---------------------------------------------------------------------------
+# dcc: builds DCC's client programs, only when asked to (MAIA_BUILD_DCC=1)
+# ---------------------------------------------------------------------------
+# As in the Dockerfile, what it leaves in /out is copied into maia-scan:
+# dccproc and cdcc in /usr/local/bin, and DCC's home directory /var/dcc with
+# dccifd in its libexec folder. Without MAIA_BUILD_DCC=1, /out stays empty.
+# Built with FreeBSD's compiler image; only the programs leave it.
+FROM ghcr.io/freebsd/freebsd-toolchain:${FREEBSD_RELEASE} AS dcc
+
+ARG MAIA_BUILD_DCC
+ARG MAIA_DCC_SOURCE
+
+RUN set -eux; \
+    mkdir /out; \
+    if [ "${MAIA_BUILD_DCC}" != 1 ]; then \
+        echo "maia: DCC is not built (MAIA_BUILD_DCC is not 1)"; \
+        exit 0; \
+    fi; \
+    fetch -q -o /tmp/dcc.tar.Z "${MAIA_DCC_SOURCE}"; \
+    mkdir /tmp/dcc; \
+    tar -xf /tmp/dcc.tar.Z -C /tmp/dcc --strip-components=1; \
+    cd /tmp/dcc; \
+    # As on Linux: no sendmail milter and no DCC server, the client programs
+    # only, and none of them set-UID (--disable-sys-inst); in maia-scan DCC's
+    # home directory belongs to the "maia" user they run as. And as FreeBSD's
+    # port builds it: no line editing in cdcc, so that it needs no libedit.
+    env ac_cv_header_histedit_h=no ./configure --disable-sys-inst --disable-dccm --disable-server \
+        --homedir=/var/dcc --bindir=/usr/local/bin --libexecdir=/var/dcc/libexec \
+        --with-rundir=/run/dcc --with-installroot=/out; \
+    make; \
+    make install; \
+    test -x /out/usr/local/bin/dccproc; \
+    test -x /out/var/dcc/libexec/dccifd; \
+    cp LICENSE /out/var/dcc/LICENSE; \
+    /out/usr/local/bin/dccproc -V || true
 
 # ---------------------------------------------------------------------------
 # maia-database: MariaDB, prepared for Maia
@@ -827,6 +875,9 @@ COPY --from=source /src/linux/cfg_tpl/maiad.conf.tmpl /usr/share/maia/maiad.conf
 # installs them).
 COPY --from=source /src/files/clamav.cf /src/files/sanesecurity.cf /usr/local/etc/mail/spamassassin/
 COPY scan/10_maia_pyzor.cf /usr/local/etc/mail/spamassassin/10_maia_pyzor.cf
+# DCC's programs, if the build was told to make them; nothing otherwise.
+COPY --from=dcc /out/ /
+COPY scan/10_maia_dcc.cf scan/maia-dcc.pre /usr/share/maia/dcc/
 COPY scan/clamd.conf scan/freshclam.conf /usr/local/etc/
 # The self-test archives (RAR, 7z) and the signature for their text.
 COPY scan/selftest/ /usr/share/maia/selftest/
@@ -932,6 +983,15 @@ RUN set -eux; \
     done; \
     command -v clamd; command -v freshclam; command -v sa-update; \
     clamd --version; \
+    # With DCC built in: its home directory belongs to the user maiad runs as,
+    # and SpamAssassin is told to use it.
+    if [ -x /usr/local/bin/dccproc ]; then \
+        install -d -o maia -g maia -m 0755 /run/dcc; \
+        chown -R maia:maia /var/dcc; \
+        install -m 0644 /usr/share/maia/dcc/10_maia_dcc.cf "$sa_etc/10_maia_dcc.cf"; \
+        install -m 0644 /usr/share/maia/dcc/maia-dcc.pre "$sa_etc/maia-dcc.pre"; \
+        echo "maia: this image has DCC"; \
+    fi; \
     # SpamAssassin's files as this image has them. A file of your own may take
     # the place of one of these; when yours is gone, this copy comes back.
     install -d /usr/share/maia/spamassassin-dist; \
