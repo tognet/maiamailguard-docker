@@ -83,10 +83,12 @@ that each person can look through in the web interface.
 
 ### What you need
 
-- **A Linux server** with Docker, its Compose plugin and `git`, and 4 GB of
-  memory or more: the virus scanner alone holds about 1 GB. Or a FreeBSD
-  15.1 server with Podman, which `maia-setup` offers to set up for you, or to
-  show you how: see [On FreeBSD](#on-freebsd).
+- **A Linux server** with `git` and 4 GB of memory or more: the virus
+  scanner alone holds about 1 GB. It needs Docker with its Compose plugin,
+  which `maia-setup` offers to install, or to show you how: see
+  [Docker on Linux](#docker-on-linux). Or a FreeBSD 15.1 server with Podman,
+  which `maia-setup` offers to set up the same way: see
+  [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
   that your MX record will point to, such as `mx.example.com`.
 - **Your mail server,** the one that holds the mailboxes. Maia delivers the
@@ -104,7 +106,8 @@ cd maiamailguard-docker
 
 `maia-setup` asks about fifteen short questions, most of them answered with
 Enter, writes the answers to `.env`, and offers to build the images and start
-the containers. The first start takes several minutes: the images are built,
+the containers. Run as root on a host without Docker, it first offers to
+install it. The first start takes several minutes: the images are built,
 the database sets itself up, and the mail filter downloads its virus
 signatures. `docker compose ps` shows when all five containers are healthy.
 
@@ -637,9 +640,10 @@ with nothing but the standard tools every Linux has.
 
 - **What it changes.** `.env`, the folders under `/opt/maia`, and, if you say
   yes at the end or give `--up`, it runs `docker compose up -d --build`.
-  `--print` shows the `.env` it would write and changes nothing. On FreeBSD,
-  run as root, it also offers to prepare the host for Podman; see
-  [On FreeBSD](#on-freebsd).
+  `--print` shows the `.env` it would write and changes nothing. Run as
+  root, it also offers to prepare the host: Docker on Linux (see
+  [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
+  [On FreeBSD](#on-freebsd)).
 - **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
@@ -1252,6 +1256,61 @@ source has the details.
 
 **Building**
 
+### Docker on Linux
+
+Maia's images need Docker Engine with its Compose plugin (and Buildx, which
+Compose builds with). Run as root, `maia-setup` looks at the host with
+`linux/host-setup.sh --show`, which changes nothing, and when something is
+missing it asks, after its last question:
+
+- **Prepare it now:** `linux/host-setup.sh` runs once `.env` is written,
+  before anything starts.
+- **Show me its commands:** they are printed, each with its reason, and
+  nothing on the host is changed.
+- **Skip:** the next steps say how to do it.
+
+The question quotes what `host-setup.sh` found. Where it would stop (below),
+preparing is not offered. Without questions, `--host-setup` installs and
+`--no-host-setup` leaves the host alone, unlooked at; `--yes` alone never
+changes the host. Not run as root, `maia-setup` says nothing when Docker
+with Compose is there, and otherwise names the commands to run as root; it
+never calls `sudo`.
+
+**By hand,** as root, the same way: see first what it would do; nothing is
+changed, and `--show` needs no root:
+
+```sh
+sh linux/host-setup.sh --show
+sh linux/host-setup.sh
+```
+
+**Where Docker comes from,** by `/etc/os-release`, as Docker's own
+instructions have it
+([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)):
+
+| System | Source |
+|---|---|
+| Debian, Ubuntu | Docker's apt repository: its key in `/etc/apt/keyrings/docker.asc`, the repository in `/etc/apt/sources.list.d/docker.sources` (Ubuntu's release by `UBUNTU_CODENAME`) |
+| Fedora, RHEL, CentOS Stream, Rocky Linux, AlmaLinux, Oracle Linux | Docker's rpm repository for that system (`download.docker.com/linux/fedora`, `rhel`, `centos`, `rocky`, `alma` or `oracle`), added with `dnf config-manager`; Docker's signing key is imported and must have the fingerprint Docker publishes, `060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35` |
+| Arch Linux | Arch's own `docker`, `docker-compose` and `docker-buildx` (`pacman -S --needed`), which follow Docker's releases. It never runs `pacman -Syu`: when the package lists are old, it says to bring the system up to date first |
+| any other | nothing is installed: it points to Docker's instructions. A derivative (Mint, Kali, ...) follows its parent's, with the release it is made from |
+
+From Docker's repositories: `docker-ce`, `docker-ce-cli`, `containerd.io`,
+`docker-buildx-plugin` and `docker-compose-plugin`.
+
+**What is there already is kept:**
+
+| On this host | What `linux/host-setup.sh` does |
+|---|---|
+| Docker's packages | adds what is missing of them, from Docker's repository (named first, if it is not) |
+| the system's own Docker (`docker.io`, Fedora's `moby-engine`) without Compose | adds the system's own Compose 2 package (Ubuntu's `docker-compose-v2`, or a `docker-compose` of version 2 or later) and Buildx; never Docker's repository beside it |
+| the system's own Docker, and no Compose 2 package for it (Debian 12) | stops, and shows what Docker's own packages would need removed |
+| Podman's `docker` command (`podman-docker`), or packages Docker's instructions name as conflicting (`podman` and `runc` on the RHEL family, `containerd` and `runc` on Debian and Ubuntu, ...) | stops, and shows them |
+
+A package is never removed. When it stops, it exits with status 3, having
+changed nothing: do what it shows, then run it again. Last, where systemd
+runs, `systemctl enable --now docker`.
+
 ### On FreeBSD
 
 The same five images, built for FreeBSD 15.1 (amd64) from
@@ -1743,15 +1802,25 @@ fresh database and exercises the images against it:
 
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when
-run again, and its plain-text questions answered through a pipe. With
-stand-ins for FreeBSD's side, it also checks the offer to prepare a FreeBSD
-host: when it is asked and with which choice first, what each choice does
-and in which order, and that `--yes` alone, `--no-host-setup` and a run that
-is not root's leave the host alone. `tests/setup-menus.py` then works the
+run again, and its plain-text questions answered through a pipe. With a
+stand-in for `host-setup.sh`, it also checks the offer to prepare the host,
+Docker on Linux and Podman on FreeBSD: when it is asked and with which
+choice first, what each choice does and in which order, and that `--yes`
+alone, `--no-host-setup` and a run that is not root's leave the host alone. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
 run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
 what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
 `freebsd/host-setup.sh`) are in `tests/stand-ins.sh`.
+
+`tests/linux/host-setup.sh` runs `linux/host-setup.sh` for real, in a
+container of each system it installs Docker on, from Docker's repositories as
+they are that day (the `linux-host` workflow): Debian 12 and 13, Ubuntu 22.04
+and 24.04, Fedora, Rocky Linux 9, AlmaLinux 10, Oracle Linux 9, CentOS Stream
+10 and Arch. `--show` must change nothing; a run must leave `docker compose`
+and `docker buildx` working; afterwards `--show` must have nothing left and a
+second run must change nothing. Also Ubuntu 24.04 and Debian 13 with their
+own `docker.io`, which get their own Compose, and where it must stop: Debian
+12 with `docker.io`, Rocky Linux with Podman, and openSUSE.
 
 `tests/compose.sh` checks that Docker Compose accepts what `maia-setup`
 writes for each layout, brings up `compose.yaml` on one host as its
