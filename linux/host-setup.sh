@@ -253,7 +253,8 @@ $remove_cmd$_in_way
 sh $here/host-setup.sh"
                 fi
                 plan=repo
-                found "not installed here; from Docker's $family repository for $pretty (download.docker.com/linux/$repo), with its Compose and Buildx plugins"
+                if [ "$family" = apt ]; then _kind=apt; else _kind=rpm; fi
+                found "not installed here; from Docker's $_kind repository for $pretty (download.docker.com/linux/$repo), with its Compose and Buildx plugins"
                 ;;
         esac
         ;;
