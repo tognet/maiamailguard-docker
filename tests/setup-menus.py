@@ -16,6 +16,9 @@ screen's title has been drawn and then presses keys.
      host runs host-setup.sh after .env is written, before Maia starts.
   7. FreeBSD where host-setup.sh would stop at pf, with ipfw loaded: only
      showing the commands and skipping are offered, and Enter shows them.
+  8. Linux without Docker, as root (whiptail only): Enter at the offer to
+     install Docker runs linux/host-setup.sh after .env is written, before
+     Maia starts.
 
 "docker" on PATH must be the stand-in from tests/setup.sh, which only notes
 what it is asked to do (in the file named by DOCKER_LOG); so must "podman",
@@ -393,9 +396,9 @@ def main():
     choices = ("Prepare it now (freebsd/host-setup.sh)", "Show me its commands; change nothing on this host",
                "Skip; I will prepare it myself")
 
-    def freebsd(name, extra, steps):
-        """maia-setup as on FreeBSD, as root, in a new checkout; returns
-        (status, drawn, missing, the stand-ins' calls)."""
+    def freebsd(name, extra, steps, system="FreeBSD"):
+        """maia-setup as on FreeBSD (or Linux), as root, in a new checkout;
+        returns (status, drawn, missing, the stand-ins' calls)."""
         path = os.path.join(work, name)
         shutil.rmtree(path, ignore_errors=True)
         os.makedirs(path)
@@ -403,8 +406,12 @@ def main():
             shutil.copy(os.path.join(root, file), path)
         calls = os.path.join(path, "log")
         saved = dict(os.environ)
-        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_UID="0", MAIA_SETUP_HOST_SETUP=standin,
+        os.environ.update(MAIA_SETUP_UID="0", MAIA_SETUP_HOST_SETUP=standin,
                           HOST_ENV=os.path.join(path, "opt", ".env"), DOCKER_LOG=calls, **extra)
+        if system == "FreeBSD":
+            os.environ["MAIA_SETUP_OS"] = "FreeBSD"
+        else:
+            os.environ.pop("MAIA_SETUP_OS", None)
         try:
             result = drive([setup, "--dir", path, f"MAIA_DIR={path}/opt"] + answers, steps)
         finally:
@@ -450,6 +457,26 @@ def main():
         ok("FreeBSD, stopping at pf with ipfw loaded: the whole question fits, Enter shows the commands, and the host is left alone")
     else:
         fail(f"FreeBSD, stopping at pf: status {status}, calls {calls}")
+        print(drawn[-1500:])
+
+    # --- 8. Linux: installing Docker -------------------------------------------------
+    if PROGRAM != "whiptail":
+        return
+    status, drawn, missing, calls = freebsd("menus-linux", {"HOST_STATE": "fresh"}, [
+        ("Maia Mailguard setup", ""),
+        (OK, ENTER),
+        ("Write these answers?", ENTER),
+        ("Prepare this host for Docker", ENTER),                # prepare it now
+        ("Build the images and start Maia now?", ENTER),
+    ], system="Linux")
+    if missing:
+        fail(f"Linux: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and "Prepare it now (linux/host-setup.sh)" in drawn and "never removes a package" in drawn \
+            and calls[:2] == want and len(calls) == 3 and "docker compose up -d --build" in calls[2]:
+        ok("Linux: the offer to install Docker is drawn whole, and Enter runs linux/host-setup.sh after .env is written, before Maia starts")
+    else:
+        fail(f"Linux, installing Docker: status {status}, calls {calls}")
         print(drawn[-1500:])
 
 

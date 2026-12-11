@@ -32,6 +32,10 @@ stub=$work/stub
 export PATH="$stub:$PATH"
 # The memory of the "host" the tool proposes from, whatever machine this is.
 export MAIA_SETUP_HOST_MEMORY_MB=8192
+# The host's preparation: the stand-in, never this machine's own
+# linux/host-setup.sh, and an account that is not root unless a test says so
+# (as root, maia-setup looks at the host and may ask about it).
+export MAIA_SETUP_HOST_SETUP=$stub/host-setup MAIA_SETUP_UID=1000
 # Where the tool looks for and keeps .env when it is told no folder: never
 # this machine's real /opt/maia.
 export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
@@ -722,12 +726,20 @@ podman compose up -d --build (in $host)" ] \
         fail "--no-host-setup: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
     fi
     host=$(new_host bsd-user)
-    if BSD_UID=1000 bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ ! -s "$host/log" ] \
-            && grep -q 'Unless this host is prepared for Podman already, as root:' "$host/out" \
+    if DOCKER_COMPOSE=missing BSD_UID=1000 bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ -z "$(grep -v 'compose version' "$host/log")" ] \
+            && grep -q 'Prepare this host for Podman, as root:' "$host/out" \
             && grep -q -F "sh $stub/host-setup --show" "$host/out"; then
-        ok "not root: host-setup.sh is not run, and the next steps say to run it as root"
+        ok "not root, without Compose: host-setup.sh is not run, and the next steps say to run it as root"
     else
         fail "not root: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host bsd-user-ready)
+    if BSD_UID=1000 bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ -z "$(grep -v 'compose version' "$host/log")" ] && ! grep -q 'Prepare this host' "$host/out"; then
+        ok "not root, with Compose here already: nothing is said of preparing the host"
+    else
+        fail "not root, with Compose: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
     fi
     host=$(new_host bsd-user-asks)
     if BSD_UID=1000 bsd "$host" --yes --host-setup --no-up "${bsd_all[@]}" >"$host/out" 2>&1; then
@@ -736,13 +748,6 @@ podman compose up -d --build (in $host)" ] \
         ok "--host-setup without root is refused before anything is written"
     else
         fail "--host-setup without root: $(tail -n 3 "$host/out")"
-    fi
-    host=$(new_host linux-host-setup)
-    if DOCKER_LOG="$host/log" MAIA_SETUP_HOST_SETUP="$stub/host-setup" setup --yes --host-setup --no-up \
-            --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" >"$host/out" 2>&1 && [ ! -s "$host/log" ]; then
-        ok "on Linux, host-setup.sh is never run"
-    else
-        fail "--host-setup on Linux: $(cat "$host/log" 2>/dev/null); $(tail -n 3 "$host/out")"
     fi
     # As plain text. Answers: write the answers (Enter), then the host's
     # question, then the offer to start, when it comes.
@@ -803,6 +808,69 @@ host-setup (with .env)" ] && grep -q 'Number \[1\]' "$host/out" \
         ok "left at the host's question: nothing is written, and the host is only looked at"
     else
         fail "left at the host's question: $(tail -n 5 "$host/out")"
+    fi
+
+    note "[${shell[*]}] Linux: preparing the host for Docker"
+    # lnx FOLDER ARGS...: maia-setup on Linux, for that folder, as root
+    # unless LNX_UID names another account.
+    lnx() {
+        local host=$1
+        shift
+        MAIA_SETUP_UID=${LNX_UID:-0} HOST_ENV="$host/opt/.env" DOCKER_LOG="$host/log" \
+            setup --dir "$host" MAIA_DIR="$host/opt" "$@"
+    }
+    host=$(new_host lnx-yes)
+    if lnx "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ "$(cat "$host/log")" = "$look" ] \
+            && grep -q '^  1\. Prepare this host for Docker, as root:$' "$host/out" \
+            && grep -q -F "sh $stub/host-setup --show    (its commands; changes nothing)" "$host/out"; then
+        ok "--yes alone only looks (linux/host-setup.sh --show), and the next steps begin with preparing the host for Docker"
+    else
+        fail "--yes on a Linux host without Docker: $(cat "$host/log" 2>/dev/null); $(tail -n 12 "$host/out")"
+    fi
+    host=$(new_host lnx-do)
+    if lnx "$host" --yes --host-setup --up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(grep -v 'compose version' "$host/log")" = "$look
+host-setup (with .env)
+docker compose up -d --build (in $host)" ] \
+            && grep -q '^Preparing this host for Docker: sh ' "$host/out" && grep -q '^This host is prepared for Docker\.$' "$host/out"; then
+        ok "--host-setup installs Docker after .env is written, and before Maia starts"
+    else
+        fail "--host-setup --up on Linux: $(cat "$host/log" 2>/dev/null); $(tail -n 12 "$host/out")"
+    fi
+    host=$(new_host lnx-ready)
+    if HOST_STATE=prepared lnx "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(cat "$host/log")" = "$look" ] && ! grep -q 'Prepare this host' "$host/out"; then
+        ok "with Docker and Compose here, nothing is said of it"
+    else
+        fail "a Linux host with Docker: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host lnx-user)
+    if DOCKER_COMPOSE=missing LNX_UID=1000 lnx "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ -z "$(grep -v 'compose version' "$host/log")" ] \
+            && grep -q 'Prepare this host for Docker, as root:' "$host/out"; then
+        ok "not root, without Compose: the next steps say to run linux/host-setup.sh as root"
+    else
+        fail "not root on Linux: $(cat "$host/log" 2>/dev/null); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host lnx-plain-do)
+    if printf '%s\n' "" "" "n" | lnx "$host" "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(grep -v 'compose version' "$host/log")" = "$look
+host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out" && grep -q 'Number \[1\]' "$host/out" \
+            && grep -q '^  Docker: not installed here; from Docker.s apt repository' "$host/out" \
+            && grep -q 'Build the images and start Maia now?' "$host/out"; then
+        ok "asked: preparing it is offered first, with what linux/host-setup.sh finds, and then starting"
+    else
+        fail "the Linux host's question: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
+    fi
+    host=$(new_host lnx-plain-stop)
+    printf '%s\n' "" "" | HOST_STATE=stop lnx "$host" "${bsd_all[@]}" >"$host/out" 2>&1
+    flat=$(tr -s ' \n' '  ' <"$host/out")
+    if [ "$(cat "$host/log")" = "$look" ] && grep -q 'would stop before changing anything: Docker: not installed here' <<<"$flat" \
+            && grep -q 'A package is never removed from here' <<<"$flat" \
+            && ! grep -q 'Prepare it now' "$host/out" && grep -q '^apt-get remove podman-docker$' "$host/out"; then
+        ok "where linux/host-setup.sh would stop, preparing it is not offered; the commands to do by hand are shown"
+    else
+        fail "the Linux host's question, stopping: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
     fi
 
     note "[${shell[*]}] the questions as plain text, answered through a pipe"

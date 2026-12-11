@@ -56,7 +56,9 @@ note "1. freebsd/host-setup.sh"
 # host_state: what host-setup.sh may change, to tell whether it changed it.
 host_state() {
     { cat /etc/pf.conf /etc/fstab /etc/sysctl.conf /etc/rc.conf /etc/rc.conf.d/* 2>/dev/null
-      pfctl -s info 2>/dev/null | grep '^Status'; pfctl -s rules 2>/dev/null; pfctl -s nat 2>/dev/null
+      # pf on or off, without how long it has been so: that line counts
+      # the seconds.
+      pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/\1/p'; pfctl -s rules 2>/dev/null; pfctl -s nat 2>/dev/null
       sysctl -n net.pf.filter_local 2>/dev/null; mount -t fdescfs; pkg info -e podman-suite && echo podman
     } | sha256 -q
 }
