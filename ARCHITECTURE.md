@@ -210,6 +210,18 @@ attachment would otherwise not be found by its contents.
 
   then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
   one opaque file.
+- **On FreeBSD** (`Containerfile.freebsd`). FreeBSD's ClamAV package has the
+  RAR support built in, and the same setting takes it out. That package
+  carries only ClamAV's own license text, so the image keeps a copy of
+  UnRAR's, taken from FreeBSD's unrar package, whichever `maiad` it has:
+
+  ```sh
+  podman compose exec maia-scan sh -c 'cat /usr/local/share/licenses/clamav-unrar/*'
+  ```
+
+  The build stops if that text is missing. The unrar program itself stays
+  only with a `maiad` that can use it, as on Debian; its own copy of the
+  license is then in `/usr/local/share/licenses/unrar-*/`.
 
 ### 7z, xz, lzma, zst and ISO files
 

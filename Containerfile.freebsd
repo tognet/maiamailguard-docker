@@ -48,8 +48,10 @@ ARG DBD_MYSQL_VERSION=4.055
 # ClamAV's RAR support, and the unrar program for maiad, as in the
 # Dockerfile: in unless the build is told MAIA_CLAMAV_RAR=0. FreeBSD's ClamAV
 # package has it built in, from RARLAB's UnRAR source, which is not free
-# software; its license lets it be used and passed on with its license text,
-# which FreeBSD's packages keep in /usr/local/share/licenses.
+# software; its license lets it be used and passed on with its license text.
+# ClamAV's package carries only ClamAV's own license (GPLv2): UnRAR's text
+# comes from the unrar package, and maia-scan keeps a copy of it in
+# /usr/local/share/licenses/clamav-unrar, with or without the unrar program.
 ARG MAIA_CLAMAV_RAR=1
 
 # ---------------------------------------------------------------------------
@@ -791,8 +793,9 @@ RUN set -eux; \
     done; \
     pkg query '%n-%v' clamav "$pyzor" razor-agents spamassassin | sed 's/^/package: /'; \
     # ClamAV's RAR support: FreeBSD's ClamAV package has it built in, from
-    # RARLAB's UnRAR source, under UnRAR's license. MAIA_CLAMAV_RAR=0 takes it
-    # out; ClamAV then does not look inside RAR archives.
+    # RARLAB's UnRAR source, under UnRAR's license (its text: below, with
+    # unrar). MAIA_CLAMAV_RAR=0 takes it out; ClamAV then does not look inside
+    # RAR archives.
     if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
         ls /usr/local/lib/libclamunrar*; \
     else \
@@ -855,22 +858,46 @@ RUN set -eux; \
             || { echo "maia: ClamAV does not read RAR archives"; exit 1; }; \
         rm -f /tmp/rar-selftest; \
     fi; \
+    # UnRAR's license text, which ClamAV's RAR support has to travel with:
+    # FreeBSD's ClamAV package carries only ClamAV's own (GPLv2), the unrar
+    # package carries UnRAR's. A copy goes to
+    # /usr/local/share/licenses/clamav-unrar, where it stays whichever maiad
+    # this is, and the build stops without it (as the Dockerfile's does
+    # without libclamunrar's copyright file).
     # unrar itself, for maiad to unpack RAR archives with, under the same
-    # license and setting as ClamAV's RAR support, where the maiad being built
-    # can read what it prints (as in the Dockerfile). FreeBSD keeps a
-    # package's license text with it in /usr/local/share/licenses.
-    if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
+    # license and setting, stays only where the maiad being built can read
+    # what it prints (as in the Dockerfile): with any other maiad it would
+    # make RAR attachments vanish, so the package goes again at once.
+    if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
         pkg install -y unrar; \
+        rar_licenses=/usr/local/share/licenses/clamav-unrar; \
+        install -d -m 0755 "$rar_licenses"; \
+        cp /usr/local/share/licenses/unrar-*/* "$rar_licenses/"; \
+        printf '%s\n' "UnRAR's license, for ClamAV's built-in RAR support, which is built from" \
+            "RARLAB's UnRAR source. Copied from FreeBSD's $(pkg query '%n-%v' unrar) package." \
+            >"$rar_licenses/README"; \
+        chmod 0644 "$rar_licenses"/*; \
+        found=""; \
+        for f in "$rar_licenses"/*; do \
+            if tr -s '[:space:]' ' ' <"$f" | grep -q -i 'RAR compression algorithm'; then found=$f; fi; \
+        done; \
+        [ -n "$found" ] \
+            || { echo "maia: UnRAR's license text is not in $rar_licenses"; exit 1; }; \
+        echo "maia: UnRAR's license text, for ClamAV's RAR support: $found"; \
+        if grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
+            ls /usr/local/share/licenses/unrar-*/; \
+            unrar v /usr/share/maia/selftest/rar-member.rar | grep -q 'maia-rar-selftest.txt' \
+                || { echo "maia: unrar does not list the RAR self-test archive"; exit 1; }; \
+            unrar p -inul /usr/share/maia/selftest/rar-member.rar maia-rar-selftest.txt | grep -q 'Maia Mailguard self-test file' \
+                || { echo "maia: unrar does not extract from the RAR self-test archive"; exit 1; }; \
+            echo "maia: RAR archives are unpacked with unrar"; \
+        else \
+            pkg delete -y unrar; \
+            [ ! -e /usr/local/bin/unrar ]; \
+            echo "maia: this maiad can not read unrar's listing; RAR archives are left to ClamAV"; \
+        fi; \
         pkg clean -ay; \
         rm -rf /var/db/pkg/repos; \
-        ls /usr/local/share/licenses/unrar-*/; \
-        unrar v /usr/share/maia/selftest/rar-member.rar | grep -q 'maia-rar-selftest.txt' \
-            || { echo "maia: unrar does not list the RAR self-test archive"; exit 1; }; \
-        unrar p -inul /usr/share/maia/selftest/rar-member.rar maia-rar-selftest.txt | grep -q 'Maia Mailguard self-test file' \
-            || { echo "maia: unrar does not extract from the RAR self-test archive"; exit 1; }; \
-        echo "maia: RAR archives are unpacked with unrar"; \
-    elif [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
-        echo "maia: this maiad can not read unrar's listing; RAR archives are left to ClamAV"; \
     fi; \
     # 7-Zip, for a maiad that has the 7-Zip decoder (as in the Dockerfile).
     if grep -q '^sub do_7zip' /usr/local/sbin/maiad; then \
