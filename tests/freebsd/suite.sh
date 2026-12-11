@@ -14,7 +14,9 @@
 #   1  the host: freebsd/host-setup.sh, and what the suite needs besides:
 #      bash, curl, Python, and GNU's tools, which the suite is written for
 #   2  the images, built under the names run.sh uses (maia-web:ci and so
-#      on), and the suite's own helper images (tests/freebsd/Containerfile.test)
+#      on), and the suite's own helper images (tests/freebsd/Containerfile.test);
+#      for maia-database also the filter with DCC built in (maia-scan-dcc:ci),
+#      as the Linux workflow builds it
 #   3  what the Maia source provides, as the Linux workflow works it out
 #   4  tests/run.sh KIND
 #
@@ -97,6 +99,33 @@ case "$kind" in
     mariadb) build tests/freebsd/Containerfile.test maia-test-mariadb 15 "$helpers" ;;
     postgres*) build tests/freebsd/Containerfile.test maia-test-postgres 15 "$helpers" ;;
 esac
+# The filter once more with DCC built in, the way someone can build it for
+# their own use, for run.sh's DCC tests (with maia-database, as on Linux).
+# DCC's source comes from its authors' site while building: when that cannot
+# be reached, run.sh says DCC was not tested and goes on. A build that fails
+# for any other reason fails the suite.
+if [ "$kind" = maia-database ]; then
+    # FreeBSD's package repository has no DCC: its license keeps the port
+    # (mail/dcc-dccd) from being built into packages.
+    echo "     FreeBSD's packages named dcc*: $(pkg search -q -x '^dcc' 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+    _t=$(now)
+    # shellcheck disable=SC2086  # the build arguments are meant to be split
+    if (cd "$root" && timeout -k 10 1800 podman build --format docker -f Containerfile.freebsd \
+            $source_args --build-arg MAIA_BUILD_DCC=1 --target maia-scan -t maia-scan-dcc:ci .) \
+            >"$work/build-maia-scan-dcc.log" 2>&1; then
+        echo "     maia-scan with DCC: built in $(($(now) - _t)) s"
+        grep -e '^maia: this image has DCC' -e '^[0-9]*\.[0-9]*\.[0-9]*$' "$work/build-maia-scan-dcc.log" | sort -u | show
+    elif grep -q '^fetch: .*dcc' "$work/build-maia-scan-dcc.log"; then
+        grep '^fetch: ' "$work/build-maia-scan-dcc.log" | show
+        echo "     DCC's source could not be downloaded: run.sh says DCC is not tested"
+    else
+        tail -n 40 "$work/build-maia-scan-dcc.log" | show
+        echo "FAIL - maia-scan with DCC does not build"
+        exit 1
+    fi
+    SCAN_DCC_IMAGE=maia-scan-dcc:ci
+    export SCAN_DCC_IMAGE
+fi
 grep -h -e '^package: ' -e '^maia: ' "$work"/build-maia-*.log | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ':ci ' | show
 
