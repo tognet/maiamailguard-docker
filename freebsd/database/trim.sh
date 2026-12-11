@@ -85,6 +85,13 @@ for name in galera26 galera rsync unixODBC libxml2 curl; do
     echo "maia: removing the package $name ($(pkg query '%sb' "$name" | awk '{ printf "%.1f MB", $1 / 1048576 }'))"
     pkg delete -f -y "$name" >/dev/null
 done
+# Never a package of the base system: the base stage marks them as
+# installed on purpose, and this makes sure.
+plan=$(pkg autoremove -n)
+if echo "$plan" | grep -q '^[[:space:]]*FreeBSD-'; then
+    echo "$plan"
+    die "pkg autoremove would remove packages of the base system"
+fi
 pkg autoremove -y | sed -n 's/^\t/maia: removing the package, which nothing needs any more: /p'
 
 # Nothing left lacks a library it loads.

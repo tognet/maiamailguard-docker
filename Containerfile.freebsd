@@ -179,6 +179,11 @@ RUN set -eux; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y bash perl5; \
+    # The base system's packages are installed on purpose: they came in as
+    # parts of the minimal-jail set, which base-root removed, and pkg would
+    # otherwise count them as leftovers that pkg autoremove may take away.
+    pkg set -y -A 0 -g 'FreeBSD-*' >/dev/null; \
+    ! pkg autoremove -n | grep -q '^[[:space:]]*FreeBSD-'; \
     # What base-root removed leaves no program without a library it loads,
     # and C.UTF-8, which Maia's scripts run in, is still a locale.
     find /bin /sbin /lib /libexec /usr/bin /usr/sbin /usr/lib /usr/libexec /usr/local/bin \
