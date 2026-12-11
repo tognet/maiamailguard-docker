@@ -114,8 +114,12 @@ on:
 permissions:
   contents: read
 
+# Called from the Maia repository (its docker.yml), the group is named in
+# that repository, where its own FreeBSD installer workflow has the group
+# freebsd-<ref>: under that name, each cancelled the other on the same pull
+# request or push.
 concurrency:
-  group: freebsd-${{ github.ref }}
+  group: freebsd-images-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
