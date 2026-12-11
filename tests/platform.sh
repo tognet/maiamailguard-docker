@@ -57,9 +57,9 @@ if [ "$MAIA_OS" = FreeBSD ]; then
     unrar_license='/usr/local/share/licenses/unrar-*/*'
     # ClamAV's RAR support is RARLAB's UnRAR source, under UnRAR's license.
     # FreeBSD's ClamAV package keeps only ClamAV's own license text (GPLv2);
-    # UnRAR's comes with the unrar package, which the image has for a maiad
-    # that uses it.
-    clamav_rar_license=$unrar_license
+    # maia-scan keeps a copy of UnRAR's from the unrar package, with or
+    # without the unrar program (Containerfile.freebsd).
+    clamav_rar_license='/usr/local/share/licenses/clamav-unrar/*'
 
     # The helper images, made from FreeBSD's own packages by
     # tests/freebsd/Containerfile.test: a Python for the test mail server
