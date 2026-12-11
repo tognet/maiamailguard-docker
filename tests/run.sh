@@ -1197,7 +1197,8 @@ else
     fi
 fi
 
-if ! has_fix ximpersonate.php 'execute(array($id))'; then
+# The fix is execute(array($id)); since the takeover fix, may_act_as() decides instead.
+if ! has_fix ximpersonate.php 'execute(array($id))' && ! has_fix maia_db/user_management.php 'function may_act_as('; then
     skipped "this Maia source's ximpersonate.php still stops with a fatal error, so a domain administrator acting as a user is not tested"
 else
     got=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$wp_admin" -c "$wp_admin" \
