@@ -7,6 +7,9 @@
 #                      the messages sent to the filter (tests/send-mail.py,
 #                      tests/make-mail.py) and clean-ups; Linux has
 #                      python:3-alpine
+#   maia-test-dovecot  Dovecot's IMAP and POP3 server, for the logins with a
+#                      mailbox's password (tests/regressions.sh); on Linux
+#                      the suite builds one from debian:12-slim
 #
 # Only for the tests: nothing here is part of Maia's images.
 
@@ -32,3 +35,18 @@ RUN set -eux; \
     python -c 'import ssl, json, socketserver, smtplib, email; print(ssl.OPENSSL_VERSION)'
 
 CMD ["/bin/sh"]
+
+# ---------------------------------------------------------------------------
+FROM freebsd-pkg AS maia-test-dovecot
+
+# Dovecot 2.3, as Debian 12 has it. The suite gives it its settings, users
+# and certificate in /etc/dovecot, where Debian's Dovecot looks; FreeBSD's
+# looks in /usr/local/etc/dovecot unless told otherwise.
+RUN set -eux; \
+    pkg install -y dovecot; \
+    pkg clean -ay; \
+    dovecot --version; \
+    id dovecot; id dovenull; \
+    mkdir -p /etc/dovecot
+
+CMD ["dovecot", "-F", "-c", "/etc/dovecot/dovecot.conf"]

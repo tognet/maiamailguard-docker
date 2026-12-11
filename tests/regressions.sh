@@ -402,7 +402,7 @@ CF
             answer=$(send_made scanner-hang "Maia regression scanner hang")
             took=$(( $(date +%s) - started ))
             sleep 3
-            hanging=$(docker exec "$scan_reg" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null; echo; done' | grep -c '^sleep 600' || true)
+            hanging=$(docker exec "$scan_reg" sh -c "$command_lines" | grep -c '^sleep 600' || true)
             if grep -q '^answer: 4' <<<"$answer" && [ "$took" -ge 15 ] && [ "$took" -lt 120 ] && [ "$hanging" = 0 ]; then
                 ok "a scanner that never answers is stopped at the time limit, and the message refused for now (after ${took}s)"
             else
@@ -913,16 +913,25 @@ CONF
     printf '%s\n' 'mailbox@example.com:{PLAIN}mailbox-password' 'mailbox:{PLAIN}mailbox-password' >"$imap_dir/users"
     chmod -R a+rX "$imap_dir"
     docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
-    if docker build -q -t maia-test-dovecot - >/dev/null 2>&1 <<'DOCKERFILE'
+    # Dovecot from Debian's packages; on FreeBSD from FreeBSD's, in an image
+    # tests/freebsd/suite.sh has built (DOVECOT_IMAGE, tests/platform.sh).
+    # Either one reads /etc/dovecot/dovecot.conf.
+    dovecot_image=""
+    if [ -n "${DOVECOT_IMAGE:-}" ]; then
+        docker image inspect "$DOVECOT_IMAGE" >/dev/null 2>&1 && dovecot_image=$DOVECOT_IMAGE
+    elif docker build -q -t maia-test-dovecot - >/dev/null 2>&1 <<'DOCKERFILE'
 FROM debian:12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends dovecot-imapd dovecot-pop3d \
     && rm -rf /var/lib/apt/lists/*
 CMD ["dovecot", "-F"]
 DOCKERFILE
     then
+        dovecot_image=maia-test-dovecot
+    fi
+    if [ -n "${dovecot_image:-}" ]; then
         docker run -d --name "$imap" --network "$net" --network-alias imap.test \
             -v "$imap_dir/dovecot.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
-            -v "$imap_dir/tls:/etc/dovecot/tls:ro" maia-test-dovecot >/dev/null
+            -v "$imap_dir/tls:/etc/dovecot/tls:ro" "$dovecot_image" >/dev/null
         # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
         # config.local.php; logs in, and prints where the login sent the browser
         # ("index.php" when it worked).
