@@ -607,10 +607,55 @@ fi
 # server's address, and SpamAssassin's sender reputation (TxRep) has taken
 # note: it would pull the scores of what tests/run.sh sends next. Forgotten.
 echo "DELETE FROM txrep;" | sql
-# --- quarantine processing, digests, reminders, the lists in the web interface ---------
-note "regressions: quarantine processing, digests, reminders and lists"
+
 # cron_has TEXT FILE: the file in the maia-cron image has that text in it.
 cron_has() { docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F -- "$1" "$2"; }
+
+# --- SpamAssassin's rule names ---------------------------------------------------------
+note "regressions: SpamAssassin's rule names"
+# Every filter copies the rule names into the database at its start, and
+# two that start together (as tests/run.sh starts two) can both find a rule
+# missing and both add it. The second one used to stop at the database's
+# refusal, with the rest of its rules not looked at. Four runs at once, on
+# rules no other test has, so that each has to be added: all four end
+# well, and each rule is there once.
+if cron_has 'Rule added by another run meanwhile' /var/lib/maia/scripts/load-sa-rules.pl; then
+    race_rules=400
+    # shellcheck disable=SC2016  # expanded in the container
+    race_out=$(cron sh -c '
+        d=$(mktemp -d); chmod 0755 "$d"; mkdir -m 0755 "$d/local" "$d/system" "$d/user"
+        i=0
+        while [ "$i" -lt "$1" ]; do
+            echo "describe MAIA_REGRESS_RACE_$i Maia regression test rule $i"
+            i=$((i + 1))
+        done >"$d/local/maia-race.cf"
+        chmod 0644 "$d/local/maia-race.cf"
+        load() {
+            status=0
+            maia-as-maia /var/lib/maia/scripts/load-sa-rules.pl --local-cf-dir="$d/local" \
+                --system-rules-dir="$d/system" --user-rules-dir="$d/user" >"$d/out.$1" 2>&1 || status=$?
+            echo "$status" >"$d/status.$1"
+        }
+        load 1 & load 2 & load 3 & load 4 &
+        wait
+        echo "statuses: $(cat "$d/status.1" "$d/status.2" "$d/status.3" "$d/status.4" | tr "\n" " ")"
+        cat "$d"/out.*
+    ' sh "$race_rules" </dev/null 2>&1) || true
+    race_counts=$(echo "SELECT COUNT(*), COUNT(DISTINCT rule_name) FROM maia_sa_rules WHERE rule_name LIKE 'MAIA%REGRESS%RACE%';" \
+        | sql | tr -s '[:space:]|' ' ' | sed 's/^ //; s/ $//')
+    if grep -q -x 'statuses: 0 0 0 0 ' <<<"$race_out" && [ "$race_counts" = "$race_rules $race_rules" ] \
+            && ! grep -q -i 'duplicate\|FATAL' <<<"$race_out"; then
+        ok "four load-sa-rules.pl runs at once all end well, and each of $race_rules new rules is there once"
+    else
+        fail "four load-sa-rules.pl runs at once: $(grep -m 1 '^statuses:' <<<"$race_out" || echo 'no statuses'); rules (count, distinct): $race_counts; $(grep -i -m 1 'duplicate\|FATAL' <<<"$race_out" || true)"
+    fi
+    echo "DELETE FROM maia_sa_rules WHERE rule_name LIKE 'MAIA%REGRESS%RACE%';" | sql
+else
+    skipped "this Maia source's load-sa-rules.pl stops when another run adds a rule at the same moment"
+fi
+
+# --- quarantine processing, digests, reminders, the lists in the web interface ---------
+note "regressions: quarantine processing, digests, reminders and lists"
 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
 # A second account, on the administrator's policy and domain, as tests/run.sh
 # makes one further on.
