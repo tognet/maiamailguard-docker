@@ -3258,16 +3258,16 @@ else
 fi
 
 # --- a Maia 1.0.2a database brought to the current layout ------------------------
-# postgres. The database is taken back to the layout of Maia 1.0.2a
+# mariadb and postgres. The database is taken back to the layout of Maia 1.0.2a
 # (schema version 9): the columns, keys and functions later versions added are
 # dropped, and the mail and the addresses are text again, holding messages
 # stored the way old filters stored them. maiadbtool.pl --upgrade-layout must
 # bring it back to the current layout, the messages' bytes as they were sent,
 # and the filter must work on it afterwards. postgres-text tests the text
 # columns alone, further up.
-if [ "$kind" = postgres ]; then
+if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
     note "a Maia 1.0.2a database brought to the current layout"
-    layout_code=layout_plan_pg
+    if [ "$db_type" = mysql ]; then layout_code=layout_plan_mysql; else layout_code=layout_plan_pg; fi
     if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F "$layout_code" /var/lib/maia/scripts/maiadbtool.pl; then
         skipped "this Maia source's maiadbtool.pl can not upgrade a $kind database of an older layout, so that is not tested"
     else
@@ -3281,6 +3281,35 @@ if [ "$kind" = postgres ]; then
         old_clear="DELETE FROM maia_mail_recipients; DELETE FROM maia_sa_rules_triggered;
                    DELETE FROM maia_banned_attachments_found; DELETE FROM maia_viruses_detected;
                    DELETE FROM maia_mail; DELETE FROM awl;"
+        if [ "$db_type" = mysql ]; then
+            # A latin1 database, as MySQL made them then: the mail as maiad sent
+            # it over a latin1 connection, byte for byte, its subject the raw
+            # UTF-8 of the header. awl in utf8, its address stored one
+            # character per byte, as over a latin1 connection.
+            old_sql="$old_clear
+                ALTER TABLE maia_users DROP INDEX primary_email_idx;
+                ALTER TABLE maia_domains DROP COLUMN routing_domain, DROP COLUMN transport;
+                ALTER TABLE maia_mail DROP INDEX maia_mail_idx_sender_email, DROP INDEX maia_mail_idx_subject,
+                    DROP INDEX maia_mail_idx_score, DROP COLUMN autolearn_status,
+                    MODIFY sender_email VARCHAR(255) CHARACTER SET latin1 NOT NULL,
+                    MODIFY envelope_to TEXT CHARACTER SET latin1 NOT NULL,
+                    MODIFY subject VARCHAR(255) CHARACTER SET latin1 NOT NULL,
+                    MODIFY contents LONGTEXT CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE users MODIFY email VARCHAR(255) CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE mailaddr MODIFY email VARCHAR(255) CHARACTER SET latin1 NOT NULL;
+                ALTER TABLE awl DROP PRIMARY KEY, DROP COLUMN signedby, DROP COLUMN lastupdate,
+                    MODIFY email VARCHAR(200) CHARACTER SET utf8mb3 NOT NULL DEFAULT '',
+                    MODIFY ip VARCHAR(10) CHARACTER SET latin1 NOT NULL DEFAULT '',
+                    MODIFY totscore FLOAT DEFAULT 0, ADD PRIMARY KEY (username, email, ip);
+                ALTER TABLE bayes_token MODIFY token CHAR(5) CHARACTER SET latin1 NOT NULL DEFAULT '';
+                UPDATE schema_info SET version = 9;
+                INSERT INTO maia_mail (received_date, size, sender_email, envelope_to, subject, contents, score)
+                    VALUES (NOW(), 100, 'old@sender.example', '$admin', x'$old_subject_hex', x'$old_mail_hex', 0);
+                INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+                    VALUES (LAST_INSERT_ID(), $old_admin, 'V', '$old_token');
+                INSERT INTO awl (username, email, ip, count, totscore)
+                    VALUES ('$admin', CONVERT(x'$old_awl_hex' USING latin1), '192.0.2', 1, NULL);"
+        else
             # A UTF8 database: one message one character per byte, as stored
             # through a current DBD::Pg; one as UTF-8 characters, as an old
             # DBD::Pg sent it. The functions and the trigger later versions
@@ -3319,6 +3348,7 @@ if [ "$kind" = postgres ]; then
                             convert_from('\\x$old_utf8_hex'::bytea, 'UTF8'), 0);
                 INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
                     VALUES (currval(pg_get_serial_sequence('maia_mail', 'id')), $old_admin, 'V', '${old_token%1}2');"
+        fi
         if echo "$old_sql" | sql >/dev/null; then
             ok "the database taken back to the 1.0.2a layout, with messages stored the old way"
         else
@@ -3353,6 +3383,19 @@ if [ "$kind" = postgres ]; then
         fi
 
         # What the upgrade made, looked at apart from the tool itself.
+        if [ "$db_type" = mysql ]; then
+            old_types=$(echo "SELECT GROUP_CONCAT(CONCAT(table_name, '.', column_name, '=', column_type)
+                                  ORDER BY table_name, column_name SEPARATOR ' ')
+                              FROM information_schema.columns WHERE table_schema = 'maia'
+                              AND (table_name, column_name) IN (('users','email'), ('maia_mail','contents'),
+                                  ('maia_mail','subject'), ('awl','email'), ('bayes_token','token'));" | sql)
+            old_bytes=$(echo "SELECT COUNT(*) FROM maia_mail WHERE HEX(contents) = UPPER('$old_mail_hex')
+                                  AND HEX(subject) = UPPER('$old_subject_hex');
+                              SELECT COUNT(*) FROM awl WHERE HEX(email) = UPPER('$old_awl_hex');" | sql | tr -s '[:space:]' ' ' | sed 's/ $//')
+            old_bytes_want="1 1"
+            old_keys=$(echo "SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics
+                             WHERE table_schema = 'maia' AND table_name = 'awl' AND index_name = 'PRIMARY';" | sql | tr -d '[:space:]')
+        else
             old_types=$(echo "SELECT string_agg(table_name || '.' || column_name || '=' || data_type, ' '
                                   ORDER BY table_name, column_name)
                               FROM information_schema.columns WHERE table_schema = 'public'
@@ -3366,6 +3409,7 @@ if [ "$kind" = postgres ]; then
                              JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
                              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
                              WHERE i.indrelid = 'awl'::regclass AND i.indisprimary;" | sql | tr -d '[:space:]')
+        fi
         if grep -q -E 'maia_mail.contents=(longblob|bytea)' <<<"$old_types" \
                 && grep -q -E 'users.email=(varbinary\(255\)|bytea)' <<<"$old_types" \
                 && grep -q -E 'awl.email=(varbinary\(255\)|bytea)' <<<"$old_types" \
@@ -3375,7 +3419,7 @@ if [ "$kind" = postgres ]; then
             fail "the converted columns: $old_types"
         fi
         if [ "$old_bytes" = "$old_bytes_want" ]; then
-            ok "the messages stored the old way hold the bytes that were sent, and the functions and the trigger are back"
+            ok "the messages stored the old way hold the bytes that were sent$([ "$db_type" = pgsql ] && echo ', and the functions and the trigger are back')"
         else
             fail "after the upgrade: $old_bytes, not $old_bytes_want"
         fi
