@@ -1625,12 +1625,7 @@ SQL
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
 
     # Regression tests for fixes to maiad and Maia's scripts (tests/regressions.sh).
-    # (Not on FreeBSD yet: they come there in a step of their own.)
-    if [ "$MAIA_OS" = FreeBSD ]; then
-        echo "note - the regression tests (tests/regressions.sh) are not run on FreeBSD yet"
-    else
-        . "$root/tests/regressions.sh"
-    fi
+    . "$root/tests/regressions.sh"
 
     # --- limits on maiad -----------------------------------------------------------
     # maiad_master: the process ID of maiad's master process, as the supervisor has it.

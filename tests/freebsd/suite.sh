@@ -80,6 +80,7 @@ for target in maia-database maia-mx maia-web maia-cron maia-scan; do
     build Containerfile.freebsd "$target" 40
 done
 build tests/freebsd/Containerfile.test maia-test-python 15
+build tests/freebsd/Containerfile.test maia-test-dovecot 15
 grep -h -e '^package: ' -e '^maia: ' "$work"/build-maia-*.log | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ':ci ' | show
 

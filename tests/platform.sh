@@ -19,6 +19,17 @@ sa_etc=$MAIA_SPAMASSASSIN_ETC
 # image, and switches user the way each system does.
 as_maia="maia-as-maia --keep-env env HOME=/var/lib/maia"
 
+# The command lines of the processes in a container, one per line, for
+# "sh -c": from /proc on Linux, from ps on FreeBSD (no /proc in a container).
+# shellcheck disable=SC2016  # expanded in the container
+command_lines='
+if [ "$(uname -s)" = FreeBSD ]; then
+    ps -ax -o args=
+else
+    for p in /proc/[0-9]*; do tr "\0" " " <"$p/cmdline" 2>/dev/null; echo; done
+fi
+'
+
 # File modes and owners inside a container, for scripts run there with
 # "sh -c": put "$stat_fns" in front of the script, then
 #   mode_of FILE          the permission bits, in octal: 600
@@ -54,6 +65,9 @@ if [ "$MAIA_OS" = FreeBSD ]; then
     # tests/freebsd/Containerfile.test: a Python for the test mail server
     # and for clean-ups, where Linux has python:3-alpine.
     PYTHON_IMAGE=${PYTHON_IMAGE:-maia-test-python:ci}
+    # Dovecot, for the logins with a mailbox's password (tests/regressions.sh):
+    # on Linux the suite builds it from debian:12-slim itself.
+    DOVECOT_IMAGE=${DOVECOT_IMAGE:-maia-test-dovecot:ci}
 
     # Postfix's master, stopped, ends by raising SIGTERM again: 143. (On
     # Linux it runs as the container's process 1 and exits 0.)
