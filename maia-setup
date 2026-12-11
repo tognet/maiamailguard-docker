@@ -908,8 +908,11 @@ fi
 # 2. Database
 # --------------------------------------------------------------------------
 new_password() {
-    # 32 letters and digits from the kernel's random numbers.
-    LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 32
+    # 32 letters and digits from the kernel's random numbers. A fixed amount
+    # is read (about 250 of its bytes are letters or digits), so that tr ends
+    # by itself: started with SIGPIPE ignored, FreeBSD's tr would go on
+    # reading /dev/urandom for ever once head has what it needs.
+    head -c 1024 /dev/urandom 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32
 }
 generated_password=0
 if here database; then

@@ -34,6 +34,7 @@ import os
 import pty
 import re
 import select
+import signal
 import shutil
 import struct
 import sys
@@ -78,6 +79,9 @@ def drive(command, steps, seconds=20):
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm"
+        # As a shell at a terminal has it: Python ignores SIGPIPE, and a
+        # program it starts this way would too.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         os.execvp(command[0], command)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     stream = ""
