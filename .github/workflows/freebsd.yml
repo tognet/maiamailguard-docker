@@ -11,7 +11,9 @@ name: freebsd
 #
 # Beside that, the test suite of the Linux images, tests/run.sh, runs on the
 # FreeBSD images as well (tests/freebsd/suite.sh), in a machine of its own for
-# each kind of database.
+# each kind of database. Maia's own repository runs that suite for its pull
+# requests (workflow_call, below), with the Maia commit to test; a run
+# started by hand can name one too.
 #
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
@@ -75,6 +77,34 @@ on:
       # The pin to Maia's source: it must match Containerfile.freebsd's.
       - 'Dockerfile'
   workflow_dispatch:
+    inputs:
+      maia_ref:
+        description: "Maia commit (or branch) to build the images from, in place of the pinned one. Empty: the pinned source. The groundwork job is then left out."
+        default: ""
+      maia_repo:
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
+        default: ""
+  # Maia's own repository runs the test suite on FreeBSD for its pull
+  # requests, as it runs build.yml's on Linux: with its commit, and the tests
+  # from a branch of this repository.
+  workflow_call:
+    inputs:
+      maia_ref:
+        description: "Maia commit to build the images from"
+        type: string
+        required: true
+      maia_repo:
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME"
+        type: string
+        required: true
+      docker_ref:
+        description: "Branch of maiamailguard-docker whose Containerfile and tests to use"
+        type: string
+        default: main
+      strict:
+        description: "A test left out because the Maia source lacks what it tests fails the run"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -86,6 +116,9 @@ concurrency:
 jobs:
   groundwork:
     name: FreeBSD ${{ matrix.release }}, groundwork
+    # This project's own groundwork, with its pinned Maia source: not for a
+    # run with another Maia commit.
+    if: ${{ !inputs.maia_ref }}
     runs-on: ubuntu-24.04
     # The tests take about half an hour; each has a time limit of its own (see
     # the run step), and together they stay under this one.
@@ -161,6 +194,37 @@ jobs:
         kind: [maia-database, mariadb, postgres, postgres-text]
     steps:
       - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.docker_ref && 'tognet/maiamailguard-docker' || '' }}
+          ref: ${{ inputs.docker_ref || '' }}
+
+      # The Maia source to build from, as in build.yml: the pinned one, or the
+      # commit a caller names. Strict for the pinned source, and when the
+      # caller asks for it.
+      - name: Maia source
+        env:
+          MAIA_REF_IN: ${{ inputs.maia_ref }}
+          MAIA_REPO_IN: ${{ inputs.maia_repo }}
+          STRICT_IN: ${{ inputs.strict && '1' || '' }}
+        run: |
+          if [ -n "$MAIA_REPO_IN" ]; then
+            printf '%s' "$MAIA_REPO_IN" | grep -Eqx 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+' \
+              || { echo "maia_repo must look like https://github.com/OWNER/NAME"; exit 1; }
+          fi
+          if [ -n "$MAIA_REF_IN" ]; then
+            printf '%s' "$MAIA_REF_IN" | grep -Eqx '[A-Za-z0-9._/-]+' \
+              || { echo "maia_ref must be a commit ID or a branch name"; exit 1; }
+          fi
+          {
+            echo "MAIA_REPO=$MAIA_REPO_IN"
+            echo "MAIA_REF=$MAIA_REF_IN"
+            if [ -z "$MAIA_REF_IN$MAIA_REPO_IN" ] || [ -n "$STRICT_IN" ]; then
+              echo "MAIA_TESTS_STRICT=1"
+            else
+              echo "MAIA_TESTS_STRICT=0"
+            fi
+          } >> "$GITHUB_ENV"
+          echo "Maia: ${MAIA_REPO_IN:-the pinned repository} at ${MAIA_REF_IN:-the pinned commit}"
 
       # As in the groundwork job.
       - name: Free disk space on the runner
@@ -176,6 +240,7 @@ jobs:
         with:
           release: ${{ matrix.release }}
           copyback: false
+          envs: 'MAIA_REPO MAIA_REF MAIA_TESTS_STRICT'
           # The suite runs several filters at once, each with clamd and nine
           # maiad processes: more memory than the action's 6 GB, out of the
           # runner's 16.
