@@ -1,0 +1,68 @@
+name: linux-host
+
+# linux/host-setup.sh, which maia-setup offers to run as root on a Linux host
+# without Docker, on each system it installs Docker on, in a container of
+# that system (tests/linux/host-setup.sh): from Docker's repositories as they
+# are that day, and on Arch from Arch's packages. Also on hosts that have
+# something already: the system's own Docker without Compose, which gets the
+# system's own Compose; and what it must stop at, changing nothing.
+on:
+  push:
+    branches: [main]
+    paths: ['linux/**', 'tests/linux/**', '.github/workflows/linux-host.yml']
+  pull_request:
+    paths: ['linux/**', 'tests/linux/**', '.github/workflows/linux-host.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-setup:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Debian 12, image: 'debian:12' }
+          - { name: Debian 13, image: 'debian:13' }
+          - { name: Ubuntu 22.04, image: 'ubuntu:22.04' }
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04' }
+          - { name: Fedora, image: 'fedora:latest' }
+          - { name: Rocky Linux 9, image: 'rockylinux/rockylinux:9' }
+          - { name: AlmaLinux 10, image: 'almalinux:10' }
+          - { name: Oracle Linux 9, image: 'oraclelinux:9' }
+          - { name: CentOS Stream 10, image: 'quay.io/centos/centos:stream10' }
+          # An Arch host is kept up to date as a whole; pacman -S on old
+          # package lists would fail, and host-setup.sh never runs -Syu itself.
+          - { name: Arch Linux, image: 'archlinux:latest', before: 'pacman -Syu --noconfirm' }
+          - name: Ubuntu 24.04 with its own docker.io
+            image: 'ubuntu:24.04'
+            before: 'apt-get update && apt-get install -y docker.io'
+            expect: system
+          - name: Debian 13 with its own docker.io
+            image: 'debian:13'
+            before: 'apt-get update && apt-get install -y docker.io'
+            expect: system
+          - name: Debian 12 with its own docker.io, which has no Compose 2
+            image: 'debian:12'
+            before: 'apt-get update && apt-get install -y docker.io'
+            expect: stop
+          - name: Rocky Linux 9 with Podman
+            image: 'rockylinux/rockylinux:9'
+            before: 'dnf install -y podman'
+            expect: stop
+          - name: openSUSE Leap, which it does not install Docker on
+            image: 'opensuse/leap:15'
+            expect: stop
+    steps:
+      - uses: actions/checkout@v5
+      - name: linux/host-setup.sh in ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+          BEFORE: ${{ matrix.before }}
+          EXPECT: ${{ matrix.expect || 'docker' }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -e BEFORE -e EXPECT "$IMAGE" sh /src/tests/linux/host-setup.sh

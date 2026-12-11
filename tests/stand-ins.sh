@@ -26,9 +26,12 @@ STUB
 chmod +x "$stub/docker"
 # FreeBSD's side, where MAIA_SETUP_OS=FreeBSD stands in for the system:
 # Podman, as Docker above (its calls go to the same log); pfctl and kldstat,
-# for whether pf runs and ipfw is loaded; and freebsd/host-setup.sh
+# for whether pf runs and ipfw is loaded. And for both systems the host's
+# preparation, freebsd/host-setup.sh or linux/host-setup.sh
 # (MAIA_SETUP_HOST_SETUP), which notes each call in DOCKER_LOG, in order with
-# Podman's, and whether HOST_ENV, the .env being written, was there yet.
+# Docker's or Podman's, and whether HOST_ENV, the .env being written, was
+# there yet; what it finds is FreeBSD's with MAIA_SETUP_OS=FreeBSD, else
+# Linux's.
 #   PF_RUNNING=1, IPFW_LOADED=1
 #   HOST_STATE         what --show finds: fresh (the default), prepared,
 #                      stop (exit 3, at pf) or error (exit 1)
@@ -51,24 +54,40 @@ if [ "${1:-}" != --show ]; then
     echo "maia-host: (stand-in) done"
     exit "${HOST_SETUP_STATUS:-0}"
 fi
-echo "# What freebsd/host-setup.sh would do on this host (test), as the"
+echo "# What host-setup.sh would do on this host (test), as the"
 echo "# commands it would run. Nothing has been changed."
+# FreeBSD's (Podman, pf) or Linux's (Docker), as maia-setup takes this
+# system to be.
+if [ "${MAIA_SETUP_OS:-}" = FreeBSD ]; then
+    found_ready="# pf: runs, with Podman's anchors and table loaded: no rule of it is loaded or changed."
+    found_stop="# pf: pf runs, with rules that lack the lines Podman needs"
+    by_hand="pfctl -nf /etc/pf.conf && pfctl -f /etc/pf.conf"
+    found_fresh="# pf: there is no /etc/pf.conf and pf is off: step 4 writes one from Podman's sample, checks it, and turns pf on."
+    first="# 1. Podman"
+    install="pkg install -y podman-suite"
+else
+    found_ready=""
+    found_stop="# Docker: not installed here; Docker's packages would come from its repository, but these, which they conflict with, are installed: podman-docker"
+    by_hand="apt-get remove podman-docker"
+    found_fresh="# Docker: not installed here; from Docker's apt repository for Debian GNU/Linux 13 (trixie) (download.docker.com/linux/debian), with its Compose and Buildx plugins"
+    first="# 1. Docker's apt repository for debian trixie"
+    install="apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+fi
 case "${HOST_STATE:-fresh}" in
     prepared)
-        printf '\n%s\n' "# pf: runs, with Podman's anchors and table loaded: no rule of it is loaded or changed."
-        printf '\n%s\n%s\n' "# 1. Podman" "#   in place: podman-suite is installed" ;;
+        [ -z "$found_ready" ] || printf '\n%s\n' "$found_ready"
+        printf '\n%s\n%s\n' "$first" "#   in place: everything" ;;
     stop)
-        printf '\n%s\n' "# pf: pf runs, with rules that lack the lines Podman needs"
+        printf '\n%s\n' "$found_stop"
         echo "# host-setup.sh would stop here, before changing anything. By hand:"
-        echo "pfctl -nf /etc/pf.conf && pfctl -f /etc/pf.conf"
-        printf '\n%s\n%s\n' "# 1. Podman" "pkg install -y podman-suite"
+        echo "$by_hand"
         exit 3 ;;
     error)
         echo "maia-host: no default route: cannot tell which interface containers' connections leave through" >&2
         exit 1 ;;
     *)
-        printf '\n%s\n' "# pf: there is no /etc/pf.conf and pf is off: step 4 writes one from Podman's sample, checks it, and turns pf on."
-        printf '\n%s\n%s\n' "# 1. Podman" "pkg install -y podman-suite" ;;
+        printf '\n%s\n' "$found_fresh"
+        printf '\n%s\n%s\n' "$first" "$install" ;;
 esac
 STUB
 chmod +x "$stub/podman" "$stub/pfctl" "$stub/kldstat" "$stub/host-setup"
