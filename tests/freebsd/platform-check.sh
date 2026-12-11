@@ -73,6 +73,7 @@ check "and maia's other groups" sh -c 'maia-as-maia id -Gn | tr " " "\n" | grep 
 env=$(FOO=bar maia-as-maia env | cut -d= -f1 | sort | tr '\n' ' ')
 check "with HOME, LANG and PATH only (got: $env)" [ "$env" = "HOME LANG PATH " ]
 check "HOME is maia's" [ "$(maia-as-maia sh -c 'echo $HOME')" = /var/lib/maia ]
+check "the working directory is the one it was started in" [ "$(cd /var/lib/maia && maia-as-maia pwd)" = /var/lib/maia ]
 maia-as-maia sh -c 'exit 7'
 check "the exit status is the command's" [ "$?" = 7 ]
 check "arguments with spaces stay whole" [ "$(maia-as-maia sh -c 'printf "%s|" "$@"' x 'a b' c)" = 'a b|c|' ]

@@ -8,7 +8,11 @@
 # use from shell scripts and from Perl alike.
 #
 # Linux: setpriv. FreeBSD has no setpriv; its chroot(8) changes user and
-# groups when told to, and changing the root to / changes nothing else.
+# groups when told to, and changing the root to / changes nothing else but
+# the working directory, which it sets to /: COMMAND is started in the one
+# this was started in, as with setpriv (maia-cron-run runs the scripts from
+# the templates folder, where a bare "reminder.tpl" is found). One maia may
+# not enter leaves it in /.
 set -eu
 
 . "${MAIA_LIB_DIR:-/usr/local/lib/maia}/platform.sh"
@@ -26,6 +30,8 @@ if [ "$keep_env" = 0 ]; then
     set -- env -i HOME=/var/lib/maia LANG=C.UTF-8 PATH="$MAIA_USER_PATH" "$@"
 fi
 if [ "$MAIA_OS" = FreeBSD ]; then
-    exec chroot -u maia -g maia -G "$(id -Gn maia | tr ' ' ,)" / "$@"
+    # shellcheck disable=SC2016  # expanded by the shell started as maia
+    exec chroot -u maia -g maia -G "$(id -Gn maia | tr ' ' ,)" / \
+        /bin/sh -c 'cd "$1" 2>/dev/null; shift; exec "$@"' maia-as-maia "$PWD" "$@"
 fi
 exec setpriv --reuid=maia --regid=maia --init-groups "$@"

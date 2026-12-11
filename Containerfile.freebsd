@@ -651,7 +651,15 @@ RUN set -eux; \
     # to sa-update, which fetches the current ones and checks their signature
     # (status 1 is "nothing newer", which cannot be on a first run).
     sa-update -v; \
-    ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
+    # FreeBSD's SpamAssassin keeps them in /var/db/spamassassin, which here
+    # leads to /var/lib/spamassassin, where the Linux images have their
+    # updates: maia-scan's volume, the same on both, and the first place
+    # load-sa-rules.pl looks for them (maia-db-init runs it in maia-cron).
+    mkdir -p /var/lib/spamassassin; \
+    cp -Rp /var/db/spamassassin/. /var/lib/spamassassin/; \
+    rm -rf /var/db/spamassassin; \
+    ln -s /var/lib/spamassassin /var/db/spamassassin; \
+    ls -d /var/lib/spamassassin/*/updates_spamassassin_org; \
     # Not used: MariaDB's client test program, and re2c, which SpamAssassin's
     # package brings for sa-compile (which needs a C compiler as well, and
     # which Maia does not run).
@@ -799,14 +807,9 @@ RUN set -eux; \
     install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
     install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
     command -v pyzor; \
-    # SpamAssassin's rule updates: FreeBSD's SpamAssassin keeps them in
-    # /var/db/spamassassin, which here leads to /var/lib/spamassassin, where
-    # the Linux image has them, so that the same volume serves both. The rules
-    # fetched when perl-base was built start it off.
-    mkdir -p /var/lib/spamassassin; \
-    cp -Rp /var/db/spamassassin/. /var/lib/spamassassin/; \
-    rm -rf /var/db/spamassassin; \
-    ln -s /var/lib/spamassassin /var/db/spamassassin; \
+    # SpamAssassin's rule updates are in /var/lib/spamassassin, where
+    # /var/db/spamassassin leads (perl-base), so that the same volume serves
+    # both systems. The rules fetched when perl-base was built start it off.
     ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
     # Python stays, for pyzor; its own tests and GUI modules go with the
     # rest of what maia-trim takes out.
