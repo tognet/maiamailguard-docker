@@ -151,6 +151,23 @@ jobs:
           sudo docker image prune --all --force >/dev/null || true
           df -h /
 
+      # qemu for the virtual machine. vmactions/freebsd-vm installs qemu-utils,
+      # qemu-system-x86 and ovmf from the runner's own package index, which can
+      # name versions Ubuntu's mirrors no longer have: the install then fails
+      # with 404, and so does its retry. Installed here first, from a fresh
+      # index and with a few tries, they are there when it looks.
+      - name: qemu for the virtual machine
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update -q \
+                && sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf; then
+              exit 0
+            fi
+            echo "qemu could not be installed (attempt $attempt of 3)"
+            sleep 30
+          done
+          exit 1
+
       - name: Host, base image, helpers and the images ported so far, in a FreeBSD virtual machine
         uses: vmactions/freebsd-vm@v1
         with:
@@ -243,6 +260,19 @@ jobs:
                       /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker image prune --all --force >/dev/null || true
           df -h /
+
+      # As in the groundwork job.
+      - name: qemu for the virtual machine
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update -q \
+                && sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf; then
+              exit 0
+            fi
+            echo "qemu could not be installed (attempt $attempt of 3)"
+            sleep 30
+          done
+          exit 1
 
       - name: tests/run.sh ${{ matrix.kind }}, on the FreeBSD images, in a FreeBSD virtual machine
         uses: vmactions/freebsd-vm@v1
