@@ -589,10 +589,14 @@ fi
 # The links in the quarantine carry a token of 64 characters: a UUID and 32
 # random letters and digits. Each is different. (The tokens maiad made for
 # the messages of these tests; others were put in by the tests themselves.)
+# How many there are depends on the Maia source: the tests for a fix that
+# an older maiad lacks, such as einheit's, send no mail, so it leaves fewer
+# (11 to 15, against 19 to 29). A handful is enough to see their form and
+# that they differ.
 tokens=$(echo "SELECT r.token FROM maia_mail_recipients r JOIN maia_mail m ON m.id = r.mail_id
                WHERE m.subject LIKE 'Maia regression%';" | sql)
 token_count=$(grep -c . <<<"$tokens" || true)
-if [ "$token_count" -ge 15 ] && ! grep -v -q -E '^$|^[0-9A-Fa-f]{32}[A-Z0-9]{32}$' <<<"$tokens" \
+if [ "$token_count" -ge 5 ] && ! grep -v -q -E '^$|^[0-9A-Fa-f]{32}[A-Z0-9]{32}$' <<<"$tokens" \
         && [ "$(sort -u <<<"$tokens" | grep -c .)" = "$token_count" ]; then
     ok "the $token_count link tokens are 64 characters each, as they should be, and all different"
 else
