@@ -58,6 +58,16 @@ maia_sed_i() {
     fi
 }
 
+# maia_log_prefix NAME
+#   Copies standard input to standard output with "[NAME] " in front of each
+#   line, as each line comes, and each in one write, so that the lines of
+#   programs that write to the same log at the same moment stay whole. (sed -u
+#   does on Linux, but FreeBSD's writes a line and its newline separately;
+#   mawk waits for a block of input before it writes anything.)
+maia_log_prefix() {
+    perl -e '$| = 1; my $p = "[$ARGV[0]] "; while (my $l = <STDIN>) { print $p . $l }' "$1"
+}
+
 # maia_time_at HH:MM [tomorrow]
 #   The time, in seconds since 1970, when the clock next shows HH:MM today (or
 #   tomorrow), in the container's time zone.

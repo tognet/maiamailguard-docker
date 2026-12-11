@@ -60,7 +60,26 @@ ok "maia_has_ipv6 runs (says $v6)"
 printf 'a 1\nb 2\n' >/tmp/sed-test
 maia_sed_i 's/^a .*/a 9/' /tmp/sed-test
 check "maia_sed_i changes a file in place" [ "$(cat /tmp/sed-test)" = "$(printf 'a 9\nb 2')" ]
-check "sed -u works (maia-cron-run uses it)" [ "$(echo x | sed -u s/x/y/)" = y ]
+# maia_log_prefix, which maia-cron-run puts in front of a job's output: two
+# jobs that write to the container log at the same moment, through one pipe,
+# keep their lines whole. (FreeBSD's sed -u, used before, wrote a line and
+# its newline separately, and the lines of two jobs ran into each other.)
+check "maia_log_prefix puts the name in front of a line" [ "$(echo x | maia_log_prefix job)" = "[job] x" ]
+rm -f /tmp/log-pipe /tmp/log-lines; mkfifo /tmp/log-pipe
+cat /tmp/log-pipe >/tmp/log-lines &
+reader=$!
+exec 5>/tmp/log-pipe
+writers=""
+for w in one two three; do
+    ( i=0; while [ "$i" -lt 500 ]; do echo "line $i of $w"; i=$((i + 1)); done | maia_log_prefix "$w" >&5 ) &
+    writers="$writers $!"
+done
+# shellcheck disable=SC2086  # one process ID each
+wait $writers
+exec 5>&-
+wait "$reader"
+check "three jobs writing at once keep their 1500 lines whole" \
+    [ "$(grep -c -E '^\[(one|two|three)\] line [0-9]+ of (one|two|three)$' /tmp/log-lines)" = 1500 ]
 
 # --- maia-as-maia ---------------------------------------------------------------------
 pw groupadd maia
