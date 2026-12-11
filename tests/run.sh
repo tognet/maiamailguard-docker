@@ -18,6 +18,8 @@
 #
 # Needs Docker, curl and openssl. The images to test are taken from WEB_IMAGE,
 # CRON_IMAGE and SCAN_IMAGE (defaults: maia-web:ci, maia-cron:ci, maia-scan:ci).
+# On FreeBSD the same suite runs with Podman and the FreeBSD images
+# (tests/freebsd/suite.sh); tests/platform.sh has what differs.
 set -euo pipefail
 
 kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres|postgres-text}
@@ -42,6 +44,8 @@ MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=platform.sh
+. "$root/tests/platform.sh"
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3-alpine}
 
 net=maia-test-$kind
@@ -602,7 +606,7 @@ if [ "$kind" = maia-database ]; then
     start_web2 || fail "a second maia-web, with its folder, did not start"
     first_print=$(served2 "fingerprint -sha256")
     names=$(docker exec "$web2" sh -c "openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName" 2>/dev/null | tr -d '\n') || true
-    if [ -n "$first_print" ] && in_folder 'test -s /own/self-signed.pem && test -s /own/self-signed.key && [ "$(stat -c %a /own/self-signed.key)" = 600 ]' \
+    if [ -n "$first_print" ] && in_folder "$stat_fns"'test -s /own/self-signed.pem && test -s /own/self-signed.key && [ "$(mode_of /own/self-signed.key)" = 600 ]' \
             && grep -q 'new file /opt/maia/web/self-signed.pem' <<<"$(docker logs "$web2" 2>&1)"; then
         ok "with the folder, the self-signed certificate and its key (mode 600) are kept there, and the log names them"
     else
@@ -957,7 +961,6 @@ fi
 rm -f "$djar"
 
 note "SpamAssassin Bayes data in the Maia database"
-as_maia="setpriv --reuid=maia --regid=maia --init-groups env HOME=/var/lib/maia"
 message='From: sender@example.com
 To: recipient@example.net
 Subject: A test message for the Bayes database
@@ -985,7 +988,7 @@ else
 fi
 # Expiry is the schedule's job, so SpamAssassin is told not to do it by
 # itself while it scans.
-if cron grep -q '^bayes_auto_expire 0$' /etc/spamassassin/10_maia_bayes.cf </dev/null; then
+if cron grep -q '^bayes_auto_expire 0$' "$sa_etc/10_maia_bayes.cf" </dev/null; then
     ok "SpamAssassin is told to leave Bayes expiry to the schedule"
 else
     fail "bayes_auto_expire 0 is not in the generated Bayes settings"
@@ -1114,7 +1117,7 @@ if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
 else
     fail "there is no txrep table in the database"
 fi
-txrep_conf=$(cron sh -c 'cat /etc/spamassassin/maia.pre; grep -v password /etc/spamassassin/10_maia_txrep.cf' </dev/null 2>&1)
+txrep_conf=$(cron sh -c "cat $sa_etc/maia.pre; grep -v password $sa_etc/10_maia_txrep.cf" </dev/null 2>&1)
 if grep -q '^loadplugin Mail::SpamAssassin::Plugin::TxRep$' <<<"$txrep_conf" && grep -q '^use_txrep 1$' <<<"$txrep_conf" \
         && grep -q "^user_awl_sql_override_username $bayes_user\$" <<<"$txrep_conf"; then
     ok "TxRep is loaded and kept in the Maia database, under the same name as Bayes"
@@ -1122,7 +1125,7 @@ else
     fail "the generated TxRep settings:"; echo "$txrep_conf"
 fi
 cron_extra=(-e MAIA_TXREP_SQL=0)
-off=$(cron sh -c 'ls /etc/spamassassin' </dev/null 2>&1)
+off=$(cron ls "$sa_etc" </dev/null 2>&1)
 cron_extra=()
 if grep -q -e '10_maia_txrep.cf' -e 'maia.pre' <<<"$off"; then
     fail "MAIA_TXREP_SQL=0 still writes TxRep settings"
@@ -1180,7 +1183,7 @@ printf '%s\n' 'this is not something SpamAssassin knows' >"$own/sa-files/99_brok
 chmod 0755 "$own" "$own/sa-files"
 chmod 0644 "$own/sa-files"/*
 cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
-files_log=$(cron sh -c 'echo "--- installed:"; ls /etc/spamassassin; echo "--- v343.pre:"; cat /etc/spamassassin/v343.pre; echo "--- bayes:"; grep -c use_bayes /etc/spamassassin/10_maia_bayes.cf' </dev/null 2>&1)
+files_log=$(cron sh -c "echo '--- installed:'; ls $sa_etc; echo '--- v343.pre:'; cat $sa_etc/v343.pre; echo '--- bayes:'; grep -c use_bayes $sa_etc/10_maia_bayes.cf" </dev/null 2>&1)
 cron_extra=()
 check_files() { # TEXT PATTERN
     if grep -q -e "$2" <<<"$files_log"; then ok "$1"; else fail "$1"; fi
@@ -1192,7 +1195,7 @@ check_files "a file under a name the image writes itself is refused" '10_maia_ba
 check_files "a file name with a space is refused" 'my rules.cf is not used'
 check_files "SpamAssassin's complaint about a broken file is in the log" 'spamassassin --lint: .*99_broken.cf'
 check_files "and the container starts all the same" '^--- installed:$'
-if [ "$(sed -n '/^--- bayes:/{n;p;}' <<<"$files_log")" = 1 ] && grep -q '^use_bayes 1' <<<"$(cron grep use_bayes /etc/spamassassin/10_maia_bayes.cf </dev/null 2>&1)"; then
+if [ "$(sed -n '/^--- bayes:/{n;p;}' <<<"$files_log")" = 1 ] && grep -q '^use_bayes 1' <<<"$(cron grep use_bayes "$sa_etc/10_maia_bayes.cf" </dev/null 2>&1)"; then
     ok "the image's own Bayes settings are what stays in place"
 else
     fail "the generated Bayes settings were replaced"
@@ -1203,8 +1206,8 @@ cron_extra=(-e MAIA_DIR=/opt/maia -v "$own/sa-files:/etc/maia/spamassassin")
 restored=$(cron sh -c '. /usr/local/lib/maia/common.sh
     rm /etc/maia/spamassassin/v343.pre /etc/maia/spamassassin/70_extra.cf
     MAIA_SA_LINT=0 maia_spamassassin_files >/dev/null 2>&1
-    cmp -s /etc/spamassassin/v343.pre /usr/share/maia/spamassassin-dist/v343.pre && echo pre-restored
-    [ ! -e /etc/spamassassin/70_extra.cf ] && echo extra-removed' </dev/null 2>&1)
+    cmp -s "$MAIA_SPAMASSASSIN_ETC/v343.pre" /usr/share/maia/spamassassin-dist/v343.pre && echo pre-restored
+    [ ! -e "$MAIA_SPAMASSASSIN_ETC/70_extra.cf" ] && echo extra-removed' </dev/null 2>&1)
 cron_extra=()
 if grep -q pre-restored <<<"$restored" && grep -q extra-removed <<<"$restored"; then
     ok "a file taken out of the folder is taken out of SpamAssassin, and the image's own comes back"
@@ -1299,7 +1302,7 @@ sub new {
 sub maia_test_eval { return 1; }
 1;
 PM
-echo 'loadplugin MaiaTestPlugin /etc/spamassassin/MaiaTestPlugin.pm' >"$own/spamassassin/own.pre"
+echo "loadplugin MaiaTestPlugin $sa_etc/MaiaTestPlugin.pm" >"$own/spamassassin/own.pre"
 cat >"$own/spamassassin/90_own_rules.cf" <<'CF'
 ifplugin MaiaTestPlugin
 header   MAIA_TEST_OWN_PLUGIN eval:maia_test_eval()
@@ -1373,14 +1376,14 @@ if [ "$scan_up" = 1 ]; then
     # not writable by group or others. Nothing is at its old path in the
     # maia user's home, and the maiad running is the one in /usr/local/sbin:
     # each line it logs carries the path it was started from.
-    if layout=$(docker exec "$scan" sh -c '
+    if layout=$(docker exec "$scan" sh -c "$stat_fns"'
             if [ -e /var/lib/maia/maiad ] || [ -L /var/lib/maia/maiad ]; then
                 echo "something is at /var/lib/maia/maiad"; exit 1
             fi
             for p in /usr/local/sbin/maiad /usr/local/sbin /usr/local /usr /; do
                 if [ -L "$p" ]; then echo "$p is a symbolic link"; exit 1; fi
-                if [ "$(stat -c %u "$p")" != 0 ]; then echo "$p is not owned by root"; exit 1; fi
-                if [ $(( 0$(stat -c %a "$p") & 022 )) != 0 ]; then echo "$p is writable by group or others"; exit 1; fi
+                if [ "$(uid_of "$p")" != 0 ]; then echo "$p is not owned by root"; exit 1; fi
+                if [ $(( 0$(mode_of "$p") & 022 )) != 0 ]; then echo "$p is writable by group or others"; exit 1; fi
             done' 2>&1); then
         ok "maiad is /usr/local/sbin/maiad, and only root can change or replace it"
     else
@@ -1419,17 +1422,17 @@ if [ "$scan_up" = 1 ]; then
     fi
     # unrar itself belongs in the image exactly when this maiad can read its
     # listing; with any other maiad it would make RAR attachments vanish.
-    if docker exec "$scan" sh -c '
-            if grep -q "^sub do_unrar_members" /usr/local/sbin/maiad; then
-                [ -x /usr/bin/unrar-nonfree ] && grep -q -i unrar /usr/share/doc/unrar/copyright
+    if docker exec "$scan" sh -c "
+            if grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then
+                [ -x $unrar_program ] && grep -q -i unrar $unrar_license
             else
-                [ ! -e /usr/bin/unrar-nonfree ]
-            fi'; then
+                [ ! -e $unrar_program ]
+            fi"; then
         ok "the unrar program is in the image only with a maiad that can use it"
     else
         fail "the unrar program and this maiad do not go together"
     fi
-    if docker exec "$scan" sh -c 'grep -q -i unrar /usr/share/doc/libclamunrar*/copyright'; then
+    if docker exec "$scan" sh -c "grep -q -i unrar $clamav_rar_license"; then
         ok "the license text of ClamAV's RAR support is in the image"
     else
         fail "the license text of ClamAV's RAR support is not in the image"
@@ -1569,11 +1572,11 @@ SQL
                   spamassassin --siteconfigpath="$1" -D message -L -t >/dev/null 2>/tmp/gb.log
                   grep -o "message: decoded as [a-z-]* *charset [A-Za-z0-9-]*" /tmp/gb.log | sort -u | tr "\n" " "' sh "$1"
     }
-    with=$(gb_decoded /etc/spamassassin)
+    with=$(gb_decoded "$sa_etc")
     # The settings files only: sa-update's key folder is root's alone.
-    docker exec -u maia "$scan" sh -c 'rm -rf /tmp/sa-site && mkdir /tmp/sa-site \
-        && find /etc/spamassassin -maxdepth 1 -type f -exec cp {} /tmp/sa-site/ \; \
-        && rm /tmp/sa-site/maia-encodings.pre' || fail "the settings without maia-encodings.pre could not be put together"
+    docker exec -u maia "$scan" sh -c "rm -rf /tmp/sa-site && mkdir /tmp/sa-site \
+        && find $sa_etc -maxdepth 1 -type f -exec cp {} /tmp/sa-site/ \; \
+        && rm /tmp/sa-site/maia-encodings.pre" || fail "the settings without maia-encodings.pre could not be put together"
     without=$(gb_decoded /tmp/sa-site)
     echo "     SpamAssassin, with the image's settings: ${with:-nothing logged}"
     echo "     SpamAssassin, without maia-encodings.pre: ${without:-nothing logged}"
@@ -1622,33 +1625,55 @@ SQL
     echo "SELECT m.subject, r.type FROM maia_mail m JOIN maia_mail_recipients r ON r.mail_id = m.id ORDER BY m.id;" | sql | sed 's/^/     /'
 
     # Regression tests for fixes to maiad and Maia's scripts (tests/regressions.sh).
-    . "$root/tests/regressions.sh"
+    # (Not on FreeBSD yet: they come there in a step of their own.)
+    if [ "$MAIA_OS" = FreeBSD ]; then
+        echo "note - the regression tests (tests/regressions.sh) are not run on FreeBSD yet"
+    else
+        . "$root/tests/regressions.sh"
+    fi
 
     # --- limits on maiad -----------------------------------------------------------
     # maiad_master: the process ID of maiad's master process, as the supervisor has it.
     maiad_master() { docker exec "$scan" cat /run/maia/maiad.supervised.pid 2>/dev/null; }
     # Each line: "maiad PID address-space-limit oom_score_adj" for every maiad
-    # process, and "clamd PID - oom_score_adj".
-    processes=$(docker exec "$scan" sh -c '
-        for p in /proc/[0-9]*; do
-            name=$(cat "$p/comm" 2>/dev/null) || continue
-            case "$name" in
-                maiad*) echo "maiad ${p#/proc/} $(awk "/Max address space/ {print \$4}" "$p/limits") $(cat "$p/oom_score_adj")" ;;
-                clamd) echo "clamd ${p#/proc/} - $(cat "$p/oom_score_adj")" ;;
-            esac
-        done')
+    # process, and "clamd PID - oom_score_adj". On FreeBSD, which has no
+    # /proc in a container, procstat gives the limit, in its own units:
+    # "expected" is what it shows for 1G, set as maia-scan-run sets it. FreeBSD
+    # has no preference for whom to stop when memory runs out ("-").
+    if [ "$MAIA_OS" = FreeBSD ]; then
+        processes=$(docker exec "$scan" bash -c '
+            . /usr/local/lib/maia/platform.sh
+            vm() { awk '\''$3 == "vmemoryuse" { print $4 }'\''; }
+            echo "expected - $(bash -c '\''ulimit -v 1048576; exec procstat -l $$'\'' | vm) -"
+            for p in $(maia_pids_of maiad); do echo "maiad $p $(procstat -l "$p" | vm) -"; done
+            for p in $(maia_pids_of clamd); do echo "clamd $p - -"; done')
+        memory_limit=$(awk '$1 == "expected" { print $3 }' <<<"$processes")
+    else
+        processes=$(docker exec "$scan" sh -c '
+            for p in /proc/[0-9]*; do
+                name=$(cat "$p/comm" 2>/dev/null) || continue
+                case "$name" in
+                    maiad*) echo "maiad ${p#/proc/} $(awk "/Max address space/ {print \$4}" "$p/limits") $(cat "$p/oom_score_adj")" ;;
+                    clamd) echo "clamd ${p#/proc/} - $(cat "$p/oom_score_adj")" ;;
+                esac
+            done')
+        memory_limit=1073741824
+    fi
     children=$(grep -c '^maiad ' <<<"$processes" || true)
     if [ "$children" = 9 ]; then
         ok "maiad runs its master and 8 processes, the default"
     else
         fail "expected maiad's master and 8 processes, found $children maiad processes"
+        echo "$processes" | sed 's/^/     /'
     fi
-    if [ "$(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u)" = 1073741824 ]; then
+    if [ -n "$memory_limit" ] && [ "$(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u)" = "$memory_limit" ]; then
         ok "every maiad process is limited to 1G of memory (MAIA_SCAN_TASK_MEMORY)"
     else
-        fail "address space limits of maiad's processes: $(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u | tr '\n' ' ')"
+        fail "address space limits of maiad's processes: $(grep '^maiad ' <<<"$processes" | awk '{print $3}' | sort -u | tr '\n' ' '), not ${memory_limit:-known}"
     fi
-    if [ "$(grep '^maiad ' <<<"$processes" | awk '{print $4}' | sort -u)" = 700 ] \
+    if [ "$MAIA_OS" = FreeBSD ]; then
+        echo "note - FreeBSD has no out-of-memory preference for a process: whether maiad or clamd goes first at the container's memory ceiling is not set"
+    elif [ "$(grep '^maiad ' <<<"$processes" | awk '{print $4}' | sort -u)" = 700 ] \
             && [ "$(grep '^clamd ' <<<"$processes" | awk '{print $4}')" = 0 ]; then
         ok "at the container's memory ceiling the kernel would pick a maiad process before clamd"
     else
@@ -1783,7 +1808,7 @@ SQL
     fi
 
     # --- DCC, in an image built with it ---------------------------------------------------
-    if docker run --rm --entrypoint sh "$SCAN_IMAGE" -c 'command -v dccproc || ls /var/dcc /etc/spamassassin/*dcc* 2>/dev/null | grep .' >/dev/null 2>&1; then
+    if docker run --rm --entrypoint sh "$SCAN_IMAGE" -c "command -v dccproc || ls /var/dcc $sa_etc/*dcc* 2>/dev/null | grep ." >/dev/null 2>&1; then
         fail "the ordinary filter image has DCC in it"
     else
         ok "the ordinary filter image has no DCC in it"
@@ -2588,7 +2613,7 @@ SQL
             crypt_log=$(docker logs "$scan_crypt" 2>&1)
             if grep -q 'mail is stored encrypted, with the key in' <<<"$crypt_log" \
                     && docker exec "$scan_crypt" grep -q "^\$key_file = '/run/maia-key/blowfish.key';" /etc/maia/maiad.conf \
-                    && [ "$(docker exec "$scan_crypt" stat -c '%U %a' /run/maia-key/blowfish.key)" = "maia 400" ]; then
+                    && [ "$(docker exec "$scan_crypt" sh -c "$stat_fns"'owner_mode_of /run/maia-key/blowfish.key')" = "maia 400" ]; then
                 ok "with MAIA_KEY_FILE the filter reads its own copy of the key, readable by maiad alone"
             else
                 fail "the filter with MAIA_KEY_FILE has no copy of the key, or maiad.conf does not name it"
@@ -2648,7 +2673,7 @@ SQL
             # makes it, and maia-cron points the key file setting at it.
             docker cp "$crypt_dir/keys/blowfish.key" "$web:/tmp/maia-test.key"
             docker exec -e MAIA_KEY_FILE=/tmp/maia-test.key "$web" \
-                sh -c '. /usr/local/lib/maia/common.sh; maia_install_key www-data' >/dev/null 2>&1 || true
+                sh -c '. /usr/local/lib/maia/common.sh; maia_install_key "$MAIA_WEB_USER"' >/dev/null 2>&1 || true
             cron_extra=("${crypt_key_env[@]}")
             key_init=$(cron maia-db-init --txrep </dev/null 2>&1) || true
             cron_extra=()
@@ -2913,6 +2938,13 @@ if [ "$scan_up" = 1 ]; then
     # refusals. whoami.maia-test tells which one answered. Neither knows any
     # other name, so a name only the host's resolvers know does not resolve
     # through them.
+    #
+    # On Linux, Docker's "dns:" (compose.dns.yaml) gives a container a
+    # resolver for everything outside Maia's network. FreeBSD has no "dns:":
+    # under Podman a container given one no longer finds the others by name.
+    # There the containers read MAIA_DNS_RESOLVERS instead, and the mail
+    # server asks those resolvers through dnsmasq of its own (README: DNS
+    # resolvers for the blocklists). The checks follow each system's way.
     if [ "$kind" = maia-database ]; then
         note "DNS resolvers of your own for the filter and the mail server"
         for stub in "$dns_a good 192.0.2.10" "$dns_b refuse 192.0.2.11"; do
@@ -2925,28 +2957,46 @@ if [ "$scan_up" = 1 ]; then
         sleep 2
         dns_a_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$dns_a")
         dns_b_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$dns_b")
-        # in_dns OPTIONS... -- COMMAND...: a filter container whose Docker
-        # resolver sends what it does not know itself to stub A, as Compose's
-        # "dns:" in compose.dns.yaml has it.
+        # dns_a_opts: the options that give a container stub A for everything
+        # outside Maia's network: Docker's "dns:" on Linux; none on FreeBSD,
+        # where a filter's container keeps Podman's resolver.
+        dns_a_opts=()
+        if [ "$MAIA_OS" != FreeBSD ]; then dns_a_opts=(--dns "$dns_a_ip"); fi
+        # in_dns OPTIONS... -- COMMAND...: a filter container, with dns_a_opts.
         in_dns() {
             local options=()
             while [ "$1" != -- ]; do options+=("$1"); shift; done
             shift
-            docker run --rm --network "$net" --dns "$dns_a_ip" "${options[@]}" --entrypoint "$1" "$SCAN_IMAGE" "${@:2}" 2>&1
+            docker run --rm --network "$net" "${dns_a_opts[@]}" "${options[@]}" --entrypoint "$1" "$SCAN_IMAGE" "${@:2}" 2>&1
         }
-        if [ "$(in_dns -- getent hosts whoami.maia-test | awk '{print $1}')" = 192.0.2.10 ]; then
-            ok "with dns: set, a name outside Maia's network is asked of the resolver named"
+        # resolve NAME: what a container that asks stub A for everything
+        # outside Maia's network finds for NAME. On Linux a filter container
+        # with "dns:"; on FreeBSD the mail server with MAIA_DNS_RESOLVERS,
+        # through its dnsmasq (maia-mx-dns).
+        if [ "$MAIA_OS" = FreeBSD ]; then
+            resolver_set="with MAIA_DNS_RESOLVERS set, the mail server"
+            # (dnsmasq logs to the standard error it was started with: left out.)
+            resolve() {
+                docker run --rm --network "$net" -e MAIA_DNS_RESOLVERS="$dns_a_ip" --entrypoint sh "$MX_IMAGE" \
+                    -c 'exec 2>/dev/null; maia-mx-dns >/dev/null && getent hosts "$1"' sh "$1" 2>&1
+            }
         else
-            fail "with dns: set, whoami.maia-test: $(in_dns -- getent hosts whoami.maia-test)"
+            resolver_set="with dns: set, a filter container"
+            resolve() { in_dns -- getent hosts "$1"; }
         fi
-        if [ -n "$(in_dns -- getent hosts "$db")" ]; then
+        if [ "$(resolve whoami.maia-test | awk '{print $1}')" = 192.0.2.10 ]; then
+            ok "$resolver_set asks the resolver named for a name outside Maia's network"
+        else
+            fail "$resolver_set, whoami.maia-test: $(resolve whoami.maia-test)"
+        fi
+        if [ -n "$(resolve "$db")" ]; then
             ok "and the database's container name still resolves"
         else
-            fail "with dns: set, the database's name $db does not resolve"
+            fail "$resolver_set does not find the database's name $db"
         fi
         if docker run --rm --network "$net" --entrypoint getent "$SCAN_IMAGE" hosts github.com >/dev/null 2>&1; then
-            if in_dns -- getent hosts github.com >/dev/null; then
-                fail "with dns: set, a name only the host's resolvers know still resolves"
+            if resolve github.com >/dev/null; then
+                fail "$resolver_set still finds a name only the host's resolvers know"
             else
                 ok "and the host's resolvers are left out: a name only they know does not resolve"
             fi
@@ -2954,11 +3004,15 @@ if [ "$scan_up" = 1 ]; then
             echo "skip - github.com does not resolve on this machine at all; the host's resolvers cannot be told apart"
         fi
         # The check at the filter's start.
-        out=$(in_dns -- maia-scan-dns-check)
-        if grep -q "this container's resolver (the host's, through Docker) reaches Spamhaus and URIBL as it should" <<<"$out"; then
-            ok "the start-time check, with no resolvers named: the container's resolver reaches both lists"
+        if [ "$MAIA_OS" = FreeBSD ]; then
+            echo "note - on FreeBSD a filter's container keeps Podman's resolver (no \"dns:\"), so the start-time check with no resolvers named is not tested against a resolver of the test's"
         else
-            fail "the start-time check through the container's resolver: $out"
+            out=$(in_dns -- maia-scan-dns-check)
+            if grep -q "this container's resolver (the host's, through Docker) reaches Spamhaus and URIBL as it should" <<<"$out"; then
+                ok "the start-time check, with no resolvers named: the container's resolver reaches both lists"
+            else
+                fail "the start-time check through the container's resolver: $out"
+            fi
         fi
         out=$(in_dns -e MAIA_DNS_RESOLVERS="$dns_b_ip" -- maia-scan-dns-check)
         if grep -q "Spamhaus refuses the resolver $dns_b_ip: its test entry comes back as 127.255.255.254" <<<"$out" \
@@ -2983,8 +3037,8 @@ if [ "$scan_up" = 1 ]; then
         before_a=$(docker logs "$dns_a" 2>&1 | wc -l)
         out=$(printf '%s\n' 'From: sender@example.com' 'To: recipient@example.com' 'Subject: links' '' \
                 'See https://maia-dns-direct-check.com/page for more.' \
-            | docker run -i --rm --network "$net" --dns "$dns_a_ip" "${scan_env[@]}" -e MAIA_DNS_RESOLVERS="$dns_b_ip" \
-                "$SCAN_IMAGE" sh -c "cat /etc/spamassassin/10_maia_dns.cf; $as_maia spamassassin -t -D bayes,dns 2>&1 >/dev/null | grep -i -e 'bayes: .*connect' -e 'dns: .*nameserver' | head -n 5; $as_maia sa-learn --dump magic | head -n 2" 2>&1)
+            | docker run -i --rm --network "$net" "${dns_a_opts[@]}" "${scan_env[@]}" -e MAIA_DNS_RESOLVERS="$dns_b_ip" \
+                "$SCAN_IMAGE" sh -c "cat $sa_etc/10_maia_dns.cf; $as_maia spamassassin -t -D bayes,dns 2>&1 >/dev/null | grep -i -e 'bayes: .*connect' -e 'dns: .*nameserver' | head -n 5; $as_maia sa-learn --dump magic | head -n 2" 2>&1)
         echo "$out" | sed 's/^/     /' | head -n 14
         if grep -q "^dns_server $dns_b_ip:53\$" <<<"$out" && grep -q "SpamAssassin asks these DNS resolvers itself: $dns_b_ip" <<<"$out"; then
             ok "MAIA_DNS_RESOLVERS becomes SpamAssassin's dns_server, and the start says so"
@@ -3000,7 +3054,9 @@ if [ "$scan_up" = 1 ]; then
             fail "the link was not looked up at $dns_b_ip: $(docker logs "$dns_b" 2>&1 | tail -n 5)"
         fi
         dns_a_log=$(docker logs "$dns_a" 2>&1 | tail -n +"$((before_a + 1))")
-        if grep -q 'maia-dns-direct-check.com' <<<"$dns_a_log"; then
+        if [ "$MAIA_OS" = FreeBSD ]; then
+            echo "note - on FreeBSD the filter's container resolver is Podman's, not stub A: that SpamAssassin goes past it is not tested"
+        elif grep -q 'maia-dns-direct-check.com' <<<"$dns_a_log"; then
             fail "SpamAssassin's lookup of the link also went through the container's resolver"
         else
             ok "past the container's resolver, which never saw it"
@@ -3016,11 +3072,18 @@ if [ "$scan_up" = 1 ]; then
         else
             fail "MAIA_DNS_RESOLVERS=127.0.0.1: exit $status, $out"
         fi
-        # The mail server, given the refused resolver the way compose.dns.yaml gives it.
-        out=$(docker run --rm --network "$net" --dns "$dns_b_ip" --entrypoint sh \
+        # The mail server, given the refused resolver the way compose.dns.yaml
+        # gives it on Linux, and MAIA_DNS_RESOLVERS on FreeBSD, where its
+        # entrypoint starts dnsmasq for it first.
+        if [ "$MAIA_OS" = FreeBSD ]; then
+            mx_dns=(-e MAIA_DNS_RESOLVERS="$dns_b_ip"); mx_dns_first='maia-mx-dns >/dev/null && '
+        else
+            mx_dns=(--dns "$dns_b_ip"); mx_dns_first=''
+        fi
+        out=$(docker run --rm --network "$net" "${mx_dns[@]}" --entrypoint sh \
                 -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
                 -e MAIA_DELIVER_HOST=mail.example.com -e MAIA_MX_RBLS=zen.spamhaus.org "$MX_IMAGE" \
-                -c 'maia-mx-configure 2>&1 >/dev/null' 2>&1) || true
+                -c "${mx_dns_first}maia-mx-configure 2>&1 >/dev/null" 2>&1) || true
         if grep -q 'zen.spamhaus.org answers 127.255.255.254 to this container' <<<"$out" && grep -q 'MAIA_DNS_RESOLVERS' <<<"$out" \
                 && grep -q '2.0.0.127.zen.spamhaus.org' <<<"$(docker logs "$dns_b" 2>&1)"; then
             ok "the mail server asks the resolver it is given, and a refusal there names MAIA_DNS_RESOLVERS"
@@ -3156,7 +3219,11 @@ if [ "$scan_up" = 1 ]; then
 
         docker stop --time 30 "$mx" >/dev/null
         code=$(docker inspect -f '{{.State.ExitCode}}' "$mx")
-        if [ "$code" = 0 ]; then ok "the mail server stops cleanly"; else fail "the mail server stopped with status $code"; fi
+        if [ "$code" = "$mx_stop_status" ]; then
+            ok "the mail server stops cleanly (status $code)"
+        else
+            fail "the mail server stopped with status $code, not $mx_stop_status"
+        fi
     else
         fail "maia-mx or its filter did not come up"
     fi
