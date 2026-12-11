@@ -1121,6 +1121,107 @@ else
     skipped "this Maia source's maiadbtool.pl --link-address is not tested (it has not got the fix)"
 fi
 
+# --- administration pages that used to stop with a fatal error -----------------------
+# The domain settings page (every database), the allow/block list (PostgreSQL,
+# whose addresses are bytea) and a domain administrator acting as a user of
+# the domain (every database) answered HTTP 500 with an empty page. A domain,
+# its administrator and a user are made here, with ids above 910000, and
+# each page is used as each of them.
+note "administration pages that used to stop with a fatal error"
+has_fix() { docker exec "$web" grep -q -F -- "$2" "/var/www/maia/$1" 2>/dev/null; }
+wp_pw=webpages-test
+sql <<SQL
+INSERT INTO policy (id, policy_name) VALUES (910001, '@web-pages.example'),
+  (910002, 'wp-admin@web-pages.example'), (910003, 'wp-user@web-pages.example');
+INSERT INTO maia_domains (id, domain, routing_domain) VALUES (910001, '@web-pages.example', 'web-pages.example');
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id) VALUES
+  (910001, 5, 910001, '@web-pages.example', 910001, 910001),
+  (910002, 7, 910002, 'wp-admin@web-pages.example', 910002, 0),
+  (910003, 7, 910003, 'wp-user@web-pages.example', 910003, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id, user_level, password) VALUES
+  (910001, '@web-pages.example', 910001, 'U', NULL),
+  (910002, 'wp-admin@web-pages.example', 910002, 'A', MD5('$wp_pw')),
+  (910003, 'wp-user@web-pages.example', 910003, 'U', MD5('$wp_pw'));
+INSERT INTO maia_stats (user_id) VALUES (910001), (910002), (910003);
+INSERT INTO maia_domain_admins (domain_id, admin_id) VALUES (910001, 910002);
+INSERT INTO mailaddr (id, priority, email) VALUES (910001, 5, 'wp-domain-rule@partner.example'),
+  (910002, 5, 'wp-own-rule@friend.example');
+INSERT INTO wblist (rid, sid, wb) VALUES (910001, 910001, 'W'), (910003, 910002, 'B');
+SQL
+# wp_login JAR USER PASSWORD
+wp_login() {
+    curl -s -o /dev/null -c "$1" -b "$1" -d "username=$2" --data-urlencode "pwd=$3" -d 'super=' -d 'offset=0' \
+        -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php"
+}
+wp_super=$(mktemp); wp_admin=$(mktemp); wp_user=$(mktemp)
+wp_login "$wp_super" "$admin" "$admin_pw"
+wp_login "$wp_admin" wp-admin@web-pages.example "$wp_pw"
+wp_login "$wp_user" wp-user@web-pages.example "$wp_pw"
+
+if ! has_fix domainsettings.php '$sth = $dbh->prepare($select);'; then
+    skipped "this Maia source's domainsettings.php still stops with a fatal error, so the domain settings page is not tested"
+else
+    page=$(curl -s -w '\nHTTP %{http_code}' -b "$wp_super" "$base/hosted-mail/domainsettings.php?domain=910001")
+    if grep -q '^HTTP 200$' <<<"$page" && grep -q 'name="update_domain"' <<<"$page" \
+            && grep -q 'name="grant"' <<<"$page" && grep -q 'wp-admin@web-pages.example' <<<"$page"; then
+        ok "the domain settings page opens for the superadmin, with the domain's administrator"
+    else
+        fail "the domain settings page for the superadmin: $(tail -n 1 <<<"$page")"
+    fi
+    page=$(curl -s -w '\nHTTP %{http_code}' -b "$wp_admin" "$base/hosted-mail/domainsettings.php?domain=910001")
+    if grep -q '^HTTP 200$' <<<"$page" && grep -q 'name="update_domain"' <<<"$page" && ! grep -q 'name="grant"' <<<"$page"; then
+        ok "it opens for the domain administrator, without the administrators' part"
+        ufid=$(form_field ufid <<<"$page")
+        curl -s -o /dev/null -b "$wp_admin" -c "$wp_admin" --data-urlencode "ufid=$ufid" -d 'domain_id=910001' \
+            -d 'policy=910001' -d 'spam=yes' -d 'spam_destiny=quarantine' -d 'level1=2.5' -d 'level2=6.5' -d 'level3=10' \
+            -d 'update_domain=Update' "$base/hosted-mail/xdomainsettings.php"
+        if [ "$(echo "SELECT COUNT(*) FROM policy WHERE id = 910001 AND spam_tag2_level = 6.5;" | sql | tr -d '[:space:]')" = 1 ]; then
+            ok "the domain administrator saves the domain's settings"
+        else
+            fail "the domain administrator's save did not reach the domain's policy (form token '${ufid:0:8}')"
+        fi
+    else
+        fail "the domain settings page for the domain administrator: $(tail -n 1 <<<"$page")"
+    fi
+fi
+
+if ! has_fix wblist.php 'array_fill'; then
+    skipped "this Maia source's wblist.php still takes the domains from the addresses in SQL, so the allow/block list is not tested"
+else
+    page=$(curl -s -w '\nHTTP %{http_code}' -b "$wp_user" "$base/hosted-mail/wblist.php")
+    if grep -q '^HTTP 200$' <<<"$page" && grep -q 'wp-domain-rule@partner.example' <<<"$page" \
+            && grep -q 'wp-own-rule@friend.example' <<<"$page"; then
+        ok "the allow/block list opens for a user, with the user's entry and the domain's"
+    else
+        fail "the allow/block list for a user: $(tail -n 1 <<<"$page"), the user's entry $(grep -c 'wp-own-rule@friend.example' <<<"$page"), the domain's $(grep -c 'wp-domain-rule@partner.example' <<<"$page")"
+    fi
+fi
+
+if ! has_fix ximpersonate.php 'execute(array($id))'; then
+    skipped "this Maia source's ximpersonate.php still stops with a fatal error, so a domain administrator acting as a user is not tested"
+else
+    got=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$wp_admin" -c "$wp_admin" \
+        "$base/hosted-mail/ximpersonate.php?id=910003")
+    page=$(curl -s -b "$wp_admin" "$base/hosted-mail/wblist.php")
+    if [[ "$got" == 30?*/index.php* ]] && grep -q 'wp-own-rule@friend.example' <<<"$page"; then
+        ok "the domain administrator acts as a user of the domain, and sees that user's list"
+    else
+        fail "the domain administrator acting as a user: $got"
+    fi
+fi
+
+rm -f "$wp_super" "$wp_admin" "$wp_user"
+sql <<SQL
+DELETE FROM wblist WHERE rid BETWEEN 910001 AND 910003;
+DELETE FROM mailaddr WHERE id BETWEEN 910001 AND 910002;
+DELETE FROM maia_domain_admins WHERE domain_id = 910001;
+DELETE FROM maia_stats WHERE user_id BETWEEN 910001 AND 910003;
+DELETE FROM maia_users WHERE id BETWEEN 910001 AND 910003;
+DELETE FROM users WHERE id BETWEEN 910001 AND 910003;
+DELETE FROM maia_domains WHERE id = 910001;
+DELETE FROM policy WHERE id BETWEEN 910001 AND 910003;
+SQL
+
 # --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
 # The table is not in upstream's schema; the first-time setup added it.
 if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
