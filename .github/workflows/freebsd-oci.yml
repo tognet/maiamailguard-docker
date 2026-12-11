@@ -43,8 +43,11 @@ jobs:
       - name: qemu for the virtual machine
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update -q \
-                && sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf; then
+            # An error from one of the runner's other sources (Microsoft's
+            # has answered 403) makes apt-get update fail, though Ubuntu's
+            # lists are fresh: the install below is what counts.
+            sudo apt-get update -q || echo "apt-get update reported an error; installing all the same"
+            if sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf; then
               exit 0
             fi
             echo "qemu could not be installed (attempt $attempt of 3)"
