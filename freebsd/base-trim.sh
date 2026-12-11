@@ -51,13 +51,15 @@ for name in $want; do
     pkg -o PKG_DBDIR="$root/var/db/pkg" set -y -v 0 "$name" >/dev/null
 done
 
-# plan: what pkg would remove, of $want; sets $plan and $removed.
+# plan NAME...: what pkg would remove for NAME...; sets $plan and $removed.
 plan() {
-    # shellcheck disable=SC2086
-    plan=$(p delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
+    plan=$(p delete -n -y "$@" 2>&1) || { echo "$plan"; die "pkg cannot remove $*"; }
     removed=$(echo "$plan" | awk '/to be REMOVED/ { p = 1; next } p && /^[[:space:]]+[^[:space:]]+:/ { n = $1; sub(":", "", n); print n; next } p && /^[^[:space:]]/ { p = 0 }' | sort)
 }
-plan
+# outside: what of $removed is not in $want.
+outside() { echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n')" || true; }
+# shellcheck disable=SC2086
+plan $want
 # Still held as vital: a set has no files and nothing depends on it, so -f,
 # which pkg takes for a vital package, removes it alone.
 if echo "$plan" | grep -q '(vital)'; then
@@ -71,11 +73,30 @@ if echo "$plan" | grep -q '(vital)'; then
                 ;;
         esac
     done
-    plan
 fi
 
+# pkg also ties packages together by the libraries one needs from another,
+# which the dependencies above do not show. Each listed package on its own:
+# one whose removal takes a package not listed with it stays, until nothing
+# changes.
+changed=1
+while [ "$changed" = 1 ]; do
+    changed=0
+    for name in $want; do
+        plan "$name"
+        extra=$(outside)
+        [ -n "$extra" ] || continue
+        echo "maia: keeping $name: pkg would also remove $(echo "$extra" | tr '\n' ' ')"
+        want=$(echo " $want " | sed "s/ $name / /; s/^ //; s/ $//")
+        changed=1
+    done
+done
+[ -n "$want" ] || { echo "maia: nothing to remove"; exit 0; }
+# shellcheck disable=SC2086
+plan $want
+
 # What pkg would remove is the list, and nothing more.
-extra=$(echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n')" || true)
+extra=$(outside)
 left=$(echo "$want" | tr ' ' '\n' | grep -v -x -F "$removed" || true)
 if [ -n "$extra" ] || [ -n "$left" ]; then
     echo "$plan"
