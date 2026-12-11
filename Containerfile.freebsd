@@ -135,6 +135,9 @@ RUN set -eux; \
     echo "maia: base system: $(sh /rootfs/bin/freebsd-version -u)"; \
     # As FreeBSD's image: no downloaded packages, no repository catalogue.
     rm -rf /rootfs/var/cache/pkg/* /rootfs/var/db/pkg/repos; \
+    # Nor manual pages: they would stay in the base's first layer whatever
+    # a later step takes out.
+    rm -rf /rootfs/usr/share/man; \
     echo "maia: base packages left: $(pkg --rootdir /rootfs query -a %n | wc -l | tr -d ' ')"; \
     du -Ask /rootfs/usr/share/* | sort -n | tail -n 8 \
         | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1024, $2 }'; \
@@ -159,6 +162,7 @@ ARG MAIA_REF
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
 COPY --from=base-root /rootfs.list /tmp/rootfs.list
 COPY freebsd/tree-list.sh /tmp/tree-list.sh
+COPY freebsd/maia-trim /tmp/maia-trim
 
 # bash for the entrypoints written in it, Perl for Maia. Both live under
 # /usr/local on FreeBSD; the links let the scripts name them as they do on
@@ -179,6 +183,11 @@ RUN set -eux; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y bash perl5; \
+    # Manual pages, documentation, headers and the like, in this step, so
+    # that no layer keeps them; every stage does the same with what it
+    # installs (freebsd/maia-trim says what).
+    sh /tmp/maia-trim common; \
+    rm /tmp/maia-trim; \
     # The base system's packages are installed on purpose: they came in as
     # parts of the minimal-jail set, which base-root removed, and pkg would
     # otherwise count them as leftovers that pkg autoremove may take away.
@@ -227,9 +236,6 @@ RUN set -eux; \
     test -r /var/lib/maia/templates/digest.tpl; \
     test -s /usr/share/maia/schema/maia-mysql.sql; \
     test -s /usr/share/maia/schema/maia-pgsql.sql; \
-    # Manual pages, documentation, headers and the like: every stage takes
-    # out what it installs of them (freebsd/maia-trim says what).
-    /usr/local/lib/maia/trim common; \
     /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report base
 
