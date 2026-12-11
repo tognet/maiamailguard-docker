@@ -1,0 +1,103 @@
+#!/bin/sh
+# Used while Maia's FreeBSD images are built: each stage of
+# Containerfile.freebsd takes out, in the step that installs its packages,
+# what no Maia image uses at run time, so that no layer keeps it, and checks
+# what is left.
+#
+#   trim common          manual pages, documentation, examples, headers,
+#                        static libraries, message translations, and
+#                        Python's own tests and GUI modules. License texts
+#                        (/usr/local/share/licenses) stay.
+#   trim files PATH...   these files and directories (shell patterns)
+#   trim programs PKG... the programs (bin, sbin) of these packages; their
+#                        libraries stay
+#   trim packages PKG... these packages, with -f, each only when no program
+#                        or library left loads a library of its; never one
+#                        of the base system's
+#   trim check           every program and library finds the libraries it
+#                        loads
+set -eu
+die() { echo "maia: $*" >&2; exit 1; }
+
+# remove PATH...: rm -rf each that exists, saying how large it was.
+remove() {
+    for f in "$@"; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        du -Ask "$f" | awk '{ printf "maia: removing %6.1f MB  %s\n", $1 / 1024, $2 }'
+        rm -rf "$f"
+    done
+}
+
+# elves: every program and shared library, base system and /usr/local.
+elves() {
+    find /bin /sbin /lib /libexec /usr/bin /usr/sbin /usr/lib /usr/libexec /usr/local \
+        -type f \( -perm -100 -o -name '*.so*' \) -print0 2>/dev/null
+}
+
+# Known, and not used by Maia: clamav-milter, which ClamAV's package
+# installs, needs Sendmail's libmilter, which FreeBSD's base system images
+# do not have. Maia's filter is maiad, not the milter.
+known='/usr/local/sbin/clamav-milter: libmilter.so'
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    common)
+        before=$(du -Askx / 2>/dev/null | awk '{ print $1 }')
+        # shellcheck disable=SC2046
+        remove /usr/local/share/man /usr/local/man /usr/local/share/doc \
+            /usr/local/share/examples /usr/local/share/info /usr/local/share/gtk-doc \
+            /usr/local/include /usr/local/share/locale /usr/share/man \
+            $(find /usr/local/lib/perl5 -maxdepth 4 -type d -name man 2>/dev/null) \
+            /usr/local/lib/python3.*/test /usr/local/lib/python3.*/idlelib \
+            /usr/local/lib/python3.*/tkinter /usr/local/lib/python3.*/turtledemo \
+            /usr/local/lib/python3.*/lib2to3
+        # Static libraries (and links to them): only building software uses them.
+        find /usr/local/lib \( -type f -o -type l \) -name '*.a' 2>/dev/null >/tmp/maia-trim.a || true
+        n=$(wc -l </tmp/maia-trim.a | tr -d ' ')
+        if [ "$n" -gt 0 ]; then
+            kb=$(tr '\n' '\0' </tmp/maia-trim.a | xargs -0 du -Ak | awk '{ s += $1 } END { print s + 0 }')
+            echo "$kb $n" | awk '{ printf "maia: removing %6.1f MB  %d static libraries\n", $1 / 1024, $2 }'
+            tr '\n' '\0' </tmp/maia-trim.a | xargs -0 rm -f
+        fi
+        rm -f /tmp/maia-trim.a
+        after=$(du -Askx / 2>/dev/null | awk '{ print $1 }')
+        echo "$before $after" | awk '{ printf "maia: common files: %.1f MB less\n", ($1 - $2) / 1024 }'
+        ;;
+    files)
+        # shellcheck disable=SC2068
+        for pattern in $@; do remove "$pattern"; done
+        ;;
+    programs)
+        for name in "$@"; do
+            pkg info -e "$name" || die "programs: $name is not installed"
+            # shellcheck disable=SC2046
+            remove $(pkg query '%Fp' "$name" | grep -E '^/usr/local/s?bin/')
+        done
+        ;;
+    packages)
+        # Every library loaded by what is left.
+        elves | xargs -0 ldd 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u >/tmp/maia-trim.loaded
+        for name in "$@"; do
+            case "$name" in FreeBSD-*) die "packages: $name is part of the base system" ;; esac
+            pkg info -e "$name" || { echo "maia: $name is not installed"; continue; }
+            used=$(pkg query '%Fp' "$name" | grep -x -F -f /tmp/maia-trim.loaded || true)
+            if [ -n "$used" ]; then
+                echo "maia: keeping the package $name: $(echo "$used" | head -n 3 | tr '\n' ' ')is loaded"
+                continue
+            fi
+            echo "maia: removing the package $name ($(pkg query '%sb' "$name" | awk '{ printf "%.1f MB", $1 / 1048576 }'))"
+            pkg delete -f -y "$name" >/dev/null
+        done
+        rm -f /tmp/maia-trim.loaded
+        ;;
+    check)
+        missing=$(elves | xargs -0 ldd 2>/dev/null | awk '/:$/ { f = $0 } / not found/ { print f, $1 }' \
+            | grep -v -F "$known" || true)
+        [ -z "$missing" ] || { echo "$missing"; die "libraries not found (above)"; }
+        echo "maia: every program and library finds the libraries it loads"
+        ;;
+    *)
+        die "usage: trim common | files PATH... | programs PKG... | packages PKG... | check"
+        ;;
+esac

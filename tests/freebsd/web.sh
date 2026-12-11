@@ -128,7 +128,9 @@ else
     fail "maia-smoke-test at build did not pass"
 fi
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' "$image" | show
-# Where the size is: the build's own report (Containerfile.freebsd).
+# What the build took out (freebsd/maia-trim), and where the size is: the
+# build's own report (Containerfile.freebsd).
+grep -E '^maia: (removing|keeping|common files|every program)' "$work/build-maia-web.log" | sed 's/^maia: //' | show
 grep '^size: ' "$work/build-maia-web.log" | sed 's/^size: //' | show
 
 # --- the database, a mail server to send to, and maia-web -----------------------------------

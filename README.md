@@ -1314,6 +1314,11 @@ What is different:
   so at its start when they disagree.
 - **Versions:** PHP 8.5, the newest PHP that FreeBSD builds the mcrypt
   extension for (8.6 on Linux), and MariaDB 12.3 in `maia-database`.
+- **What the services do not use:** every image leaves out manual pages,
+  documentation, headers, static libraries, message translations and
+  Python's own tests (`freebsd/maia-trim`); `maia-mx` keeps only the
+  library of the database client, which Postfix loads. License texts stay,
+  in `/usr/local/share/licenses`.
 - **MariaDB's extras:** FreeBSD's MariaDB packages come with more than
   Debian's server: Galera clustering, an embedded server, tests, the
   CONNECT, Spider and Sphinx engines, and `mariadb-backup`. `maia-database`

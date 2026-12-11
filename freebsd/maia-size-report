@@ -7,7 +7,9 @@
 set -eu
 label=$1
 n=${2:-12}
-echo "size: [$label] the largest packages"
+# Packages at the size pkg recorded when it installed them: what maia-trim
+# took out of a package afterwards still counts here, not in the directories.
+echo "size: [$label] the largest packages (as installed, before maia-trim)"
 pkg query -a '%sb %n-%v' | sort -n | tail -n "$n" \
     | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1048576, $2 }'
 # -A: the size of the files themselves, not the blocks they take, which a

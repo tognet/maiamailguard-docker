@@ -135,6 +135,9 @@ RUN set -eux; \
     echo "maia: base system: $(sh /rootfs/bin/freebsd-version -u)"; \
     # As FreeBSD's image: no downloaded packages, no repository catalogue.
     rm -rf /rootfs/var/cache/pkg/* /rootfs/var/db/pkg/repos; \
+    # Nor manual pages: they would stay in the base's first layer whatever
+    # a later step takes out.
+    rm -rf /rootfs/usr/share/man; \
     echo "maia: base packages left: $(pkg --rootdir /rootfs query -a %n | wc -l | tr -d ' ')"; \
     du -Ask /rootfs/usr/share/* | sort -n | tail -n 8 \
         | awk '{ printf "size: %6.0f MB  %s\n", $1 / 1024, $2 }'; \
@@ -159,6 +162,7 @@ ARG MAIA_REF
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
 COPY --from=base-root /rootfs.list /tmp/rootfs.list
 COPY freebsd/tree-list.sh /tmp/tree-list.sh
+COPY freebsd/maia-trim /tmp/maia-trim
 
 # bash for the entrypoints written in it, Perl for Maia. Both live under
 # /usr/local on FreeBSD; the links let the scripts name them as they do on
@@ -179,6 +183,11 @@ RUN set -eux; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y bash perl5; \
+    # Manual pages, documentation, headers and the like, in this step, so
+    # that no layer keeps them; every stage does the same with what it
+    # installs (freebsd/maia-trim says what).
+    sh /tmp/maia-trim common; \
+    rm /tmp/maia-trim; \
     # The base system's packages are installed on purpose: they came in as
     # parts of the minimal-jail set, which base-root removed, and pkg would
     # otherwise count them as leftovers that pkg autoremove may take away.
@@ -211,11 +220,12 @@ COPY common/maia-common.sh /usr/local/lib/maia/common.sh
 COPY common/maia-platform.sh /usr/local/lib/maia/platform.sh
 COPY common/maia-install-templates common/maia-as-maia /usr/local/bin/
 COPY freebsd/maia-size-report /usr/local/lib/maia/size-report
+COPY freebsd/maia-trim /usr/local/lib/maia/trim
 
 RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/common.sh /usr/local/lib/maia/platform.sh; \
     chmod 0755 /usr/local/bin/maia-install-templates /usr/local/bin/maia-as-maia \
-               /usr/local/lib/maia/size-report; \
+               /usr/local/lib/maia/size-report /usr/local/lib/maia/trim; \
     chmod -R u=rwX,go=rX /usr/share/maia/local; \
     # The shell helpers load in both shells the entrypoints use, and know
     # where they are.
@@ -226,6 +236,7 @@ RUN set -eux; \
     test -r /var/lib/maia/templates/digest.tpl; \
     test -s /usr/share/maia/schema/maia-mysql.sql; \
     test -s /usr/share/maia/schema/maia-pgsql.sql; \
+    /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report base
 
 # ---------------------------------------------------------------------------
@@ -288,6 +299,7 @@ RUN set -eux; \
     echo "maia: the server's dependencies: $(pkg query %dn "${MARIADB_PKG}-server" | tr '\n' ' ')"; \
     sh /tmp/maia-database-trim.sh; \
     rm /tmp/maia-database-trim.sh; \
+    /usr/local/lib/maia/trim common; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
     /usr/local/lib/maia/size-report maia-database; \
@@ -375,6 +387,14 @@ RUN set -eux; \
     [ -f "$master" ] || master=/usr/local/etc/postfix/master.cf.sample; \
     install -m 0644 "$master" /usr/share/maia/postfix-master.cf; \
     install -d -m 0755 /etc/maia; \
+    # Postfix loads the client's library, and nothing else of the client's
+    # package: not its programs, not its extra authentication plugins, nor
+    # groff, which the package brings to format its manual pages.
+    /usr/local/lib/maia/trim programs "$(pkg query -a '%n' | grep -E "$client")"; \
+    /usr/local/lib/maia/trim files '/usr/local/lib/mysql/plugin/authentication_*_client.so'; \
+    /usr/local/lib/maia/trim packages groff; \
+    /usr/local/lib/maia/trim common; \
+    /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report maia-mx
 
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
@@ -467,6 +487,8 @@ RUN set -eux; \
     timeout -k 10 300 pear install "Log-${PEAR_LOG_VERSION}" || true; \
     rm -rf /tmp/pear; \
     [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
+    /usr/local/lib/maia/trim common; \
+    /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report maia-web; \
     pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
@@ -630,6 +652,13 @@ RUN set -eux; \
     # (status 1 is "nothing newer", which cannot be on a first run).
     sa-update -v; \
     ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
+    # Not used: MariaDB's client test program, and re2c, which SpamAssassin's
+    # package brings for sa-compile (which needs a C compiler as well, and
+    # which Maia does not run).
+    /usr/local/lib/maia/trim files /usr/local/bin/mariadb-test /usr/local/bin/mysqltest; \
+    /usr/local/lib/maia/trim packages re2c; \
+    /usr/local/lib/maia/trim common; \
+    /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report perl-base
 
 COPY --from=dbd-mysql /out/usr/local/lib/perl5/ /usr/local/lib/perl5/
@@ -779,6 +808,10 @@ RUN set -eux; \
     rm -rf /var/db/spamassassin; \
     ln -s /var/lib/spamassassin /var/db/spamassassin; \
     ls -d /var/db/spamassassin/*/updates_spamassassin_org; \
+    # Python stays, for pyzor; its own tests and GUI modules go with the
+    # rest of what maia-trim takes out.
+    /usr/local/lib/maia/trim common; \
+    /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report maia-scan
 
 # maiad is started as root, so it goes where only root can change it.
