@@ -1222,6 +1222,104 @@ DELETE FROM maia_domains WHERE id = 910001;
 DELETE FROM policy WHERE id BETWEEN 910001 AND 910003;
 SQL
 
+# --- a domain administrator cannot take over the superadmin's account -----------------
+# Acting as an account opens its Settings page, which sets a new password
+# without asking for the old one. ximpersonate.php used to let a domain
+# administrator act as any account with an address in their domain, the
+# superadmin's included, and so give the superadmin a password of their
+# choosing. A domain, its administrator, a second administrator, a
+# superadmin and a user, all with addresses in the domain, are made here
+# with ids above 910010. Each password change goes through the form as a
+# browser sends it; the database says whether it took.
+note "a domain administrator cannot take over the superadmin's account"
+to_pw=takeover-test
+sql <<SQL
+INSERT INTO policy (id, policy_name) VALUES (910011, '@takeover.example'),
+  (910012, 'to-admin@takeover.example'), (910013, 'to-super@takeover.example'),
+  (910014, 'to-admin2@takeover.example'), (910015, 'to-user@takeover.example');
+INSERT INTO maia_domains (id, domain, routing_domain) VALUES (910011, '@takeover.example', 'takeover.example');
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id) VALUES
+  (910011, 5, 910011, '@takeover.example', 910011, 910011),
+  (910012, 7, 910012, 'to-admin@takeover.example', 910012, 0),
+  (910013, 7, 910013, 'to-super@takeover.example', 910013, 0),
+  (910014, 7, 910014, 'to-admin2@takeover.example', 910014, 0),
+  (910015, 7, 910015, 'to-user@takeover.example', 910015, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id, user_level, password) VALUES
+  (910011, '@takeover.example', 910011, 'U', NULL),
+  (910012, 'to-admin@takeover.example', 910012, 'A', MD5('$to_pw')),
+  (910013, 'to-super@takeover.example', 910013, 'S', MD5('$to_pw')),
+  (910014, 'to-admin2@takeover.example', 910014, 'A', MD5('$to_pw')),
+  (910015, 'to-user@takeover.example', 910015, 'U', MD5('$to_pw'));
+INSERT INTO maia_stats (user_id) VALUES (910011), (910012), (910013), (910014), (910015);
+INSERT INTO maia_domain_admins (domain_id, admin_id) VALUES (910011, 910012), (910011, 910014);
+SQL
+# to_act ID: the domain administrator asks to act as account ID; prints where it was sent
+to_act() {
+    curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$to_admin" -c "$to_admin" \
+        "$base/hosted-mail/ximpersonate.php?id=$1"
+}
+# to_set_password LOGIN PASSWORD: the Settings page's login form, sent as the
+# domain administrator's session currently stands
+to_set_password() {
+    _ufid=$(curl -s -b "$to_admin" -c "$to_admin" "$base/hosted-mail/settings.php" | form_field ufid)
+    curl -s -o /dev/null -b "$to_admin" -c "$to_admin" --data-urlencode "ufid=$_ufid" -d 'change_login_info=1' \
+        --data-urlencode "new_login_name=$1" --data-urlencode "new_password=$2" \
+        --data-urlencode "confirm_new_password=$2" "$base/hosted-mail/xsettings.php"
+}
+# to_password_is ID PASSWORD: whether account ID's password is PASSWORD
+to_password_is() {
+    [ "$(echo "SELECT COUNT(*) FROM maia_users WHERE id = $1 AND password = MD5('$2');" | sql | tr -d '[:space:]')" = 1 ]
+}
+
+if ! has_fix maia_db/user_management.php 'function may_act_as('; then
+    skipped "this Maia source still lets a domain administrator act as the superadmin's account, so the takeover is not tested"
+else
+    to_admin=$(mktemp)
+    wp_login "$to_admin" to-admin@takeover.example "$to_pw"
+
+    # Allowed, and the form works: the domain administrator sets a user's password.
+    got=$(to_act 910015)
+    to_set_password to-user@takeover.example changed-by-admin
+    if [[ "$got" == 30?*/index.php* ]] && to_password_is 910015 changed-by-admin; then
+        ok "a domain administrator acts as a user of the domain, and can still set that user's password"
+    else
+        fail "the domain administrator acting as a user and setting the password: $got"
+    fi
+    # Still acting as that user, who is now made an administrator.
+    echo "UPDATE maia_users SET user_level = 'A' WHERE id = 910015;" | sql
+    to_set_password to-user@takeover.example after-promotion
+    if to_password_is 910015 changed-by-admin; then
+        ok "once that user is made an administrator, the same session can no longer change the password"
+    else
+        fail "the domain administrator changed the password of a user made an administrator while acting as them"
+    fi
+
+    # The superadmin last: the form below is sent as this attempt left the session.
+    got_admin=$(to_act 910014)
+    got_super=$(to_act 910013)
+    if [[ "$got_super" == 30?*/admindex.php* ]] && [[ "$got_admin" == 30?*/admindex.php* ]]; then
+        ok "a domain administrator is refused the superadmin's account and another administrator's"
+    else
+        fail "a domain administrator asking to act as the superadmin: $got_super, as another administrator: $got_admin"
+    fi
+    to_set_password to-super@takeover.example taken-over
+    if to_password_is 910013 "$to_pw" && to_password_is 910012 "$to_pw"; then
+        ok "the superadmin's password stays as it was after the domain administrator sends the Settings form"
+    else
+        fail "the superadmin's password changed: a domain administrator can take over the superadmin's account"
+    fi
+    rm -f "$to_admin"
+fi
+
+sql <<SQL
+DELETE FROM maia_domain_admins WHERE domain_id = 910011;
+DELETE FROM maia_stats WHERE user_id BETWEEN 910011 AND 910015;
+DELETE FROM maia_users WHERE id BETWEEN 910011 AND 910015;
+DELETE FROM users WHERE id BETWEEN 910011 AND 910015;
+DELETE FROM maia_domains WHERE id = 910011;
+DELETE FROM policy WHERE id BETWEEN 910011 AND 910015;
+SQL
+
 # --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
 # The table is not in upstream's schema; the first-time setup added it.
 if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
