@@ -87,7 +87,8 @@ for name in galera26 galera rsync unixODBC libxml2 curl; do
 done
 # Never a package of the base system: the base stage marks them as
 # installed on purpose, and this makes sure.
-plan=$(pkg autoremove -n)
+# (A dry run that finds something to remove ends with status 1.)
+plan=$(pkg autoremove -n) || true
 if echo "$plan" | grep -q '^[[:space:]]*FreeBSD-'; then
     echo "$plan"
     die "pkg autoremove would remove packages of the base system"
