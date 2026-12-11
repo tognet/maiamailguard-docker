@@ -85,8 +85,8 @@ that each person can look through in the web interface.
 
 - **A Linux server** with Docker, its Compose plugin and `git`, and 4 GB of
   memory or more: the virus scanner alone holds about 1 GB. Or a FreeBSD
-  15.1 server with Podman, which `freebsd/host-setup.sh` sets up: see
-  [On FreeBSD](#on-freebsd).
+  15.1 server with Podman, which `freebsd/host-setup.sh` sets up, or shows
+  you how to: see [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
   that your MX record will point to, such as `mx.example.com`.
 - **Your mail server,** the one that holds the mailboxes. Maia delivers the
@@ -1257,29 +1257,80 @@ and FreeBSD's packages, from the `latest` branch. Podman runs them, and
 Docker Compose works through Podman's API: every `docker compose` command in
 this README is `podman compose` there.
 
-**Prepare the host once,** as root:
+**Prepare the host once,** as root. See first what it would do on this
+host; nothing is changed:
 
 ```sh
 git clone https://github.com/tognet/maiamailguard-docker
 cd maiamailguard-docker
+sh freebsd/host-setup.sh --show
+```
+
+`--show` prints the commands `host-setup.sh` would run here, each step with
+its reason, and marks what is already in place. You can run them yourself
+instead, or let it run them:
+
+```sh
 sh freebsd/host-setup.sh
 ```
 
-`host-setup.sh` can be run again; it changes only what is not yet in place:
+It can be run again; it changes only what is not yet in place. In order:
 
-- installs Podman, `cni-dnsname` and `dnsmasq` (which Podman's container
-  names need) and Docker Compose;
-- mounts `fdescfs`;
-- keeps images in a ZFS dataset at `/var/db/containers`. On a ZFS root it
-  creates one; on a UFS root, create a dataset there on a pool of yours
-  before you run it. Without ZFS, images are plain directories (`vfs`),
-  which take far more room, and every build step copies the whole tree;
-- turns on `pf` with Podman's sample rules and `net.pf.filter_local`. It never
-  edits a `pf.conf` of yours: when you have one, it prints the lines to add
-  and stops. `pf` can run beside `ipfw`;
-- lets Podman's services find `dnsmasq`;
-- installs the `maia_healthchecks` service;
-- enables `podman`, `podman_service` and `maia_healthchecks` at boot.
+- **pf, first, as a check that changes nothing.** Podman uses pf for the
+  containers' outgoing connections (NAT) and for published ports. A pf
+  ruleset of yours is never loaded, reloaded, enabled or edited:
+
+  | On this host | What `host-setup.sh` does |
+  |---|---|
+  | pf runs, with Podman's lines loaded and in the rules file it loads at boot | carries on, and changes nothing of pf |
+  | pf runs without them, or its rules file lacks them | stops before changing anything, and shows the lines to add and the command to reload |
+  | pf is off, and `/etc/pf.conf` is yours (or `pf_rules` points elsewhere) | stops before changing anything, and shows what to add and the commands to turn pf on |
+  | pf is off, and there is no `/etc/pf.conf` | writes one in step 4 (below) |
+
+  Podman's lines, for a `pf.conf` of yours, in pf.conf's order (translation
+  rules before filter rules; `vtnet0` is the interface your default route
+  leaves through):
+
+  ```
+  table <cni-nat>
+  nat on vtnet0 inet from <cni-nat> to any -> (vtnet0)
+  rdr-anchor "cni-rdr/*"
+  nat-anchor "cni-rdr/*"
+  ```
+
+  **ipfw:** when it is loaded, `host-setup.sh` says so, with its default
+  rule, and changes nothing of it. The containers' connections, and
+  connections to their published ports, pass your ipfw rules as well as pf:
+  with a ruleset that denies by default, allow Maia's container network
+  (`MAIA_NETWORK_SUBNET` in `.env`, `10.25.25.0/24` unless you chose
+  another). pf can run beside ipfw.
+- **1. Packages:** `podman-suite`, `cni-dnsname` and `dnsmasq` (Podman's
+  names for containers on a network) and `docker-compose`.
+- **2. fdescfs** on `/dev/fd`, which Podman needs, now and in `/etc/fstab`.
+- **3. Where images are kept:** a ZFS dataset at `/var/db/containers`. One of
+  yours mounted there is used; on a ZFS root one is created; on a UFS root,
+  create a dataset there on a pool of yours first. Without ZFS, images are
+  plain directories (`vfs`), which take far more room, and every build step
+  copies the whole tree.
+- **4. pf on, now and at boot,** when there was no `/etc/pf.conf`: it writes
+  one from Podman's sample (`/usr/local/etc/containers/pf.conf.sample`):
+  the NAT and redirect anchors above and nothing else. pf passes what no
+  rule blocks, so nothing that passed before is blocked. The file is checked
+  with `pfctl -nvf` first, and refused if any rule in it would block. Then
+  `pf_enable=YES`, `service pf start`, and `net.pf.filter_local=1`, now and
+  in `/etc/sysctl.conf`, so that published ports answer this host's own
+  connections too. With a pf of yours, `net.pf.filter_local` is only noted,
+  since it applies to your own redirect rules as well.
+- **5. Podman's services find `dnsmasq`:** rc.d starts services with a PATH
+  without `/usr/local/sbin`; three lines in `/etc/rc.conf.d/podman` and
+  `/etc/rc.conf.d/podman_service` add it.
+- **6. Services, now and at boot:** `podman_service` (the API socket Docker
+  Compose talks to), `podman` (which starts containers marked
+  `restart: always` at boot) and `maia_healthchecks` (which runs the
+  containers' health checks; nothing else does on FreeBSD).
+
+When it stops at pf, it exits with status 3, having changed nothing: do
+what it shows, then run it again.
 
 **Then set Maia up as on Linux:** `./maia-setup`. It sees that it runs on
 FreeBSD:
