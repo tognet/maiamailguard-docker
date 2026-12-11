@@ -211,8 +211,11 @@ jobs:
     name: FreeBSD ${{ matrix.release }}, test suite (${{ matrix.kind }})
     runs-on: ubuntu-24.04
     # The images take about a quarter of an hour to build, the suite runs
-    # after that.
-    timeout-minutes: 150
+    # after that: 30 to 50 minutes in all. On a day when FreeBSD's package
+    # mirror is slow the builds alone have taken two hours, so the limits
+    # (this one, and the suite's own below) leave room for that, and still
+    # end a hang.
+    timeout-minutes: 220
     strategy:
       fail-fast: false
       matrix:
@@ -294,4 +297,4 @@ jobs:
           # A time limit for the whole: a hang ends the suite, and its output
           # so far is in the log. --foreground, as in the groundwork job.
           run: |
-            timeout --foreground -k 60 7800 sh tests/freebsd/suite.sh ${{ matrix.kind }}
+            timeout --foreground -k 60 11400 sh tests/freebsd/suite.sh ${{ matrix.kind }}
