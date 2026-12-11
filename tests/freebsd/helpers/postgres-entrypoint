@@ -1,0 +1,37 @@
+#!/bin/sh
+# The entrypoint of maia-test-postgres (tests/freebsd/Containerfile.test): a
+# stock PostgreSQL server for the test suite, which takes POSTGRES_DB,
+# POSTGRES_USER and POSTGRES_PASSWORD the way the postgres image on Docker Hub
+# does: on an empty data directory the user is made the superuser, and the
+# database is made, owned by it. UTF8, as that image has it. Connections over
+# the network log in with the password; over the local socket they need none.
+# Only for the tests.
+set -eu
+
+data=/var/db/postgres/data
+say() { echo "maia-test-postgres: $*"; }
+as_postgres() { su -m postgres -c "$1"; }
+
+if [ ! -s "$data/PG_VERSION" ]; then
+    : "${POSTGRES_USER:?}" "${POSTGRES_PASSWORD:?}"
+    db=${POSTGRES_DB:-$POSTGRES_USER}
+    install -d -o postgres -g postgres -m 0700 "$data"
+    pwfile=$(mktemp)
+    printf '%s\n' "$POSTGRES_PASSWORD" >"$pwfile"
+    chown postgres "$pwfile"
+    as_postgres "initdb -D '$data' -U '$POSTGRES_USER' --pwfile='$pwfile' -E UTF8 --locale=C.UTF-8 \
+                 --auth-local=trust --auth-host=scram-sha-256" >/dev/null
+    rm -f "$pwfile"
+    # Its log in the container's output, where FreeBSD's sample sends it to
+    # syslog.
+    printf '%s\n' "listen_addresses = '*'" "log_destination = 'stderr'" >>"$data/postgresql.conf"
+    printf '%s\n' 'host all all 0.0.0.0/0 scram-sha-256' >>"$data/pg_hba.conf"
+    if [ "$db" != postgres ]; then
+        as_postgres "pg_ctl -D '$data' -o \"-c listen_addresses=''\" -w start" >/dev/null
+        as_postgres "psql -X -q -U '$POSTGRES_USER' -d postgres -c 'CREATE DATABASE \"$db\" OWNER \"$POSTGRES_USER\"'"
+        as_postgres "pg_ctl -D '$data' -m fast -w stop" >/dev/null
+    fi
+    say "a new database $db, with the superuser $POSTGRES_USER"
+fi
+
+exec su -m postgres -c "exec postgres -D '$data'"

@@ -158,7 +158,7 @@ jobs:
       fail-fast: false
       matrix:
         release: ['15.1']
-        kind: [maia-database]
+        kind: [maia-database, mariadb, postgres, postgres-text]
     steps:
       - uses: actions/checkout@v5
 

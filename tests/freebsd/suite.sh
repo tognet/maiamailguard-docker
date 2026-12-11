@@ -63,12 +63,24 @@ if [ -n "$source_args" ]; then
 else
     grep -E '^ARG MAIA_(REPO|REF)=' "$root/Containerfile.freebsd" | show
 fi
-# build FILE TARGET MINUTES: one image, as TARGET:ci.
+# The helper images' context: the repository's .dockerignore leaves tests out.
+helpers=$work/helpers
+mkdir -p "$helpers"
+cp "$root/freebsd/pkg-repos.conf" "$root/tests/freebsd/helpers/"* "$helpers/"
+# FreeBSD's maia-mx reads one kind of database, the one it is built for
+# (postfix-mysql or postfix-pgsql; Debian's reads both): this run's.
+case "$kind" in
+    postgres*) mx_args="--build-arg MAIA_DB_TYPE=pgsql" ;;
+    *) mx_args="--build-arg MAIA_DB_TYPE=mysql" ;;
+esac
+# build FILE TARGET MINUTES [CONTEXT]: one image, as TARGET:ci.
 build() {
     _t=$(now)
+    _args=$source_args
+    if [ "$2" = maia-mx ]; then _args="$_args $mx_args"; fi
     # shellcheck disable=SC2086  # the build arguments are meant to be split
     if (cd "$root" && timeout -k 10 $(($3 * 60)) podman build --format docker -f "$1" \
-            $source_args --target "$2" -t "$2:ci" .) >"$work/build-$2.log" 2>&1; then
+            $_args --target "$2" -t "$2:ci" "${4:-.}") >"$work/build-$2.log" 2>&1; then
         echo "     $2: built in $(($(now) - _t)) s"
     else
         tail -n 40 "$work/build-$2.log" | show
@@ -79,8 +91,12 @@ build() {
 for target in maia-database maia-mx maia-web maia-cron maia-scan; do
     build Containerfile.freebsd "$target" 40
 done
-build tests/freebsd/Containerfile.test maia-test-python 15
-build tests/freebsd/Containerfile.test maia-test-dovecot 15
+build tests/freebsd/Containerfile.test maia-test-python 15 "$helpers"
+build tests/freebsd/Containerfile.test maia-test-dovecot 15 "$helpers"
+case "$kind" in
+    mariadb) build tests/freebsd/Containerfile.test maia-test-mariadb 15 "$helpers" ;;
+    postgres*) build tests/freebsd/Containerfile.test maia-test-postgres 15 "$helpers" ;;
+esac
 grep -h -e '^package: ' -e '^maia: ' "$work"/build-maia-*.log | sort -u | show
 podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ':ci ' | show
 

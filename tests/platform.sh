@@ -68,6 +68,13 @@ if [ "$MAIA_OS" = FreeBSD ]; then
     # Dovecot, for the logins with a mailbox's password (tests/regressions.sh):
     # on Linux the suite builds it from debian:12-slim itself.
     DOVECOT_IMAGE=${DOVECOT_IMAGE:-maia-test-dovecot:ci}
+    # Stock database servers from FreeBSD's packages, which take the same
+    # settings as the Docker Hub images (mariadb:11.8, postgres:17).
+    MARIADB_IMAGE=${MARIADB_IMAGE:-maia-test-mariadb:ci}
+    POSTGRES_IMAGE=${POSTGRES_IMAGE:-maia-test-postgres:ci}
+    # PostgreSQL makes a small System V shared memory segment at its start,
+    # which a jail has only with a namespace of its own (ocijail 0.6).
+    postgres_server_opts=(--annotation org.freebsd.jail.sysvshm=new)
 
     # Postfix's master, stopped, ends by raising SIGTERM again: 143. (On
     # Linux it runs as the container's process 1 and exits 0.)
@@ -101,6 +108,7 @@ if [ "$MAIA_OS" = FreeBSD ]; then
     export PATH
 else
     mx_stop_status=0
+    postgres_server_opts=()
     unrar_program=/usr/bin/unrar-nonfree
     unrar_license=/usr/share/doc/unrar/copyright
     clamav_rar_license='/usr/share/doc/libclamunrar*/copyright'
