@@ -1,0 +1,34 @@
+# The helper images of the test suite (tests/run.sh) on FreeBSD, from
+# FreeBSD's own image and packages, where the suite on Linux takes images
+# from Docker Hub. tests/freebsd/suite.sh builds them, with the repository
+# as the context:
+#
+#   maia-test-python   Python 3, for the test mail server (tests/smtp-sink.py),
+#                      the messages sent to the filter (tests/send-mail.py,
+#                      tests/make-mail.py) and clean-ups; Linux has
+#                      python:3-alpine
+#
+# Only for the tests: nothing here is part of Maia's images.
+
+ARG FREEBSD_RELEASE=15.1
+
+FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd-pkg
+
+# Packages from FreeBSD's latest branch, as in Maia's images.
+COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+RUN set -eux; \
+    env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
+    pkg update -q
+
+# ---------------------------------------------------------------------------
+FROM freebsd-pkg AS maia-test-python
+
+# "python" as on python:3-alpine, which the suite calls it by.
+RUN set -eux; \
+    pkg install -y python3; \
+    ln -s python3 /usr/local/bin/python; \
+    pkg clean -ay; \
+    python --version; \
+    python -c 'import ssl, json, socketserver, smtplib, email; print(ssl.OPENSSL_VERSION)'
+
+CMD ["/bin/sh"]

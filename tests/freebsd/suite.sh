@@ -1,0 +1,122 @@
+#!/bin/sh
+# tests/freebsd/suite.sh KIND
+#
+# The test suite of the Linux images, tests/run.sh, on FreeBSD: with Podman
+# and the FreeBSD images (Containerfile.freebsd), against the database KIND
+# that run.sh takes (maia-database, mariadb, postgres, postgres-text).
+# tests/platform.sh has what differs between the two systems.
+#
+# For a fresh FreeBSD machine that is thrown away afterwards, such as the
+# virtual machine of the "freebsd" workflow: run as root, from the top of the
+# source tree, after a ZFS dataset is mounted at /var/db/containers (the
+# workflow makes one).
+#
+#   1  the host: freebsd/host-setup.sh, and what the suite needs besides:
+#      bash, curl, Python, and GNU's tools, which the suite is written for
+#   2  the images, built under the names run.sh uses (maia-web:ci and so
+#      on), and the suite's own helper images (tests/freebsd/Containerfile.test)
+#   3  what the Maia source provides, as the Linux workflow works it out
+#   4  tests/run.sh KIND
+#
+# MAIA_REPO and MAIA_REF, when set, build from that Maia source in place of
+# the pinned one. MAIA_TESTS_STRICT is 1 for the pinned source unless set:
+# a test left out because the Maia source lacks what it tests fails the run.
+#
+# The exit status is run.sh's: the number of its failures, or 1 when the
+# host or an image could not be made.
+set -u
+
+kind=${1:?usage: tests/freebsd/suite.sh maia-database|mariadb|postgres|postgres-text}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d /tmp/suite.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+
+note() { printf '\n=== %s\n' "$*"; }
+show() { sed 's/^/     /'; }
+now() { date +%s; }
+start=$(now)
+
+# --- 1 ------------------------------------------------------------------------------------
+note "1. The host"
+if ! sh "$root/freebsd/host-setup.sh" >"$work/host-setup.log" 2>&1; then
+    tail -n 30 "$work/host-setup.log" | show
+    echo "FAIL - freebsd/host-setup.sh"
+    exit 1
+fi
+grep '^maia-host:' "$work/host-setup.log" | tail -n 6 | show
+if ! pkg install -y bash curl python3 coreutils gsed gnugrep findutils >"$work/pkg.log" 2>&1; then
+    tail -n 20 "$work/pkg.log" | show
+    echo "FAIL - the packages the suite needs"
+    exit 1
+fi
+podman --version | show
+echo "     bash $(bash -c 'echo $BASH_VERSION'), $(python3 --version), $(gsed --version | head -n 1)"
+service maia_healthchecks status | show
+
+# --- 2 ------------------------------------------------------------------------------------
+note "2. The images"
+source_args=""
+if [ -n "${MAIA_REPO:-}" ]; then source_args="--build-arg MAIA_REPO=$MAIA_REPO"; fi
+if [ -n "${MAIA_REF:-}" ]; then source_args="$source_args --build-arg MAIA_REF=$MAIA_REF"; fi
+if [ -n "$source_args" ]; then
+    echo "     building from:$source_args"
+else
+    grep -E '^ARG MAIA_(REPO|REF)=' "$root/Containerfile.freebsd" | show
+fi
+# build FILE TARGET MINUTES: one image, as TARGET:ci.
+build() {
+    _t=$(now)
+    # shellcheck disable=SC2086  # the build arguments are meant to be split
+    if (cd "$root" && timeout -k 10 $(($3 * 60)) podman build --format docker -f "$1" \
+            $source_args --target "$2" -t "$2:ci" .) >"$work/build-$2.log" 2>&1; then
+        echo "     $2: built in $(($(now) - _t)) s"
+    else
+        tail -n 40 "$work/build-$2.log" | show
+        echo "FAIL - $2 does not build"
+        exit 1
+    fi
+}
+for target in maia-database maia-mx maia-web maia-cron maia-scan; do
+    build Containerfile.freebsd "$target" 40
+done
+build tests/freebsd/Containerfile.test maia-test-python 15
+grep -h -e '^package: ' -e '^maia: ' "$work"/build-maia-*.log | sort -u | show
+podman image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ':ci ' | show
+
+# --- 3 ------------------------------------------------------------------------------------
+note "3. What the Maia source provides"
+if [ -z "${MAIA_TESTS_STRICT:-}" ]; then
+    if [ -z "$source_args" ]; then MAIA_TESTS_STRICT=1; else MAIA_TESTS_STRICT=0; fi
+fi
+export MAIA_TESTS_STRICT
+echo "     MAIA_TESTS_STRICT=$MAIA_TESTS_STRICT"
+sevenzip=$(podman run --rm --entrypoint sh maia-scan:ci -c 'grep -c "^[$]sevenzip" /usr/share/maia/maiad.conf.tmpl' || true)
+bytea=$(podman run --rm --entrypoint sh maia-web:ci -c 'grep -c STRINGIFY_FETCHES /var/www/maia/maia_db.php' || true)
+podman run --rm --entrypoint sh maia-scan:ci -c \
+    'ls -l /usr/local/bin/unrar /usr/local/bin/7z* 2>/dev/null; file --version | head -n 1; perl -T -c /usr/local/sbin/maiad; cat /usr/share/maia/upstream-source 2>/dev/null' 2>&1 | show
+if [ "${sevenzip:-0}" -ge 1 ]; then
+    SCAN_7ZIP_IMAGE=maia-scan:ci; export SCAN_7ZIP_IMAGE
+    echo "     maiad has the 7-Zip decoder"
+else
+    echo "     maiad has no 7-Zip decoder: that test is left out"
+fi
+if [ "${bytea:-0}" -ge 1 ]; then
+    WEB_FORK_IMAGE=maia-web:ci; export WEB_FORK_IMAGE
+    echo "     the web interface reads bytea"
+else
+    echo "     the web interface does not read bytea: that test is left out"
+fi
+if [ "$MAIA_TESTS_STRICT" = 1 ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
+    echo "FAIL - the Maia source is expected to have both"
+    exit 1
+fi
+
+# --- 4 ------------------------------------------------------------------------------------
+note "4. tests/run.sh $kind"
+echo "     $(($(now) - start)) s so far"
+t=$(now)
+bash "$root/tests/run.sh" "$kind"
+status=$?
+note "time"
+echo "     tests/run.sh $kind: $(($(now) - t)) s; all of it: $(($(now) - start)) s"
+exit "$status"
