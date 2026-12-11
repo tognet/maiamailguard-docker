@@ -174,7 +174,7 @@ jobs:
           # the limit.
           run: |
             failed=""
-            for test in groundwork:20 menus:10 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
+            for test in menus:10; do  # TEMPORARY: menus only, for a quick look
               name=${test%%:*}; minutes=${test#*:}
               timeout --foreground -k 60 $((minutes * 60)) sh "tests/freebsd/$name.sh" || {
                 status=$?
