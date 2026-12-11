@@ -2,7 +2,9 @@
 # The FreeBSD groundwork, on a fresh FreeBSD, as root
 # (.github/workflows/freebsd.yml runs it in a virtual machine):
 #
-#   1  freebsd/host-setup.sh prepares the host, and a second run changes nothing
+#   1  freebsd/host-setup.sh: --show prints its steps and changes nothing; it
+#      prepares the host, and a second run changes nothing; a pf of your own
+#      is never turned on, reloaded or edited
 #   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
 #   3  its base stage builds, in Docker's image format, with the fixes FreeBSD
 #      has published for the base system since the release
@@ -49,6 +51,22 @@ freebsd-version -ku | show
 
 # --- 1 ------------------------------------------------------------------------------------
 note "1. freebsd/host-setup.sh"
+# host_state: what host-setup.sh may change, to tell whether it changed it.
+host_state() {
+    { cat /etc/pf.conf /etc/fstab /etc/sysctl.conf /etc/rc.conf /etc/rc.conf.d/* 2>/dev/null
+      pfctl -s info 2>/dev/null | grep '^Status'; pfctl -s rules 2>/dev/null; pfctl -s nat 2>/dev/null
+      sysctl -n net.pf.filter_local 2>/dev/null; mount -t fdescfs; pkg info -e podman-suite && echo podman
+    } | sha256 -q
+}
+before=$(host_state)
+if sh "$root/freebsd/host-setup.sh" --show >"$work/show.log" 2>&1 && [ "$(host_state)" = "$before" ] \
+        && grep -q 'pkg install -y' "$work/show.log" && grep -q "^cat >/etc/pf.conf <<'EOF'" "$work/show.log" \
+        && grep -q '^service pf start' "$work/show.log"; then
+    ok "--show on a fresh host prints the commands, the pf.conf it would write among them, and changes nothing"
+else
+    show <"$work/show.log"
+    fail "--show on a fresh host failed, changed something, or left out a step"
+fi
 t=$(now)
 if sh "$root/freebsd/host-setup.sh" >"$work/setup.log" 2>&1; then
     ok "host-setup.sh prepares a fresh host"
@@ -60,6 +78,8 @@ timed "host-setup.sh" "$t"
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
+check "/etc/pf.conf says host-setup.sh wrote it, and blocks nothing" sh -c \
+    'head -n 1 /etc/pf.conf | grep -q "^# Written by Maia.s freebsd/host-setup.sh" && ! pfctl -s rules | grep -q "^block"'
 check "net.pf.filter_local is 1, now and at boot" sh -c '[ "$(sysctl -n net.pf.filter_local)" = 1 ] && grep -q "^net.pf.filter_local=1" /etc/sysctl.conf'
 check "fdescfs is on /dev/fd, now and at boot" sh -c 'mount -t fdescfs | grep -q " on /dev/fd " && grep -q fdescfs /etc/fstab'
 check "Podman's API socket is there" test -S /var/run/podman/podman.sock
@@ -117,6 +137,49 @@ else
 fi
 cp "$work/pf.conf.saved" /etc/pf.conf
 pfctl -f /etc/pf.conf
+# After the first run, --show has nothing left to do: comments only.
+if sh "$root/freebsd/host-setup.sh" --show >"$work/show2.log" 2>&1 \
+        && [ -z "$(grep -v -e '^#' -e '^$' "$work/show2.log")" ]; then
+    ok "--show on a prepared host has nothing left to do"
+else
+    show <"$work/show2.log"
+    fail "--show on a prepared host still lists commands, or fails"
+fi
+# A pf.conf of your own, with Podman's lines, and pf off: never turned on.
+egress=$(route -n get default | awk '/interface:/ { print $2 }')
+cat >"$work/pf.conf.yours" <<EOF
+# An administrator's own pf.conf, with the lines Podman needs.
+ext_if = "$egress"
+table <cni-nat>
+nat on \$ext_if inet from <cni-nat> to any -> (\$ext_if)
+rdr-anchor "cni-rdr/*"
+nat-anchor "cni-rdr/*"
+pass all
+EOF
+cp "$work/pf.conf.yours" /etc/pf.conf
+pfctl -d >/dev/null 2>&1
+before=$(host_state)
+sh "$root/freebsd/host-setup.sh" >"$work/setup4.log" 2>&1
+status=$?
+if [ "$status" = 3 ] && [ "$(host_state)" = "$before" ] && grep -q 'service pf start' "$work/setup4.log"; then
+    ok "pf off, with a pf.conf of your own: not turned on, nothing changed, and the commands are shown (exit 3)"
+else
+    show <"$work/setup4.log"
+    fail "pf off, with a pf.conf of your own: exit $status, or something changed"
+fi
+# Your rules running, with Podman's lines: it carries on, and loads nothing.
+pfctl -f /etc/pf.conf >/dev/null 2>&1 && pfctl -e >/dev/null 2>&1
+rules_before=$(pfctl -s rules; pfctl -s nat)
+if sh "$root/freebsd/host-setup.sh" >"$work/setup5.log" 2>&1 \
+        && cmp -s /etc/pf.conf "$work/pf.conf.yours" && [ "$(pfctl -s rules; pfctl -s nat)" = "$rules_before" ] \
+        && grep -q 'a pf of your own runs, with Podman' "$work/setup5.log"; then
+    ok "pf running with rules of your own that have Podman's lines: it carries on, and loads and edits nothing"
+else
+    show <"$work/setup5.log"
+    fail "pf running with rules of your own: it stopped, or changed them"
+fi
+cp "$work/pf.conf.saved" /etc/pf.conf
+pfctl -f /etc/pf.conf >/dev/null 2>&1
 
 # --- 2 ------------------------------------------------------------------------------------
 note "2. The same Maia source as the Dockerfile"
