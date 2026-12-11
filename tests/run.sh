@@ -23,6 +23,11 @@
 set -euo pipefail
 
 kind=${1:?usage: tests/run.sh maia-database|mariadb|postgres|postgres-text}
+root=$(cd "$(dirname "$0")/.." && pwd)
+# What differs between Linux and FreeBSD; it sets the helper images' names
+# for FreeBSD before the defaults below.
+# shellcheck source=platform.sh
+. "$root/tests/platform.sh"
 WEB_IMAGE=${WEB_IMAGE:-maia-web:ci}
 CRON_IMAGE=${CRON_IMAGE:-maia-cron:ci}
 SCAN_IMAGE=${SCAN_IMAGE:-maia-scan:ci}
@@ -43,9 +48,6 @@ DATABASE_IMAGE=${DATABASE_IMAGE:-maia-database:ci}
 MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
-root=$(cd "$(dirname "$0")/.." && pwd)
-# shellcheck source=platform.sh
-. "$root/tests/platform.sh"
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3-alpine}
 
 net=maia-test-$kind
@@ -190,7 +192,7 @@ case "$kind" in
         db_type=pgsql
         schema=maia-pgsql.sql
         table_count="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ANY (current_schemas(false));"
-        docker run -d --name "$db" --network "$net" \
+        docker run -d --name "$db" --network "$net" "${postgres_server_opts[@]}" \
             -e POSTGRES_DB=maia -e POSTGRES_USER=maia -e POSTGRES_PASSWORD="$pass" \
             "$POSTGRES_IMAGE" >/dev/null
         sql() { docker exec -i -e PGPASSWORD="$pass" "$db" psql -X -q -t -A -F ' ' -v ON_ERROR_STOP=1 -h 127.0.0.1 -U maia -d maia; }
@@ -240,6 +242,14 @@ if [ "$kind" = maia-database ]; then
 else
     # The database server was started a moment ago: maia-db-init has to wait for it.
     note "first-time setup (maia-db-init) on an empty $kind database"
+    # A server that has stopped since: its own output says why, and nothing
+    # after this can run.
+    stopped_db_server() {
+        [ "$(docker inspect -f '{{.State.Running}}' "$db" 2>/dev/null)" != true ] || return 0
+        fail "the database server ($kind) stopped; its output:"
+        docker logs "$db" 2>&1 | tail -n 40 | sed 's/^/     /'
+        exit 1
+    }
     if [ "$kind" = postgres-text ]; then
         # Maia's tables in a schema named after the database user, which
         # PostgreSQL's search path looks in before public.
@@ -248,10 +258,11 @@ else
             ok "a schema named maia, after the database user, for Maia's tables"
         else
             fail "the schema maia could not be made"
+            stopped_db_server
         fi
     fi
     cron_extra=(-e MAIA_MAIL_DOMAIN=First.Example)
-    if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; fi
+    if cron maia-db-init </dev/null; then ok "maia-db-init"; else fail "maia-db-init"; stopped_db_server; fi
     cron_extra=()
 fi
 

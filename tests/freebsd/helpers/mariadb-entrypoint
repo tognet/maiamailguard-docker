@@ -1,0 +1,38 @@
+#!/bin/sh
+# The entrypoint of maia-test-mariadb (tests/freebsd/Containerfile.test): a
+# stock MariaDB server for the test suite, which takes MARIADB_DATABASE,
+# MARIADB_USER, MARIADB_PASSWORD and MARIADB_RANDOM_ROOT_PASSWORD the way the
+# mariadb image on Docker Hub does, and passes its arguments to the server
+# (--max-allowed-packet=64M). On an empty data directory it makes the
+# database and the account first. Only for the tests.
+set -eu
+
+datadir=/var/db/mysql
+say() { echo "maia-test-mariadb: $*"; }
+
+if [ ! -d "$datadir/mysql" ]; then
+    : "${MARIADB_DATABASE:?}" "${MARIADB_USER:?}" "${MARIADB_PASSWORD:?}"
+    install -d -o mysql -g mysql -m 0750 "$datadir"
+    mariadb-install-db --user=mysql --basedir=/usr/local --datadir="$datadir" \
+        --auth-root-authentication-method=socket >/dev/null
+    # Run once, by the server itself, at this first start. Quotes doubled for SQL.
+    q() { printf '%s' "$1" | sed "s/'/''/g"; }
+    root_password=$(openssl rand -hex 16)
+    init=/var/db/maia-test-init.sql
+    cat >"$init" <<SQL
+DELETE FROM mysql.global_priv WHERE User = '';
+ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('$root_password');
+CREATE DATABASE \`$MARIADB_DATABASE\`;
+CREATE USER '$(q "$MARIADB_USER")'@'%' IDENTIFIED BY '$(q "$MARIADB_PASSWORD")';
+GRANT ALL ON \`$MARIADB_DATABASE\`.* TO '$(q "$MARIADB_USER")'@'%';
+FLUSH PRIVILEGES;
+SQL
+    chown mysql "$init"
+    chmod 0600 "$init"
+    say "a new database $MARIADB_DATABASE, with the account $MARIADB_USER"
+    if [ -n "${MARIADB_RANDOM_ROOT_PASSWORD:-}" ]; then say "GENERATED ROOT PASSWORD: $root_password"; fi
+    set -- --init-file="$init" "$@"
+fi
+
+exec /usr/local/libexec/mariadbd --user=mysql --basedir=/usr/local --datadir="$datadir" \
+    --bind-address=0.0.0.0 --skip-name-resolve "$@"

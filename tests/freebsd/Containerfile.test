@@ -1,7 +1,8 @@
 # The helper images of the test suite (tests/run.sh) on FreeBSD, from
 # FreeBSD's own image and packages, where the suite on Linux takes images
-# from Docker Hub. tests/freebsd/suite.sh builds them, with the repository
-# as the context:
+# from Docker Hub. tests/freebsd/suite.sh builds them, with a context of its
+# own that holds freebsd/pkg-repos.conf and tests/freebsd/helpers (the
+# repository's .dockerignore leaves tests out):
 #
 #   maia-test-python   Python 3, for the test mail server (tests/smtp-sink.py),
 #                      the messages sent to the filter (tests/send-mail.py,
@@ -10,6 +11,15 @@
 #   maia-test-dovecot  Dovecot's IMAP and POP3 server, for the logins with a
 #                      mailbox's password (tests/regressions.sh); on Linux
 #                      the suite builds one from debian:12-slim
+#   maia-test-mariadb  a stock MariaDB 11.8 server, for "tests/run.sh mariadb";
+#                      Linux has mariadb:11.8
+#   maia-test-postgres a stock PostgreSQL 17 server, for "tests/run.sh
+#                      postgres" and postgres-text; Linux has postgres:17
+#
+# The two database servers take the settings of the Docker Hub images the
+# suite uses on Linux (tests/freebsd/helpers). PostgreSQL needs System V
+# shared memory, which a container has only when started with
+# --annotation org.freebsd.jail.sysvshm=new (tests/platform.sh).
 #
 # Only for the tests: nothing here is part of Maia's images.
 
@@ -18,7 +28,7 @@ ARG FREEBSD_RELEASE=15.1
 FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd-pkg
 
 # Packages from FreeBSD's latest branch, as in Maia's images.
-COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
 RUN set -eux; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg update -q
@@ -50,3 +60,38 @@ RUN set -eux; \
     mkdir -p /etc/dovecot
 
 CMD ["dovecot", "-F", "-c", "/etc/dovecot/dovecot.conf"]
+
+# ---------------------------------------------------------------------------
+FROM freebsd-pkg AS maia-test-mariadb
+
+# The package's sample settings are for a server its rc script starts (a
+# binary log, a temporary folder and a socket folder that script makes, an
+# error log file): replaced by the server's defaults, with the socket in a
+# folder made here, so that the server's errors are in the container's
+# output.
+RUN set -eux; \
+    pkg install -y mariadb118-server mariadb118-client; \
+    pkg clean -ay; \
+    rm -rf /usr/local/etc/mysql /usr/local/etc/my.cnf; \
+    mkdir -p /usr/local/etc/mysql; \
+    printf '%s\n' '[client-server]' 'socket = /var/run/mysql/mysqld.sock' \
+        '[mariadbd]' 'pid-file = /var/run/mysql/mysqld.pid' >/usr/local/etc/mysql/my.cnf; \
+    install -d -o mysql -g mysql -m 0755 /var/run/mysql; \
+    /usr/local/libexec/mariadbd --version; \
+    /usr/local/libexec/mariadbd --print-defaults; \
+    command -v mariadb
+COPY mariadb-entrypoint /usr/local/bin/maia-test-mariadb
+EXPOSE 3306
+ENTRYPOINT ["/usr/local/bin/maia-test-mariadb"]
+
+# ---------------------------------------------------------------------------
+FROM freebsd-pkg AS maia-test-postgres
+
+RUN set -eux; \
+    pkg install -y postgresql17-server postgresql17-client; \
+    pkg clean -ay; \
+    postgres --version; \
+    id postgres
+COPY postgres-entrypoint /usr/local/bin/maia-test-postgres
+EXPOSE 5432
+ENTRYPOINT ["/usr/local/bin/maia-test-postgres"]
