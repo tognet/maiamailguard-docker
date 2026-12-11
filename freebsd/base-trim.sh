@@ -44,16 +44,37 @@ done
 want=$(echo "$want" | tr -s ' ' | sed 's/^ //; s/ $//')
 [ -n "$want" ] || { echo "maia: nothing to remove"; exit 0; }
 
-# A package set is vital: pkg removes it only once it is not. (Clearing the
-# flag of a package that does not have it changes nothing.)
+# A package set is vital: pkg removes it only once it is not. pkg set does
+# not follow --rootdir, so it is pointed at ROOT's package database itself.
+# (Clearing the flag of a package that does not have it changes nothing.)
 for name in $want; do
-    p set -y -v 0 "$name"
+    pkg -o PKG_DBDIR="$root/var/db/pkg" set -y -v 0 "$name" >/dev/null
 done
 
+# plan: what pkg would remove, of $want; sets $plan and $removed.
+plan() {
+    # shellcheck disable=SC2086
+    plan=$(p delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
+    removed=$(echo "$plan" | awk '/to be REMOVED/ { p = 1; next } p && /^[[:space:]]+[^[:space:]]+:/ { n = $1; sub(":", "", n); print n; next } p && /^[^[:space:]]/ { p = 0 }' | sort)
+}
+plan
+# Still held as vital: a set has no files and nothing depends on it, so -f,
+# which pkg takes for a vital package, removes it alone.
+if echo "$plan" | grep -q '(vital)'; then
+    for name in $want; do
+        case "$name" in
+            FreeBSD-set-*)
+                [ -z "$(p query '%rn' "$name")" ] || continue
+                p delete -f -y "$name"
+                echo "maia: removed $name with -f: pkg held it as vital"
+                want=$(echo " $want " | sed "s/ $name / /; s/^ //; s/ $//")
+                ;;
+        esac
+    done
+    plan
+fi
+
 # What pkg would remove is the list, and nothing more.
-# shellcheck disable=SC2086
-plan=$(p delete -n -y $want 2>&1) || { echo "$plan"; die "pkg cannot remove these"; }
-removed=$(echo "$plan" | awk '/to be REMOVED/ { p = 1; next } p && /^[[:space:]]+[^[:space:]]+:/ { n = $1; sub(":", "", n); print n; next } p && /^[^[:space:]]/ { p = 0 }' | sort)
 extra=$(echo "$removed" | grep -v -x -F "$(echo "$want" | tr ' ' '\n')" || true)
 left=$(echo "$want" | tr ' ' '\n' | grep -v -x -F "$removed" || true)
 if [ -n "$extra" ] || [ -n "$left" ]; then
