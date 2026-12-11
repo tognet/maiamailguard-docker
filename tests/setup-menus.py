@@ -110,9 +110,16 @@ def drive(command, steps, seconds=20):
             missing = text
             break
         seen = at + len(text)
-        # Esc alone is told from the start of a key sequence by the pause
-        # after it, so it is sent by itself.
-        time.sleep(0.2)
+        # The box may still be drawing, and not yet reading keys, when its
+        # title is there: wait until the screen has been still for a moment.
+        # (Esc alone is also told from the start of a key sequence by the
+        # pause after it.)
+        settle = time.time() + 5
+        while open_ and time.time() < settle:
+            before = len(stream)
+            read_some(0.3)
+            if len(stream) == before:
+                break
         os.write(fd, keys.encode())
     end = time.time() + seconds
     status = None
@@ -130,6 +137,11 @@ def drive(command, steps, seconds=20):
         if not open_:
             time.sleep(0.1)
     if status is None:
+        if missing:
+            # What is still running, and the last of what was written as it
+            # came, for a screen that never came.
+            os.system("ps -ax -o pid,ppid,stat,args | grep -e maia-setup -e bsddialog -e whiptail | grep -v grep")
+            print("raw output, last part:", repr(stream[-1200:]))
         os.kill(pid, 9)
         os.waitpid(pid, 0)
     os.close(fd)
