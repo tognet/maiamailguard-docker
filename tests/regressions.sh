@@ -1667,8 +1667,16 @@ CONF
                 'import socket; socket.create_connection(("rspamd.test", 11333), 2).close()' 2>/dev/null
         }
         # rspamd_send OPTION...: a message for the administrator, handed to
-        # this filter; prints send-mail.py's answer.
-        rspamd_send() { docker exec "$sink" python /send-mail.py --host "$scan_rspamd" --to "$admin" "$@" 2>&1 || true; }
+        # this filter; prints send-mail.py's answer. The clean messages come
+        # from a sender of their own, and the spam from another (--from):
+        # SpamAssassin's sender reputation (TxRep) would otherwise pull a
+        # clean message's score up to that of the spam sent before it, from
+        # here or from the tests before these, and quarantine it.
+        rspamd_send() {
+            docker exec "$sink" python /send-mail.py --host "$scan_rspamd" --to "$admin" \
+                --from rspamd-test@clean.example "$@" 2>&1 || true
+        }
+        echo "DELETE FROM txrep;" | sql
         # rspamd_logged PATTERN: the filter's log has a line that matches.
         rspamd_logged() { docker logs "$scan_rspamd" 2>&1 | grep -q -E -- "$1"; }
         # rspamd_failures: how many times the log says rspamd gave no answer.
@@ -1706,7 +1714,7 @@ CONF
             seen=$(stub_saw "$subject")
             if grep -q -F '"path": "/checkv2"' <<<"$seen" && grep -q -F '"ip": "192.0.2.7"' <<<"$seen" \
                && grep -q -F '"helo": "client.example"' <<<"$seen" && grep -q -F '"hostname": "host.client.example"' <<<"$seen" \
-               && grep -q -F '"from": "sender@example.net"' <<<"$seen" && grep -q -F "\"rcpt\": [\"$admin\"]" <<<"$seen"; then
+               && grep -q -F '"from": "rspamd-test@clean.example"' <<<"$seen" && grep -q -F "\"rcpt\": [\"$admin\"]" <<<"$seen"; then
                 ok "rspamd is told the client's address, HELO name and host name, the sender and the recipient"
             else
                 fail "what rspamd was told about the SMTP session: ${seen:-nothing}"
@@ -1733,7 +1741,7 @@ CONF
             # SpamAssassin's spam; rspamd finds nothing: quarantined. The
             # log line names the quarantine item.
             subject="Maia regression rspamd spam score=-2.5"
-            answer=$(rspamd_send --kind spam --subject "$subject")
+            answer=$(rspamd_send --kind spam --from rspamd-spam@spam.example --subject "$subject")
             spam_id=$(echo "SELECT id FROM maia_mail WHERE subject = '$subject';" | sql | tr -d '[:space:]')
             if grep -q '^answer: 2' <<<"$answer" && [ "$(quarantined "$subject" "'S'")" = 1 ] && ! sink_subject "$subject" \
                && wait_until 10 rspamd_logged "rspamd-compare: mail_id=$spam_id sa=[0-9]{3,}[0-9.]* rspamd=-2\\.50/15\\.00 action=\"no action\""; then
@@ -1831,6 +1839,8 @@ CONF
             docker logs "$rspamd_stub" 2>&1 | tail -n 5
         fi
         docker rm -f -v "$scan_rspamd" "$rspamd_stub" >/dev/null 2>&1 || true
+        # What TxRep noted of these senders is forgotten again, as above.
+        echo "DELETE FROM txrep;" | sql
         docker run --rm -v "$rspamd_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$rspamd_dir" 2>/dev/null || true
     else
