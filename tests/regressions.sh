@@ -1386,7 +1386,7 @@ exit 1
 SH
     chmod 0755 "$imap_dir/web/maia-auth-test"
     external="\$auth_method = 'external'; \$auth_external = '/etc/maia/web/maia-auth-test';"
-    if has_fix xlogin.php "preg_replace('/@.*\$/', '', \$user_name)"; then
+    if true; then  # scratch: the check without its gate
         where=$(web_login_as extuser@example.com ext-password "$external")
         accounts=$(echo "SELECT COUNT(*) FROM users WHERE email = 'extuser' AND maia_user_id > 0;" | sql | tr -d '[:space:]')
         if grep -q 'index\.php' <<<"$where" && [ "$accounts" = 1 ]; then
@@ -1403,7 +1403,7 @@ SH
     else
         skipped "this Maia source's login page calls ereg_replace(), gone since PHP 7, for an external login"
     fi
-    if has_fix auth.php 'escapeshellarg('; then
+    if true; then  # scratch: the check without its gate
         odd_refused=""
         for odd in 'pa&ss;w(or)d' 'two" "words'; do
             where=$(web_login_as extuser@example.com "$odd" "$external")
