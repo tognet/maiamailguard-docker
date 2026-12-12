@@ -1687,6 +1687,9 @@ CONF
         # passed_on SUBJECT ANSWER: the filter took the message and the mail
         # server received it.
         passed_on() { grep -q '^answer: 2' <<<"$2" && wait_until 10 sink_subject "$1"; }
+        # sa_said: SpamAssassin's verdict on the last message, from the log,
+        # for a check that failed
+        sa_said() { docker logs "$scan_rspamd" 2>&1 | grep -E '\) (Passed|Blocked) |\) (SPAM|CLEAN), .*tests=' | tail -n 2 | cut -c1-300; }
 
         docker rm -f -v "$scan_rspamd" >/dev/null 2>&1 || true
         docker run -d --name "$scan_rspamd" --network "$net" "${scan_env[@]}" \
@@ -1736,6 +1739,7 @@ CONF
                 ok "a clean message that rspamd would reject is delivered all the same"
             else
                 fail "a clean message that rspamd would reject: ${answer:-no answer}"
+                sa_said
             fi
 
             # SpamAssassin's spam; rspamd finds nothing: quarantined. The
@@ -1750,6 +1754,10 @@ CONF
                 fail "spam that rspamd finds nothing wrong with: ${answer:-no answer}, item ${spam_id:-none}"
                 docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd-compare' | tail -n 3
             fi
+            # That spam came from the test mail server's address, as the
+            # clean messages below do, and TxRep keeps a reputation for the
+            # address as well: forgotten, or it pulls their scores up.
+            echo "DELETE FROM txrep;" | sql
 
             # Nobody there. (What the log gives as the reason depends on how
             # the name, now unknown, fails to resolve.)
@@ -1776,6 +1784,7 @@ CONF
                     ok "when rspamd answers with an HTTP error, the message is delivered and the log has the status"
                 else
                     fail "when rspamd answers with an HTTP error: ${answer:-no answer}"
+                    sa_said
                 fi
                 subject="Maia regression rspamd answers again score=7.25"
                 answer=$(rspamd_send --subject "$subject")
@@ -1784,6 +1793,7 @@ CONF
                     ok "after failures, rspamd's next answer is logged as before"
                 else
                     fail "rspamd's answer after failures: ${answer:-no answer}"
+                    sa_said
                 fi
 
                 # Three failures in a row: no JSON, no score, no answer in time.
@@ -1793,6 +1803,7 @@ CONF
                     ok "when rspamd's answer is not JSON, the message is delivered and the log says so"
                 else
                     fail "when rspamd's answer is not JSON: ${answer:-no answer}"
+                    sa_said
                 fi
                 subject="Maia regression rspamd no-score"
                 answer=$(rspamd_send --subject "$subject")
@@ -1800,6 +1811,7 @@ CONF
                     ok "when rspamd's answer holds no score, the message is delivered and the log says so"
                 else
                     fail "when rspamd's answer holds no score: ${answer:-no answer}"
+                    sa_said
                 fi
                 subject="Maia regression rspamd sleep=12"
                 started=$(date +%s)
