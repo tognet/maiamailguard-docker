@@ -1678,7 +1678,12 @@ CONF
         }
         echo "DELETE FROM txrep;" | sql
         # rspamd_logged PATTERN: the filter's log has a line that matches.
-        rspamd_logged() { docker logs "$scan_rspamd" 2>&1 | grep -q -E -- "$1"; }
+        # log_has CONTAINER PATTERN: the container's log has a line that
+        # matches. (Read into a variable first: with pipefail, a grep -q that
+        # stops at the first match can fail the pipeline while docker logs is
+        # still writing.)
+        log_has() { local log; log=$(docker logs "$1" 2>&1) || true; grep -q -E -- "$2" <<<"$log"; }
+        rspamd_logged() { log_has "$scan_rspamd" "$1"; }
         # rspamd_failures: how many times the log says rspamd gave no answer.
         rspamd_failures() { docker logs "$scan_rspamd" 2>&1 | grep -c -F 'rspamd-compare: rspamd was asked and gave no usable answer' || true; }
         # stub_saw SUBJECT: what the stand-in noted of the request about that
@@ -1962,7 +1967,7 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
             fi
 
             # None of it may count as trouble with a message.
-            if docker logs "$scan_rspamd" 2>&1 | grep -q -F 'TROUBLE'; then
+            if log_has "$scan_rspamd" 'TROUBLE'; then
                 fail "maiad reported trouble with a message while rspamd was asked as well"
                 docker logs "$scan_rspamd" 2>&1 | grep -F 'TROUBLE' | tail -n 3
             else
@@ -2066,15 +2071,15 @@ if [ "$kind" = maia-database ]; then
                 answer=$(docker exec "$sink" python /send-mail.py --host "$scan_rspamd" --to "$admin" \
                     --from rspamd-test@clean.example --subject "$subject" \
                     --xforward "ADDR=192.0.2.7 HELO=client.example NAME=host.client.example" 2>&1 || true)
-                real_line() { docker logs "$scan_rspamd" 2>&1 | grep -q -E 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=-?[0-9.]+/15\.00 action="[a-z ]+" time=[0-9.]+s$'; }
+                real_line() { log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=-?[0-9.]+/15\.00 action="[a-z ]+" time=[0-9.]+s$'; }
                 if grep -q '^answer: 2' <<<"$answer" && wait_until 20 real_line \
-                   && docker logs "$scan_rspamd" 2>&1 | grep -q 'rspamd-compare: mail_id=[0-9]* symbols=[A-Z]'; then
+                   && log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ symbols=[A-Z]'; then
                     ok "maia-scan, given MAIA_RSPAMD_URL, has rspamd's real score and symbols in its log beside SpamAssassin's score"
                 else
                     fail "maia-scan with MAIA_RSPAMD_URL: ${answer:-no answer}"
                     docker logs "$scan_rspamd" 2>&1 | grep -E 'rspamd|SpamControl' | tail -n 4
                 fi
-                if wait_until 10 sh -c "docker logs '$rspamd_real' 2>&1 | grep -q 'ip: 192.0.2.7'"; then
+                if wait_until 10 log_has "$rspamd_real" 'ip: 192\.0\.2\.7'; then
                     ok "rspamd logs the message to the container log, with the client's address maiad passed on"
                 else
                     fail "rspamd's log has no line for the message from 192.0.2.7"
