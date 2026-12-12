@@ -1420,6 +1420,21 @@ else
     skipped "this Maia source's Admin > Languages and Virus Aliases stop with PHP errors"
 fi
 
+# The Czech and Latvian names in the schema's list of languages had a
+# control character (U+009A, a Windows-1252 byte converted as if it were
+# Latin-1) where "š" belongs. A new install's database has them right.
+if docker exec "$web" grep -q -F 'Latvie&#x0161;u' /usr/share/maia/schema/maia-mysql.sql 2>/dev/null; then
+    lang_names=$(echo "SELECT CONCAT(abbreviation, '=', language_name, ';') FROM maia_languages
+                       WHERE abbreviation IN ('cs', 'lv') ORDER BY abbreviation;" | sql | tr -d '\n')
+    if [ "$lang_names" = "cs=&#x010C;e&#x0161;tina;lv=Latvie&#x0161;u;" ]; then
+        ok "a new install names Czech and Latvian with the right letters"
+    else
+        fail "the Czech and Latvian names in a new install: '$lang_names'"
+    fi
+else
+    skipped "this Maia source's schema has a control character in the Czech and Latvian names"
+fi
+
 # The Welcome page names the protection level in use: one of the four presets,
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
