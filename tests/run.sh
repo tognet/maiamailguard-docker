@@ -664,7 +664,7 @@ if [ "$kind" = maia-database ]; then
     docker rm -f -v "$web2" >/dev/null 2>&1 || true
 fi
 
-for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/smtp.php; do
+for denied in config.php.dist themes/common/templates/login.tpl locale/en/smtp.php; do
     got=$(status "$base/mail/$denied")
     case "$got" in
         403*) ok "/mail/$denied is not served" ;;
@@ -854,7 +854,7 @@ fi
 # has neither, and those checks are then left out.
 has_text_part=0; has_confirm_page=0
 if docker exec "$web" test -f /var/lib/maia/templates/digest-text.tpl; then has_text_part=1; fi
-if docker exec "$web" test -f /var/www/maia/themes/ocean_surf/templates/digest-confirm.tpl; then has_confirm_page=1; fi
+if docker exec "$web" sh -c 'test -f /var/www/maia/themes/common/templates/digest-confirm.tpl || test -f /var/www/maia/themes/ocean_surf/templates/digest-confirm.tpl'; then has_confirm_page=1; fi
 
 # The digest has a plain-text part in front of the HTML one, and the text
 # part carries the links.

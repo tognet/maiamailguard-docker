@@ -1644,6 +1644,72 @@ else
 fi
 wblist_remove "*@$wb_domain"
 
+# A language code from outside: pages load the files of the language they
+# are given. login.php?lang=.. (or any code Maia lacks) stopped with an
+# error, and so did logging in with such a code (with a longer one, every
+# page after it). A code sent to Settings was kept for the account, and all
+# its pages stopped. A code Maia lacks now gives the default language, and
+# Settings keeps only a language Maia has. Also: the first-run setup page
+# (internal-init.php) sent everyone to /maia/index.php wherever Maia is, and
+# a digest's confirm-all link logged a PHP warning in the login page.
+if has_fix maia_db/util.php 'function language_or_default'; then
+    lc_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    lc_errors_before=$(lc_errors)
+    lc_bad=""
+    for lc_query in 'lang=..' 'prevlang=..' 'lang=zz' 'lang=%2e%2e'; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' "$base/hosted-mail/login.php?$lc_query" || true)
+        [ "$code" = 200 ] || lc_bad="$lc_bad login.php?$lc_query (HTTP $code);"
+    done
+    for lc_sent in '..' '../x'; do
+        lc_jar=$(mktemp)
+        code=$(curl -s -o /dev/null -w '%{http_code}' -c "$lc_jar" -b "$lc_jar" \
+                   -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                   --data-urlencode "language=$lc_sent" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true)
+        page=$(curl -s -w '\n%{http_code}' -b "$lc_jar" "$base/hosted-mail/welcome.php" || true)
+        if [ "$code" != 302 ] || [ "$(tail -n 1 <<<"$page")" != 200 ] || ! grep -q '<html lang="en"' <<<"$page"; then
+            lc_bad="$lc_bad logging in with language '$lc_sent' (HTTP $code, then the Welcome page HTTP $(tail -n 1 <<<"$page"));"
+        fi
+        rm -f "$lc_jar"
+    done
+    lc_was=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/settings.php" | grep -o 'name="ufid" value="[^"]*"' \
+                  | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    lc_settings() {
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$lc_ufid" -d 'update_misc=1' \
+            --data-urlencode "language=$1" "$base/hosted-mail/xsettings.php" || true
+    }
+    code=$(lc_settings '../x')
+    lc_kept=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_after=$(curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" "$base/hosted-mail/welcome.php" || true)
+    if [ "$lc_kept" != "$lc_was" ] || [ "$lc_after" != 200 ]; then
+        lc_bad="$lc_bad Settings with language '../x' (HTTP $code, kept '$lc_kept', then the Welcome page HTTP $lc_after);"
+    fi
+    echo "UPDATE maia_users SET language = '$lc_was' WHERE id = $admin_id;" | sql
+    lc_settings "$lc_was" >/dev/null
+    lc_init=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
+    case "$lc_init" in
+        */hosted-mail/index.php) ;;
+        *) lc_bad="$lc_bad internal-init.php sends to '$lc_init';" ;;
+    esac
+    lc_token=$(printf 'regression-confirm-all%042d' 0)
+    echo "INSERT INTO maia_tokens (token_system, token, data, expires) VALUES ('digest', '$lc_token', '$admin_id', '2099-01-01 00:00:00');" | sql
+    lc_jar=$(mktemp)
+    page=$(curl -s -L -c "$lc_jar" -b "$lc_jar" \
+               "$base/hosted-mail/confirm.php?id=$admin_id&euid=$admin_id&ts=2099-01-01%2000%3A00%3A00&token=$lc_token&report_spam=true" || true)
+    grep -q 'name="digestconfirm"' <<<"$page" || lc_bad="$lc_bad a confirm-all link did not show its form;"
+    rm -f "$lc_jar"
+    echo "DELETE FROM maia_tokens WHERE token = '$lc_token';" | sql
+    lc_errors_after=$(lc_errors)
+    if [ -z "$lc_bad" ] && [ "$lc_errors_after" = "$lc_errors_before" ]; then
+        ok "a language code Maia lacks (in the address, the login form or Settings) gives the default language, the setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+    else
+        fail "language codes, setup page, confirm-all link:$lc_bad PHP warnings or errors $((lc_errors_after - lc_errors_before))"
+        docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 5
+    fi
+else
+    skipped "this Maia source loads the files of any language code it is given (login.php?lang=.. stops with an error)"
+fi
+
 # The legacy themes: Ocean Surf and Desert Sand as they were before the web
 # interface was redesigned, kept as themes of their own (ocean_surf_legacy,
 # desert_sand_legacy). A new install has them; an account that chooses one

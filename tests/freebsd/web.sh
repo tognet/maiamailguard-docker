@@ -324,7 +324,7 @@ podman rm -f -v web2 >/dev/null 2>&1
 
 # --- 5 ------------------------------------------------------------------------------------
 note "5. What is never served; admin/configtest.php"
-for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/smtp.php; do
+for denied in config.php.dist themes/common/templates/login.tpl locale/en/smtp.php; do
     got=$(status "$base/mail/$denied")
     case "$got" in
         403*) ok "/mail/$denied is not served" ;;
