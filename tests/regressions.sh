@@ -1191,6 +1191,89 @@ if has_fix list-cache.php 'mail_list_types()'; then
 else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
+
+# Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
+# queries were written for the old database library), so a theme could be
+# neither added nor removed there. Install now takes the plain name of a
+# folder under themes/ that holds a "name" file, and nothing else; Uninstall
+# moves the accounts on a theme to the default theme and never removes the
+# default one. Two folders are put into the web container for it, one with a
+# "name" file and one without.
+if has_fix xadminthemes.php 'SELECT id FROM maia_themes WHERE path = ?'; then
+    docker exec "$web" sh -c 'cd /var/www/maia/themes && mkdir -p maia_test_theme maia_test_noname \
+                              && printf "Maia Test Theme\nsecond line\n" > maia_test_theme/name'
+    themes_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminthemes.php" | grep -o 'name="ufid" value="[^"]*"' \
+                      | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    # theme_post FIELD...: the form sent to the page; prints the status of the answer
+    theme_post() {
+        local args=() field
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$themes_ufid" "${args[@]}" \
+            "$base/hosted-mail/xadminthemes.php" || true
+    }
+    # theme_rows: the themes installed besides the two Maia comes with, as "name=path;"
+    theme_rows() {
+        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes WHERE path NOT IN ('ocean_surf', 'desert_sand') ORDER BY id;" \
+            | sql | tr -d '\n'
+    }
+    theme_count() { echo "SELECT COUNT(*) FROM maia_themes;" | sql | tr -d '[:space:]'; }
+    themes_before=$(theme_count)
+    default_theme=$(echo "SELECT theme_id FROM maia_users WHERE user_name = '@.';" | sql | tr -d '[:space:]')
+    other_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+
+    install_code=$(theme_post "install=Install" "theme=maia_test_theme")
+    install_rows=$(theme_rows)
+    again_code=$(theme_post "install=Install" "theme=maia_test_theme")
+    again_rows=$(theme_rows)
+    if [ "$install_code" = 302 ] && [ "$install_rows" = "Maia Test Theme=maia_test_theme;" ] \
+            && [ "$again_code" = 302 ] && [ "$again_rows" = "$install_rows" ]; then
+        ok "Admin > Themes installs a theme folder under the first line of its name file, and only once"
+    else
+        fail "installing a theme: HTTP $install_code, themes '$install_rows'; a second time: HTTP $again_code, themes '$again_rows'"
+    fi
+
+    refused=""
+    for odd_theme in maia_test_noname common ../themes/maia_test_theme maia_test_theme/ no_such_theme ""; do
+        code=$(theme_post "install=Install" "theme=$odd_theme")
+        [ "$code" = 302 ] && [ "$(theme_rows)" = "$install_rows" ] || refused="$refused '$odd_theme' (HTTP $code, themes '$(theme_rows)');"
+    done
+    code=$(theme_post "install=Install" "theme[]=maia_test_theme")
+    [ "$code" = 302 ] && [ "$(theme_rows)" = "$install_rows" ] || refused="$refused a list of names (HTTP $code);"
+    if [ -z "$refused" ]; then
+        ok "it installs nothing for a folder without a name file, the shared folder, a path, a folder that is not there, or no name"
+    else
+        fail "installing what is not a theme:$refused"
+    fi
+
+    new_theme=$(echo "SELECT id FROM maia_themes WHERE path = 'maia_test_theme';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET theme_id = ${new_theme:-0} WHERE id = $other_id;" | sql
+    nothing_code=$(theme_post "uninstall=Uninstall")
+    odd_code=$(theme_post "uninstall=Uninstall" "themes[]=abc" "themes[]=${new_theme:-0} OR 1=1")
+    default_code=$(theme_post "uninstall=Uninstall" "themes[]=$default_theme" "themes[]=${new_theme:-0}")
+    kept_rows=$(theme_rows) kept_count=$(theme_count)
+    if [ "$nothing_code$odd_code$default_code" = 302302302 ] && [ "$kept_rows" = "$install_rows" ] \
+            && [ "$kept_count" = $((themes_before + 1)) ]; then
+        ok "Uninstall removes nothing with no theme ticked, with something that is not a theme's number, or when the default theme is among those ticked"
+    else
+        fail "uninstalling nothing, a non-number, and the default theme: HTTP $nothing_code $odd_code $default_code; themes '$kept_rows', $kept_count in all (were $themes_before)"
+    fi
+    uninstall_code=$(theme_post "uninstall=Uninstall" "themes[]=${new_theme:-0}")
+    moved_to=$(echo "SELECT theme_id FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    if [ "$uninstall_code" = 302 ] && [ -z "$(theme_rows)" ] && [ "$(theme_count)" = "$themes_before" ] \
+            && [ "$moved_to" = "$default_theme" ]; then
+        ok "Uninstall removes the theme and moves the account that used it to the default theme"
+    else
+        fail "uninstalling the theme: HTTP $uninstall_code, themes '$(theme_rows)', the account on it now has theme ${moved_to:-none} (default $default_theme)"
+    fi
+    # Back as it was.
+    docker exec "$web" sh -c 'cd /var/www/maia/themes && rm -rf maia_test_theme maia_test_noname'
+    sql <<SQL
+DELETE FROM maia_themes WHERE path LIKE 'maia_test%';
+UPDATE maia_users SET theme_id = ${other_theme:-$default_theme} WHERE id = $other_id;
+SQL
+else
+    skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
+fi
 rm -f "$list_jar"
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
