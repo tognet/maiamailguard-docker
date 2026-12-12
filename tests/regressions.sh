@@ -1439,6 +1439,46 @@ else
     skipped "this Maia source's Admin > Languages and Virus Aliases stop with PHP errors"
 fi
 
+# Admin > System Configuration: a setting the database would refuse (an
+# empty or too large number, too long a text) stopped the save with an error
+# (HTTP 500), and nothing was saved. Now nothing is saved and the page comes
+# back with the wrong settings marked; a save that sends only some settings
+# changes those and keeps the rest; values no form offers are refused.
+if has_fix xadminsystem.php 'adminsystem_invalid'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    sys_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -o 'name="ufid" value="[^"]*"' \
+                   | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    sys_post() {
+        local args=() field
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$sys_ufid" "${args[@]}" \
+            "$base/hosted-mail/xadminsystem.php" || true
+    }
+    sys_now() { echo "SELECT CONCAT(size_limit, '|', expiry_period, '|', smtp_port, '|', banner_title, '|', oversize_policy, '|', currency_label)
+                       FROM maia_config WHERE id = 0;" | sql | tr -d '\n'; }
+    sys_was=$(sys_now)
+    errors_before=$(web_errors)
+    bad_code=$(sys_post "size_limit=" "expiry_period=12" "smtp_port=70000" "currency_label=XXXXXXXXXXXXXXXXXXXX")
+    after_bad=$(sys_now)
+    marked=$(curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -c 'aria-invalid="true"' || true)
+    part_code=$(sys_post "banner_title=Maia Test Banner")
+    after_part=$(sys_now)
+    odd_code=$(sys_post "oversize_policy=X" "use_icons=maybe" "expiry_period=13")
+    after_odd=$(sys_now)
+    errors_after=$(web_errors)
+    want_part=$(printf '%s' "$sys_was" | awk -F'|' -v OFS='|' '{ $4 = "Maia Test Banner"; print }')
+    if [ "$bad_code$part_code$odd_code" = 302302302 ] && [ "$after_bad" = "$sys_was" ] && [ "${marked:-0}" -ge 3 ] \
+            && [ "$after_part" = "$want_part" ] && [ "$after_odd" = "$want_part" ] && [ "$errors_after" = "$errors_before" ]; then
+        ok "Admin > System Configuration saves nothing when a setting is wrong (and marks it), saves only what is sent, and logs no PHP errors"
+    else
+        fail "System Configuration: wrong values HTTP $bad_code (stored '$after_bad', was '$sys_was', $marked marked); only the banner HTTP $part_code ('$after_part'); values no form offers HTTP $odd_code ('$after_odd'); PHP errors $((errors_after - errors_before))"
+    fi
+    banner_was=$(printf '%s' "$sys_was" | cut -d'|' -f4)
+    sys_post "banner_title=$banner_was" >/dev/null
+else
+    skipped "this Maia source's Admin > System Configuration stops with an error when a setting is wrong"
+fi
+
 # The Welcome page names the protection level in use: one of the four presets,
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
