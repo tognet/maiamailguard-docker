@@ -1024,6 +1024,66 @@ if ! grep -q -F '<i>mallory</i>' <<<"$view_page"; then
 else
     fail "markup in the envelope sender reaches the message viewer as markup"
 fi
+
+# A quarantine list comes a page at a time: as many items as the account's
+# "items per page" setting says, with links to the other pages. (Every item
+# came out on one page, whatever the setting.) Five items at two to a page
+# are two, two and one, each item on one page only, though all five arrived
+# in the same second and so sort alike; a page number past the end gives the
+# last page; and a list with nothing in it goes to the Welcome page, as it
+# did before the lists stopped counting their items.
+# (the bad-header items earlier tests left are set aside meanwhile, as type
+# 'Q', which Maia does not use)
+if has_fix maia_db/util.php '" OFFSET "'; then
+    echo "UPDATE maia_mail_recipients SET type = 'Q' WHERE recipient_id = $admin_id AND type = 'B';" | sql
+    empty_list=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
+        "$base/hosted-mail/list-cache.php?cache_type=header" || true)
+    paging_ids=""
+    for n in 1 2 3 4 5; do
+        paging_ids="$paging_ids $(put_item "Maia regression paging $n" paging@example.net 300 0 x B "$admin_id")"
+    done
+    paging_ids=$({ tr ' ' '\n' <<<"$paging_ids" | grep . | sort -n | tr '\n' ' '; } || true)
+    echo "UPDATE maia_users SET items_per_page = 2 WHERE id = $admin_id;" | sql
+    # page_rows PAGE: the ids of the items the page lists, in order of id
+    page_rows() { { grep -o 'id="row_[0-9]*"' <<<"$1" | tr -dc '0-9\n' | sort -n | tr '\n' ' '; } || true; }
+    page1=$(list_page header)
+    page3=$(list_page 'header&pageID=3')
+    rows1=$(page_rows "$page1")
+    rows2=$(page_rows "$(list_page 'header&pageID=2')")
+    rows3=$(page_rows "$page3")
+    rows9=$(page_rows "$(list_page 'header&pageID=9')")
+    # Back as it was (500 to a page: what the tests above set).
+    sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia regression paging %');
+DELETE FROM maia_mail WHERE subject LIKE 'Maia regression paging %';
+UPDATE maia_mail_recipients SET type = 'B' WHERE recipient_id = $admin_id AND type = 'Q';
+UPDATE maia_users SET items_per_page = 500 WHERE id = $admin_id;
+SQL
+    all_rows=$({ tr ' ' '\n' <<<"$rows1$rows2$rows3" | grep . | sort -n | tr '\n' ' '; } || true)
+    if [ "$(wc -w <<<"$rows1")" = 2 ] && [ "$(wc -w <<<"$rows2")" = 2 ] && [ "$(wc -w <<<"$rows3")" = 1 ] \
+            && [ "$all_rows" = "$paging_ids" ]; then
+        ok "a quarantine list of five items at two to a page comes as pages of two, two and one, each item once"
+    else
+        fail "five items at two to a page: page 1 lists ${rows1:-nothing}, page 2 ${rows2:-nothing}, page 3 ${rows3:-nothing}; the items are $paging_ids"
+    fi
+    if grep -q 'pageID=2' <<<"$page1" && grep -q 'pageID=3' <<<"$page1" && grep -q 'pageID=1' <<<"$page3" \
+            && ! grep -q 'pageID=4' <<<"$page1"; then
+        ok "its first page links to pages 2 and 3 and no further, and its last page back to page 1"
+    else
+        fail "the list's page links: on page 1 $({ grep -o 'pageID=[0-9]*' <<<"$page1" | sort -u | tr '\n' ' '; } || true), on page 3 $({ grep -o 'pageID=[0-9]*' <<<"$page3" | sort -u | tr '\n' ' '; } || true)"
+    fi
+    if [ -n "$rows3" ] && [ "$rows9" = "$rows3" ]; then
+        ok "a page number past the end gives the last page"
+    else
+        fail "page 9 of 3 lists ${rows9:-nothing}; the last page lists ${rows3:-nothing}"
+    fi
+    case "$empty_list" in
+        "302 "*/hosted-mail/welcome.php*) ok "a list with nothing in it goes to the Welcome page" ;;
+        *) fail "a list with nothing in it answered: $empty_list" ;;
+    esac
+else
+    skipped "this Maia source's quarantine lists show every item on one page"
+fi
 rm -f "$list_jar"
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
