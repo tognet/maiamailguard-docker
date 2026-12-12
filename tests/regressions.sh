@@ -1637,9 +1637,10 @@ fi
 # the way SpamAssassin's score sends it.
 #
 # A filter of its own asks tests/rspamd-stub.py, known to it as rspamd.test,
-# which answers as the Subject of each message tells it to. The filter has one
-# maiad process, so that failures in a row are counted in one place, and waits
-# 3 seconds for an answer.
+# which answers as the Subject of each message tells it to. The filter waits
+# 3 seconds for an answer. It has maiad's usual number of processes, each of
+# which makes way for a new one after ten messages: the failures in a row
+# are counted for all of them together.
 #
 # The database only gives the item's number for the log line: one run with
 # MariaDB and one with PostgreSQL is enough.
@@ -1682,7 +1683,6 @@ CONF
         docker rm -f -v "$scan_rspamd" >/dev/null 2>&1 || true
         docker run -d --name "$scan_rspamd" --network "$net" "${scan_env[@]}" \
             -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
-            -e MAIA_SCAN_PROCESSES=1 \
             -v "$rspamd_dir/scan:/etc/maia/scan" "$SCAN_IMAGE" >/dev/null
         if start_rspamd_stub && wait_for_scan "$scan_rspamd"; then
             if rspamd_logged 'SpamControl: rspamd at http://rspamd\.test:11333/checkv2 is asked about each message as well, for comparison only'; then
