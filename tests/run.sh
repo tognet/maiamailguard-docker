@@ -3082,6 +3082,157 @@ if [ "$failures" -gt 0 ] || [ "$scan_up" != 1 ]; then
     docker logs "$scan" 2>&1 | tail -n 80
 fi
 
+# --- rows which point at nothing: --check-data and --repair-data --------------------
+# Nothing in the database keeps its ids valid, so a row deleted by hand leaves
+# others pointing at nothing. The web interface then refuses a login with
+# "Possible case mixup rejected" when an account was deleted by hand and added
+# again. maiadbtool.pl --check-data lists such rows and what --repair-data
+# does about them; --repair-data makes those repairs. Accounts, addresses and
+# policies with ids from 920001 are made here, each broken the way a hand-made
+# change breaks it. Earlier tests may leave repairs of their own (the
+# statistics history of an account deleted in the web interface): the checks
+# below look at these rows only, apart from the last, after the repair.
+note "rows which point at nothing: maiadbtool.pl --check-data and --repair-data"
+if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'check-data' /var/lib/maia/scripts/maiadbtool.pl; then
+    skipped "this Maia source's maiadbtool.pl has no --check-data, so rows which point at nothing are not tested"
+else
+    data_pw=data-test-pw
+    data_value() { echo "$1" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+    # data_login ADDRESS: ok, or the message the login page shows
+    data_login() {
+        local jar page
+        jar=$(mktemp)
+        page=$(curl -s -c "$jar" -b "$jar" -w '\n%{redirect_url}' -d "username=$1" --data-urlencode "pwd=$data_pw" \
+                   -d 'super=' -d 'offset=0' -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' \
+                   "$base/hosted-mail/xlogin.php")
+        rm -f "$jar"
+        case "$(tail -n 1 <<<"$page")" in
+            *index.php*) echo ok ;;
+            *) sed 's/<[^>]*>/\n/g' <<<"$page" | grep -m 1 -E 'Login for user' | tr -s ' ' ;;
+        esac
+    }
+    # Every row made here, to see whether the check changed any.
+    data_rows() {
+        data_value "SELECT (SELECT COUNT(*) FROM maia_users WHERE id BETWEEN 920001 AND 920006)
+                         + (SELECT COUNT(*) FROM users WHERE id BETWEEN 920001 AND 920007)
+                         + (SELECT COUNT(*) FROM policy WHERE policy_name LIKE 'data-%')
+                         + (SELECT COUNT(*) FROM wblist WHERE rid = 920001)
+                         + (SELECT COUNT(*) FROM maia_mail_recipients WHERE recipient_id = 920001)
+                         + (SELECT COUNT(*) FROM maia_stats WHERE user_id = 920001),
+                         (SELECT SUM(maia_user_id + policy_id) FROM users WHERE id BETWEEN 920001 AND 920007);"
+    }
+    sql <<SQL
+INSERT INTO policy (policy_name) VALUES ('data-plain@example.com'), ('data-gone@example.com'),
+  ('data-policy@example.com'), ('data-named@example.com'), ('data-named2@example.com');
+INSERT INTO mailaddr (id, email) VALUES (920001, 'data-sender@example.com');
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id) VALUES
+  (920001, 7, (SELECT id FROM policy WHERE policy_name = 'data-plain@example.com'), 'data-plain@example.com', 920001, 0),
+  (920003, 7, (SELECT id FROM policy WHERE policy_name = 'data-gone@example.com'), 'data-gone@example.com', 920003, 0),
+  (920005, 7, 999999999, 'data-policy@example.com', 920005, 0),
+  (920006, 7, (SELECT id FROM policy WHERE policy_name = 'data-named2@example.com'), 'data-named2@example.com', 920006, 0),
+  (920007, 7, (SELECT id FROM policy WHERE policy_name = 'data-named@example.com'), 'data-named@example.com', 920005, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id, password) VALUES
+  (920001, 'data-plain@example.com', 920001, MD5('$data_pw')),
+  (920004, 'data-shell@example.com', 920099, NULL),
+  (920005, 'data-policy@example.com', 920005, NULL),
+  (920006, 'data-named@example.com', 920006, NULL);
+INSERT INTO maia_stats (user_id) VALUES (920001);
+INSERT INTO wblist (rid, sid, wb) VALUES (920001, 920001, 'B');
+INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token) VALUES (920001, 920001, 'S', 'data-920001');
+SQL
+    # Rows put in with ids of their own leave PostgreSQL's sequences behind,
+    # which --check-layout reports, and --check-data then waits for: moved on
+    # here, as --upgrade-layout would.
+    if [ "$db_type" = pgsql ]; then
+        for data_table in users maia_users mailaddr; do
+            echo "SELECT setval(pg_get_serial_sequence('$data_table', 'id'), (SELECT MAX(id) FROM $data_table));" | sql >/dev/null
+        done
+    fi
+    # The account is deleted by hand, then added again by hand with a new id:
+    # its address still points at the old one.
+    data_before=$(data_login data-plain@example.com)
+    sql <<SQL
+DELETE FROM maia_users WHERE id = 920001;
+INSERT INTO maia_users (id, user_name, primary_email_id, password)
+  VALUES (920002, 'data-plain@example.com', 920001, MD5('$data_pw'));
+SQL
+    [ "$db_type" = pgsql ] && echo "SELECT setval(pg_get_serial_sequence('maia_users', 'id'), 920006);" | sql >/dev/null
+    data_broken=$(data_login data-plain@example.com)
+    if [ "$data_before" = ok ] && grep -q 'Possible case mixup rejected' <<<"$data_broken"; then
+        ok "an account deleted and added again by hand can not log in: \"Possible case mixup rejected\""
+    else
+        fail "the account deleted and added again by hand: login before '$data_before', after '$data_broken'"
+    fi
+
+    data_rows_before=$(data_rows)
+    data_rc=0
+    data_out=$(cron maia-cron-run maiadbtool.pl --check-data </dev/null 2>&1) || data_rc=$?
+    data_missing=()
+    for data_want in "address 'data-plain@example.com' belongs to account id 920001, which no longer exists: link it to account 'data-plain@example.com' (id 920002)" \
+                     "address 'data-gone@example.com' belongs to account id 920003, which no longer exists, and no account is named after it or has it as its primary address: remove it, and its policy" \
+                     "Account 'data-shell@example.com' (id 920004) owns no address, and holds nothing else: remove it" \
+                     "address 'data-policy@example.com' (id 999999999) no longer exists: give it back the policy named after it" \
+                     "Account 'data-named@example.com' (id 920006) is named after the address 'data-named@example.com', which belongs to account 'data-policy@example.com' (id 920005)"; do
+        grep -q -F "$data_want" <<<"$data_out" || data_missing+=("$data_want")
+    done
+    if [ "$data_rc" = 1 ] && [ ${#data_missing[@]} = 0 ] && [ "$(data_rows)" = "$data_rows_before" ]; then
+        ok "maiadbtool.pl --check-data lists each repair and what is left for a person (exit 1), and changes nothing"
+    else
+        fail "maiadbtool.pl --check-data: exit $data_rc (1 expected), rows $(data_rows) ($data_rows_before before), not listed: ${data_missing[*]}"
+        tail -n 12 <<<"$data_out"
+    fi
+
+    data_rc=0
+    data_out=$(cron maia-cron-run maiadbtool.pl --repair-data </dev/null 2>&1) || data_rc=$?
+    data_state=$(data_value "SELECT (SELECT maia_user_id FROM users WHERE id = 920001),
+                                    (SELECT COUNT(*) FROM wblist WHERE rid = 920001)
+                                  + (SELECT COUNT(*) FROM maia_mail_recipients WHERE recipient_id = 920001)
+                                  + (SELECT COUNT(*) FROM maia_stats WHERE user_id = 920001),
+                                    (SELECT COUNT(*) FROM users WHERE id = 920003)
+                                  + (SELECT COUNT(*) FROM policy WHERE policy_name = 'data-gone@example.com'),
+                                    (SELECT COUNT(*) FROM maia_users WHERE id = 920004),
+                                    (SELECT policy_id - (SELECT id FROM policy WHERE policy_name = 'data-policy@example.com')
+                                       FROM users WHERE id = 920005),
+                                    (SELECT COUNT(*) FROM maia_users WHERE id = 920006);")
+    if [ "$data_rc" = 1 ] && [ "$data_state" = "920002 0 0 0 0 1" ] \
+            && grep -q 'Left for a person, unchanged' <<<"$data_out"; then
+        ok "maiadbtool.pl --repair-data makes the repairs and leaves the rest (exit 1)"
+    else
+        fail "maiadbtool.pl --repair-data: exit $data_rc (1 expected); address owner, leftovers, gone address, shell, policy, named account: $data_state ('920002 0 0 0 0 1' expected)"
+        tail -n 12 <<<"$data_out"
+    fi
+    data_after=$(data_login data-plain@example.com)
+    if [ "$data_after" = ok ]; then
+        ok "the repaired account logs in again"
+    else
+        fail "the repaired account still can not log in: $data_after"
+    fi
+
+    # What it left for a person, done the first way it gives: then nothing
+    # is left anywhere in the database.
+    data_fix=$(grep -o -E "UPDATE maia_users SET user_name = 'data-named2@example.com' WHERE id = 920006;" <<<"$data_out" | head -n 1)
+    [ -n "$data_fix" ] && echo "$data_fix" | sql
+    data_rc=0
+    data_out=$(cron maia-cron-run maiadbtool.pl --check-data </dev/null 2>&1) || data_rc=$?
+    if [ -n "$data_fix" ] && [ "$data_rc" = 0 ] && grep -q 'Nothing to repair' <<<"$data_out"; then
+        ok "after the change it gives for the rest, --check-data finds nothing to repair (exit 0)"
+    else
+        fail "after the change it gives for the rest ('$data_fix'): --check-data exit $data_rc (0 expected)"
+        tail -n 12 <<<"$data_out"
+    fi
+
+    # Out of the way of the tests that follow.
+    sql <<SQL
+DELETE FROM maia_mail_recipients WHERE recipient_id BETWEEN 920001 AND 920006;
+DELETE FROM wblist WHERE rid BETWEEN 920001 AND 920006;
+DELETE FROM mailaddr WHERE id = 920001;
+DELETE FROM maia_stats WHERE user_id BETWEEN 920001 AND 920006;
+DELETE FROM maia_users WHERE id BETWEEN 920001 AND 920006;
+DELETE FROM users WHERE id BETWEEN 920001 AND 920007;
+DELETE FROM policy WHERE policy_name LIKE 'data-%';
+SQL
+fi
+
 # --- maia-mx: the inbound mail server ---------------------------------------------------
 # The whole path a message takes: in by SMTP on port 25 of maia-mx, over LMTP to
 # a filter, back to maia-mx on port 10025, and on to the final mail server (the
