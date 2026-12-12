@@ -1191,6 +1191,209 @@ if has_fix list-cache.php 'mail_list_types()'; then
 else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
+
+# Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
+# queries were written for the old database library), so a theme could be
+# neither added nor removed there. Install now takes the plain name of a
+# folder under themes/ that holds a "name" file, and nothing else; Uninstall
+# moves the accounts on a theme to the default theme and never removes the
+# default one. Two folders are put into the web container for it, one with a
+# "name" file and one without.
+if has_fix xadminthemes.php 'SELECT id FROM maia_themes WHERE path = ?'; then
+    docker exec "$web" sh -c 'cd /var/www/maia/themes && mkdir -p maia_test_theme maia_test_noname \
+                              && printf "Maia Test Theme\nsecond line\n" > maia_test_theme/name'
+    themes_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminthemes.php" | grep -o 'name="ufid" value="[^"]*"' \
+                      | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    # theme_post FIELD...: the form sent to the page; prints the status of the answer
+    theme_post() {
+        local args=() field
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$themes_ufid" "${args[@]}" \
+            "$base/hosted-mail/xadminthemes.php" || true
+    }
+    # theme_rows: the themes installed besides the two Maia comes with, as "name=path;"
+    theme_rows() {
+        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes WHERE path NOT IN ('ocean_surf', 'desert_sand') ORDER BY id;" \
+            | sql | tr -d '\n'
+    }
+    theme_count() { echo "SELECT COUNT(*) FROM maia_themes;" | sql | tr -d '[:space:]'; }
+    themes_before=$(theme_count)
+    default_theme=$(echo "SELECT theme_id FROM maia_users WHERE user_name = '@.';" | sql | tr -d '[:space:]')
+    other_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+
+    install_code=$(theme_post "install=Install" "theme=maia_test_theme")
+    install_rows=$(theme_rows)
+    again_code=$(theme_post "install=Install" "theme=maia_test_theme")
+    again_rows=$(theme_rows)
+    if [ "$install_code" = 302 ] && [ "$install_rows" = "Maia Test Theme=maia_test_theme;" ] \
+            && [ "$again_code" = 302 ] && [ "$again_rows" = "$install_rows" ]; then
+        ok "Admin > Themes installs a theme folder under the first line of its name file, and only once"
+    else
+        fail "installing a theme: HTTP $install_code, themes '$install_rows'; a second time: HTTP $again_code, themes '$again_rows'"
+    fi
+
+    refused=""
+    for odd_theme in maia_test_noname common ../themes/maia_test_theme maia_test_theme/ no_such_theme ""; do
+        code=$(theme_post "install=Install" "theme=$odd_theme")
+        [ "$code" = 302 ] && [ "$(theme_rows)" = "$install_rows" ] || refused="$refused '$odd_theme' (HTTP $code, themes '$(theme_rows)');"
+    done
+    code=$(theme_post "install=Install" "theme[]=maia_test_theme")
+    [ "$code" = 302 ] && [ "$(theme_rows)" = "$install_rows" ] || refused="$refused a list of names (HTTP $code);"
+    if [ -z "$refused" ]; then
+        ok "it installs nothing for a folder without a name file, the shared folder, a path, a folder that is not there, or no name"
+    else
+        fail "installing what is not a theme:$refused"
+    fi
+
+    new_theme=$(echo "SELECT id FROM maia_themes WHERE path = 'maia_test_theme';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET theme_id = ${new_theme:-0} WHERE id = $other_id;" | sql
+    nothing_code=$(theme_post "uninstall=Uninstall")
+    odd_code=$(theme_post "uninstall=Uninstall" "themes[]=abc" "themes[]=${new_theme:-0} OR 1=1")
+    default_code=$(theme_post "uninstall=Uninstall" "themes[]=$default_theme" "themes[]=${new_theme:-0}")
+    kept_rows=$(theme_rows) kept_count=$(theme_count)
+    if [ "$nothing_code$odd_code$default_code" = 302302302 ] && [ "$kept_rows" = "$install_rows" ] \
+            && [ "$kept_count" = $((themes_before + 1)) ]; then
+        ok "Uninstall removes nothing with no theme ticked, with something that is not a theme's number, or when the default theme is among those ticked"
+    else
+        fail "uninstalling nothing, a non-number, and the default theme: HTTP $nothing_code $odd_code $default_code; themes '$kept_rows', $kept_count in all (were $themes_before)"
+    fi
+    uninstall_code=$(theme_post "uninstall=Uninstall" "themes[]=${new_theme:-0}")
+    moved_to=$(echo "SELECT theme_id FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    if [ "$uninstall_code" = 302 ] && [ -z "$(theme_rows)" ] && [ "$(theme_count)" = "$themes_before" ] \
+            && [ "$moved_to" = "$default_theme" ]; then
+        ok "Uninstall removes the theme and moves the account that used it to the default theme"
+    else
+        fail "uninstalling the theme: HTTP $uninstall_code, themes '$(theme_rows)', the account on it now has theme ${moved_to:-none} (default $default_theme)"
+    fi
+    # Back as it was.
+    docker exec "$web" sh -c 'cd /var/www/maia/themes && rm -rf maia_test_theme maia_test_noname'
+    sql <<SQL
+DELETE FROM maia_themes WHERE path LIKE 'maia_test%';
+UPDATE maia_users SET theme_id = ${other_theme:-$default_theme} WHERE id = $other_id;
+SQL
+else
+    skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
+fi
+
+# The Welcome page names the protection level in use: one of the four presets,
+# or "Custom". It compared the account's settings with each preset as text,
+# and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
+# preset ever matched, and the page said "Custom" whatever had been chosen.
+if has_fix welcome.php 'numbers compared as numbers'; then
+    # (Choosing a level rewrites the policy of each of the account's
+    # addresses: each one is noted first, column by column, and put back.)
+    policies_before=""
+    for policy_id in $(echo "SELECT DISTINCT policy_id FROM users WHERE maia_user_id = $admin_user_id;" | sql); do
+        policy_set=""
+        for policy_column in virus_lover spam_lover banned_files_lover bad_header_lover bypass_virus_checks \
+                bypass_spam_checks bypass_banned_checks bypass_header_checks discard_viruses discard_spam \
+                discard_banned_files discard_bad_headers spam_modifies_subj spam_tag_level spam_tag2_level spam_kill_level; do
+            policy_value=$(echo "SELECT $policy_column FROM policy WHERE id = $policy_id;" | sql | tr -d '[:space:]')
+            case "$policy_value" in
+                ''|NULL) policy_set="$policy_set, $policy_column = NULL" ;;
+                *)       policy_set="$policy_set, $policy_column = '$policy_value'" ;;
+            esac
+        done
+        policies_before="$policies_before$policy_id|${policy_set#, }"$'\n'
+    done
+    welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
+                       | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    levels_named=""
+    for level in high medium low off; do
+        curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
+            -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
+        marked=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" \
+                     | grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' | sed 's/.*value="//; s/".*//' | tr '\n' ' '; } || true)
+        levels_named="$levels_named $level:${marked:-none}"
+    done
+    # Back as they were, before anything else is filtered for the administrator.
+    while IFS='|' read -r policy_id policy_set; do
+        [ -z "$policy_id" ] || echo "UPDATE policy SET $policy_set WHERE id = $policy_id;" | sql
+    done <<<"$policies_before"
+    if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
+        ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off)"
+    else
+        fail "the Welcome page after choosing each level (chosen:marked):$levels_named"
+    fi
+else
+    skipped "this Maia source's Welcome page compares the protection level with the presets as text"
+fi
+
+# The allow/block list stores a whole domain as "*@domain" but looked it up
+# as "@domain": a domain already in the list was never found, and adding it
+# again stopped with a database error (HTTP 500).
+wb_domain='maia-test-twice.example'
+wb_post() {
+    curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$wb_ufid" --data-urlencode "newaddr=$2" \
+        "$base/hosted-mail/wblist.php?action=$1" || true
+}
+wb_rules() {
+    echo "SELECT wblist.wb FROM wblist, mailaddr WHERE wblist.sid = mailaddr.id AND wblist.rid = $admin_user_id
+          AND mailaddr.email = '*@$wb_domain';" | sql | tr -d '[:space:]'
+}
+if has_fix maia_db/wblist.php 'It is given that form before'; then
+    wb_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/wblist.php" | grep -o 'name="ufid" value="[^"]*"' \
+                  | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    first_code=$(wb_post addblock "@$wb_domain") first_rules=$(wb_rules)
+    again_code=$(wb_post addblock "@$wb_domain") again_rules=$(wb_rules)
+    allow_code=$(wb_post addallow "$wb_domain") allow_rules=$(wb_rules)
+    if [ "$first_code$again_code$allow_code" = 302302302 ] && [ "$first_rules$again_rules" = BB ] && [ "$allow_rules" = W ]; then
+        ok "a domain added to the allow/block list a second time changes its rule (blocked, blocked again, then allowed)"
+    else
+        fail "adding @$wb_domain as blocked, again, then as allowed: HTTP $first_code $again_code $allow_code; its rules after each: '$first_rules' '$again_rules' '$allow_rules'"
+    fi
+else
+    skipped "this Maia source's allow/block list cannot add a domain that is already in it"
+fi
+
+# Languages. Nine languages lacked files that pages require: logging in with
+# one of them chosen stopped with an error (no errors.php), and so did the
+# mail lists and the mail viewer (no listcache.php); the Welcome page did in
+# three of them (no quickstats.php) and Admin > Themes in four (no
+# adminthemes.php). Eleven languages had no words for the allow/block list's
+# buttons. Each language is logged in with here, with one rule in the list.
+if has_fix locale/cs/errors.php 'lang'; then
+    [ -n "$(wb_rules)" ] || wblist_add "*@$wb_domain" B
+    lang_broken="" lang_wordless=""
+    for lang_code in cs da de en fr hu it ja nl no pt ru sv; do
+        lang_jar=$(mktemp)
+        code=$(curl -s -o /dev/null -w '%{http_code}' -c "$lang_jar" -b "$lang_jar" \
+                   -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                   -d "language=$lang_code" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true)
+        if [ "$code" != 302 ]; then
+            lang_broken="$lang_broken $lang_code login (HTTP $code);"
+            rm -f "$lang_jar"
+            continue
+        fi
+        for lang_page in welcome.php 'list-cache.php?cache_type=spam' wblist.php adminthemes.php; do
+            code=$(curl -s -o "$lang_jar.page" -w '%{http_code}' -b "$lang_jar" "$base/hosted-mail/$lang_page" || true)
+            # (a list with nothing in it answers with a redirect)
+            case "$lang_page:$code" in
+                *:200|list-cache*:302) ;;
+                *) lang_broken="$lang_broken $lang_code ${lang_page%%.php*} (HTTP $code);" ;;
+            esac
+            if [ "$lang_page" = wblist.php ] && [ "$code" = 200 ]; then
+                grep -q -F "$wb_domain" "$lang_jar.page" || lang_broken="$lang_broken $lang_code wblist (the rule is not on the page);"
+                wordless=$(grep -c -e '<span><img src="[^"]*"></span>' -e '<button[^>]*></button>' "$lang_jar.page" || true)
+                [ "$wordless" = 0 ] || lang_wordless="$lang_wordless $lang_code ($wordless);"
+            fi
+        done
+        rm -f "$lang_jar" "$lang_jar.page"
+    done
+    if [ -z "$lang_broken" ]; then
+        ok "in each of the 13 languages: logging in, the Welcome page, a mail list, the allow/block list and Admin > Themes"
+    else
+        fail "what does not work in a language:$lang_broken"
+    fi
+    if [ -z "$lang_wordless" ]; then
+        ok "the allow/block list's buttons have words in each of the 13 languages"
+    else
+        fail "allow/block list buttons without words, by language:$lang_wordless"
+    fi
+else
+    skipped "this Maia source lacks language files that its pages require"
+fi
+wblist_remove "*@$wb_domain"
 rm -f "$list_jar"
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
