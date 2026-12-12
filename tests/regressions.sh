@@ -1304,7 +1304,9 @@ if has_fix xadminlanguages.php "preg_match('/^[a-z]{2}\$/'" && has_fix xadminvir
 
     # Languages: install Dutch, then uninstall it with the box of the
     # redesigned page and with the field of the old one; an account that had
-    # chosen it is moved to the default language.
+    # chosen it is moved to the default language (the instance's own, then
+    # the site's, as config.php takes them).
+    site_lang=$(docker exec "$web" sh -c 'printf %s "${MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE:-${MAIA_DEFAULT_LANGUAGE:-en}}"' 2>/dev/null || true)
     nl_was=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
     nl_id=$(echo "SELECT id FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
     other_lang=$(echo "SELECT language FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
@@ -1320,10 +1322,10 @@ if has_fix xadminlanguages.php "preg_match('/^[a-z]{2}\$/'" && has_fix xadminvir
     old_uninstalled=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
     odd_code=$(adm_post xadminlanguages.php "install=Install" "language=../nl")
     if [ "$install_code$uninstall_code$old_code$odd_code" = 302302302302 ] && [ "$installed" = Y ] && [ "$uninstalled" = N ] \
-            && [ "$moved" = en ] && [ "$old_uninstalled" = N ]; then
+            && [ "$moved" = "${site_lang:-en}" ] && [ "$old_uninstalled" = N ]; then
         ok "Admin > Languages installs and uninstalls a language (from either page's form), and moves its accounts to the default language"
     else
-        fail "languages: install HTTP $install_code (installed '$installed'), uninstall HTTP $uninstall_code ('$uninstalled', account now '$moved'), old form HTTP $old_code ('$old_uninstalled'), '../nl' HTTP $odd_code"
+        fail "languages: install HTTP $install_code (installed '$installed'), uninstall HTTP $uninstall_code ('$uninstalled', account now '$moved', default '${site_lang:-en}'), old form HTTP $old_code ('$old_uninstalled'), '../nl' HTTP $odd_code"
     fi
     echo "UPDATE maia_languages SET installed = '${nl_was:-N}' WHERE abbreviation = 'nl';
           UPDATE maia_users SET language = '${other_lang:-en}' WHERE id = $other_id;" | sql
