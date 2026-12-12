@@ -1558,6 +1558,41 @@ fi
 wblist_remove "*@$wb_domain"
 rm -f "$list_jar"
 
+# --- the web interface's PHP files, compiled with every notice on ------------------------
+# The image's PHP compiles every .php file of the web interface (php -l) with
+# all notices on, which the image's settings leave out: nothing may be
+# deprecated, warned about or refused. "${var}" in a string, deprecated since
+# PHP 8.2 and gone in PHP 9, was in two themes' form tag and in the Japanese
+# texts; (double) as a cast and "case ...;" with a semicolon, deprecated since
+# PHP 8.5, in the settings pages and the allow/block list. Once is enough.
+if [ "$kind" = maia-database ]; then
+    if has_fix themes/ocean_surf/code/function.form.php "{\$params['action']}"; then
+        # shellcheck disable=SC2016  # expanded in the container
+        php_lint=$(docker exec "$web" sh -c '
+            n=0
+            for f in $(find /var/www/maia -name "*.php" -type f | sort); do
+                n=$((n + 1))
+                php -n -d error_reporting=-1 -d display_errors=1 -d log_errors=0 -l "$f" 2>&1 \
+                    | grep -E "Deprecated|Warning|Notice|Parse error|Fatal error" | sed "s|^|$f: |"
+            done
+            echo "files: $n"' 2>&1) || true
+        php_files=$(sed -n 's/^files: //p' <<<"$php_lint")
+        php_notices=$(grep -v '^files: ' <<<"$php_lint" || true)
+        if [ "${php_files:-0}" -gt 100 ] && [ -z "$php_notices" ]; then
+            ok "all $php_files PHP files of the web interface compile without a notice, with every notice on"
+        else
+            fail "PHP files of the web interface ($php_files) that do not compile cleanly: $(grep -c . <<<"$php_notices" || true) notices"
+            # Each file once, with what PHP said and on which lines.
+            sed -E 's/^([^:]+): [A-Za-z ]+: (.*) in [^ ]+ on line ([0-9]+)$/\1|\2|\3/' <<<"$php_notices" \
+                | awk -F'|' '{ k = $1 ": " $2; if (!(k in l)) { o[++n] = k; l[k] = $3 } else if (index(" " l[k] " ", " " $3 " ") == 0) l[k] = l[k] " " $3 }
+                             END { for (i = 1; i <= n; i++) print o[i] " (line " l[o[i]] ")" }' \
+                | cut -c 1-220 | sed 's/^/     /'
+        fi
+    else
+        skipped "this Maia source's themes use \${var} in strings, deprecated since PHP 8.2"
+    fi
+fi
+
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
 # A Dovecot server, as a mail server whose mailboxes Maia's users log in
 # with, and a maia-web of its own told to check passwords there
