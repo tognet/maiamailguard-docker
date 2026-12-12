@@ -741,6 +741,41 @@ else
     skipped "this Maia source's maiad loses a hit when two of its processes count the same rule at once"
 fi
 
+# With each hit, maiad writes the score the rule had in the message back to
+# the database where it differs from the stored one. It compared every rule
+# with the stored score of the last rule the message fired, and as text: a
+# rule whose score had changed kept its old one whenever that last rule had
+# the same score as its new one. Here MAIA_TEST_SCORE_CHANGED is stored with
+# 9 where its score is now 3, and ZZ_MAIA_TEST_SCORE_LAST, the last rule of
+# the message, with 3.
+if maiad_has 'compared with the score of the last rule looked up'; then
+    sql <<SQL
+DELETE FROM maia_sa_rules WHERE rule_name IN ('MAIA_TEST_SCORE_CHANGED', 'ZZ_MAIA_TEST_SCORE_LAST');
+INSERT INTO maia_sa_rules (rule_name, rule_score_3) VALUES ('MAIA_TEST_SCORE_CHANGED', 9);
+INSERT INTO maia_sa_rules (rule_name, rule_score_3) VALUES ('ZZ_MAIA_TEST_SCORE_LAST', 3);
+SQL
+    answer=$(docker exec "$sink" python /send-mail.py --host "$scan" --to "$admin" --kind clean \
+        --subject "Maia rule score test" 2>&1) || true
+    scores=$(echo "SELECT rule_name, rule_score_3, rule_count FROM maia_sa_rules
+                   WHERE rule_name IN ('MAIA_TEST_SCORE_CHANGED', 'ZZ_MAIA_TEST_SCORE_LAST') ORDER BY rule_name;" \
+        | sql | tr -s ' |\t' ' ' | sed 's/^ //; s/ $//' | tr '\n' ';')
+    # Compared as numbers: PostgreSQL gives 3.000, MariaDB 3.
+    if grep -q '^answer: 2' <<<"$answer" \
+            && awk -F'[ ;]' '{ exit !($2 == 3 && $3 == 1 && $5 == 3 && $6 == 1) }' <<<"$scores"; then
+        ok "a rule whose score has changed gets its new one, whatever the score of the message's last rule"
+    else
+        fail "the score of a rule whose score has changed (name score hits): ${scores:-none}; ${answer:-no answer}"
+    fi
+    sql <<SQL
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule score test');
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule score test');
+DELETE FROM maia_mail WHERE subject = 'Maia rule score test';
+DELETE FROM maia_sa_rules WHERE rule_name IN ('MAIA_TEST_SCORE_CHANGED', 'ZZ_MAIA_TEST_SCORE_LAST');
+SQL
+else
+    skipped "this Maia source's maiad compares each rule's score with that of the message's last rule"
+fi
+
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
