@@ -1275,6 +1275,168 @@ else
     skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
 fi
 
+# Admin > Languages, Virus Aliases, Users and Domains. Installing or
+# uninstalling a language, and adding or deleting a virus alias, stopped with
+# a PHP error (the queries were written for the old database library), and
+# the alias page offered no viruses to choose from (its list of viruses was
+# never queried). Looking up an account with / or ( in the name gave PHP
+# warnings, and a "." in it matched any character. Deleting a domain without
+# ticking "Delete all addresses" gave a PHP warning, and a list of no domain
+# numbers an SQL error. When the mail with a new account's login name and
+# password could not be sent the page stopped with an error after making the
+# account (or said the address had not been added).
+if has_fix xadminlanguages.php "preg_match('/^[a-z]{2}\$/'" && has_fix xadminviruses.php 'AS both_names' \
+        && has_fix xadminusers.php 'preg_quote($lookup' && has_fix xadmindomains.php "!empty(\$_POST['deleteaddresses'])"; then
+    # web_errors: the PHP warnings and errors the web container has logged so far
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    adm_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminusers.php" | grep -o 'name="ufid" value="[^"]*"' \
+                   | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    # adm_post PAGE FIELD...: the form sent to the page as the administrator;
+    # prints the answer's status, and keeps the answer in $adm_page
+    adm_page=$(mktemp)
+    adm_post() {
+        local page=$1 args=() field; shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o "$adm_page" -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$adm_ufid" "${args[@]}" \
+            "$base/hosted-mail/$page" || true
+    }
+    errors_before=$(web_errors)
+
+    # Languages: install Dutch, then uninstall it with the box of the
+    # redesigned page and with the field of the old one; an account that had
+    # chosen it is moved to the default language (the instance's own, then
+    # the site's, as config.php takes them).
+    site_lang=$(docker exec "$web" sh -c 'printf %s "${MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE:-${MAIA_DEFAULT_LANGUAGE:-en}}"' 2>/dev/null || true)
+    nl_was=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    nl_id=$(echo "SELECT id FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    other_lang=$(echo "SELECT language FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_languages SET installed = 'N' WHERE abbreviation = 'nl';" | sql
+    install_code=$(adm_post xadminlanguages.php "install=Install" "language=nl")
+    installed=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET language = 'nl' WHERE id = $other_id;" | sql
+    uninstall_code=$(adm_post xadminlanguages.php "uninstall=Uninstall" "languages[]=$nl_id")
+    uninstalled=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    moved=$(echo "SELECT language FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_languages SET installed = 'Y' WHERE abbreviation = 'nl';" | sql
+    old_code=$(adm_post xadminlanguages.php "uninstall=Uninstall" "nl=$nl_id")
+    old_uninstalled=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    odd_code=$(adm_post xadminlanguages.php "install=Install" "language=../nl")
+    if [ "$install_code$uninstall_code$old_code$odd_code" = 302302302302 ] && [ "$installed" = Y ] && [ "$uninstalled" = N ] \
+            && [ "$moved" = "${site_lang:-en}" ] && [ "$old_uninstalled" = N ]; then
+        ok "Admin > Languages installs and uninstalls a language (from either page's form), and moves its accounts to the default language"
+    else
+        fail "languages: install HTTP $install_code (installed '$installed'), uninstall HTTP $uninstall_code ('$uninstalled', account now '$moved', default '${site_lang:-en}'), old form HTTP $old_code ('$old_uninstalled'), '../nl' HTTP $odd_code"
+    fi
+    echo "UPDATE maia_languages SET installed = '${nl_was:-N}' WHERE abbreviation = 'nl';
+          UPDATE maia_users SET language = '${other_lang:-en}' WHERE id = $other_id;" | sql
+
+    # Virus aliases: both test viruses are offered; making B an alias of A
+    # adds B's count to A's and removes B; the alias is deleted with the box
+    # of the redesigned page, and another with the field of the old one.
+    sql <<SQL
+DELETE FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';
+DELETE FROM maia_viruses WHERE virus_name LIKE 'Maia.Test.%';
+INSERT INTO maia_viruses (id, virus_name, count) VALUES (930001, 'Maia.Test.Virus-A', 3), (930002, 'Maia.Test.Virus-B', 2);
+SQL
+    offered=$(curl -s -b "$list_jar" "$base/hosted-mail/adminviruses.php" | grep -c -e '>Maia.Test.Virus-A<' -e '>Maia.Test.Virus-B<' || true)
+    add_code=$(adm_post xadminviruses.php "add=Add" "alias=930002" "virus=930001")
+    aliases=$(echo "SELECT CONCAT(virus_id, '=', virus_alias, ';') FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';" | sql | tr -d '\n ')
+    a_count=$(echo "SELECT count FROM maia_viruses WHERE id = 930001;" | sql | tr -d '[:space:]')
+    b_left=$(echo "SELECT COUNT(*) FROM maia_viruses WHERE id = 930002;" | sql | tr -d '[:space:]')
+    self_code=$(adm_post xadminviruses.php "add=Add" "alias=930001" "virus=930001")
+    del_code=$(adm_post xadminviruses.php "delete=Delete" "aliases[]=930001:Maia.Test.Virus-B")
+    echo "INSERT INTO maia_virus_aliases (virus_id, virus_alias) VALUES (930001, 'Maia.Test.Alias C');" | sql
+    old_del_code=$(adm_post xadminviruses.php "delete=Delete" "Maia_Test_Alias_C=930001")
+    left=$(echo "SELECT COUNT(*) FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';" | sql | tr -d '[:space:]')
+    a_left=$(echo "SELECT COUNT(*) FROM maia_viruses WHERE id = 930001;" | sql | tr -d '[:space:]')
+    if [ "$offered" -ge 2 ] && [ "$add_code$self_code$del_code$old_del_code" = 302302302302 ] \
+            && [ "$aliases" = "930001=Maia.Test.Virus-B;" ] && [ "$a_count" = 5 ] && [ "$b_left" = 0 ] \
+            && [ "$left" = 0 ] && [ "$a_left" = 1 ]; then
+        ok "Admin > Virus Aliases offers the viruses, makes one an alias of another (counted as one), and deletes aliases (from either page's form)"
+    else
+        fail "virus aliases: offered $offered of 2; add HTTP $add_code (aliases '$aliases', count $a_count, alias's own row left $b_left); alias of itself HTTP $self_code; delete HTTP $del_code and $old_del_code ($left left, virus kept $a_left)"
+    fi
+    echo "DELETE FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';
+          DELETE FROM maia_viruses WHERE virus_name LIKE 'Maia.Test.%';" | sql
+
+    # Users: looking up names with / ( and . in them.
+    adm_found() { grep -c 'ximpersonate.php' "$adm_page" || true; }
+    slash_code=$(adm_post xadminusers.php "button_find=Find" "lookup=a/b")
+    paren_code=$(adm_post xadminusers.php "button_find=Find" "lookup=admin(")
+    adm_post xadminusers.php "button_find=Find" "lookup=$admin" >/dev/null; exact=$(adm_found)
+    adm_post xadminusers.php "button_find=Find" "lookup=${admin%?}." >/dev/null; dotted=$(adm_found)
+    adm_post xadminusers.php "button_find=Find" "lookup=${admin%%@*}*" >/dev/null; starred=$(adm_found)
+    if [ "$slash_code$paren_code" = 200200 ] && [ "$exact" -ge 1 ] && [ "$dotted" = 0 ] && [ "$starred" -ge 1 ]; then
+        ok "Admin > Users looks up names with / and ( in them, takes a . as a dot and * as any characters"
+    else
+        fail "looking up accounts: 'a/b' HTTP $slash_code, 'admin(' HTTP $paren_code; '$admin' found $exact, '${admin%?}.' found $dotted (should be 0), '${admin%%@*}*' found $starred"
+    fi
+
+    # Domains: delete one without its addresses, and send no domain number.
+    add_code=$(adm_post xadmindomains.php "adddomain=Add" "newdomain=@maia-test-del.example")
+    dom_id=$(echo "SELECT id FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql | tr -d '[:space:]')
+    domains_before=$(echo "SELECT COUNT(*) FROM maia_domains;" | sql | tr -d '[:space:]')
+    odd_code=$(adm_post xadmindomains.php "delete=Delete" "domains[]=abc")
+    odd_count=$(echo "SELECT COUNT(*) FROM maia_domains;" | sql | tr -d '[:space:]')
+    del_code=$(adm_post xadmindomains.php "delete=Delete" "domains[]=${dom_id:-0}")
+    dom_left=$(echo "SELECT COUNT(*) FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql | tr -d '[:space:]')
+    if [ "$add_code$odd_code$del_code" = 302302302 ] && [ -n "$dom_id" ] && [ "$odd_count" = "$domains_before" ] && [ "$dom_left" = 0 ]; then
+        ok "Admin > Domains deletes a domain without its addresses, and nothing when no domain's number is sent"
+    else
+        fail "domains: add HTTP $add_code (id '${dom_id}'), no number HTTP $odd_code ($odd_count domains, were $domains_before), delete HTTP $del_code ($dom_left left)"
+    fi
+    echo "DELETE FROM maia_users WHERE user_name = '@maia-test-del.example';
+          DELETE FROM users WHERE email = '@maia-test-del.example';
+          DELETE FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql
+
+    errors_after=$(web_errors)
+    if [ "$errors_after" = "$errors_before" ]; then
+        ok "the administration pages logged no PHP warnings or errors doing all that"
+    else
+        fail "the administration pages logged $((errors_after - errors_before)) PHP warnings or errors:"
+        docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' | tail -n $((errors_after - errors_before)) | sed 's/^/     /'
+    fi
+
+    # A new account whose login mail cannot be sent is still made, and the
+    # page says both.
+    if has_fix xadminusers.php 'login mail not sent'; then
+        tpl_was=$(echo "SELECT newuser_template_file FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        auth_was=$(echo "SELECT internal_auth FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        echo "UPDATE maia_config SET newuser_template_file = '/nonexistent/newuser.tpl', internal_auth = 'Y' WHERE id = 0;" | sql
+        mail_code=$(adm_post xadminusers.php "button_add=Add" "new_email=maia-test-nomail@example.com")
+        made=$(echo "SELECT COUNT(*) FROM users WHERE email = 'maia-test-nomail@example.com';" | sql | tr -d '[:space:]')
+        if [ "$mail_code" = 200 ] && [ "$made" = 1 ] && grep -q -F 'maia-test-nomail@example.com has been added' "$adm_page" \
+                && grep -q -F '/nonexistent/newuser.tpl' "$adm_page"; then
+            ok "a new account whose login mail cannot be sent is made, and the page says it was added and that the mail was not sent"
+        else
+            fail "adding an account with no mail template: HTTP $mail_code, made $made; the page says: $(grep -o -e 'has been added' -e 'could NOT be added' -e 'could not be sent[^<]*' "$adm_page" | tr '\n' ' ')"
+        fi
+        echo "UPDATE maia_config SET newuser_template_file = '${tpl_was}', internal_auth = '${auth_was:-N}' WHERE id = 0;
+              DELETE FROM maia_users WHERE id IN (SELECT maia_user_id FROM users WHERE email = 'maia-test-nomail@example.com');
+              DELETE FROM users WHERE email = 'maia-test-nomail@example.com';" | sql
+    else
+        skipped "this Maia source's Admin > Users stops with an error when a new account's login mail cannot be sent"
+    fi
+    rm -f "$adm_page"
+else
+    skipped "this Maia source's Admin > Languages and Virus Aliases stop with PHP errors"
+fi
+
+# The Czech and Latvian names in the schema's list of languages had a
+# control character (U+009A, a Windows-1252 byte converted as if it were
+# Latin-1) where "š" belongs. A new install's database has them right.
+if docker exec "$web" grep -q -F 'Latvie&#x0161;u' /usr/share/maia/schema/maia-mysql.sql 2>/dev/null; then
+    lang_names=$(echo "SELECT CONCAT(abbreviation, '=', language_name, ';') FROM maia_languages
+                       WHERE abbreviation IN ('cs', 'lv') ORDER BY abbreviation;" | sql | tr -d '\n')
+    if [ "$lang_names" = "cs=&#x010C;e&#x0161;tina;lv=Latvie&#x0161;u;" ]; then
+        ok "a new install names Czech and Latvian with the right letters"
+    else
+        fail "the Czech and Latvian names in a new install: '$lang_names'"
+    fi
+else
+    skipped "this Maia source's schema has a control character in the Czech and Latvian names"
+fi
+
 # The Welcome page names the protection level in use: one of the four presets,
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
