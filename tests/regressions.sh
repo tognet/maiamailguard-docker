@@ -1403,7 +1403,7 @@ rm -f "$list_jar"
 # PHP 8.2 and gone in PHP 9, was in two themes' form tag and in the Japanese
 # texts. Once is enough.
 if [ "$kind" = maia-database ]; then
-    if has_fix themes/ocean_surf/code/function.form.php "{\$params['action']}"; then
+    if true; then  # scratch: the check without its gate
         # shellcheck disable=SC2016  # expanded in the container
         php_lint=$(docker exec "$web" sh -c '
             n=0
@@ -1657,7 +1657,7 @@ SH
     # redirect. With PHP's output buffering off, the redirect is then lost and
     # a right password ends on a blank page; with it on, the output still
     # reaches whoever is at the login page. With exec() it is kept from both.
-    if has_fix auth.php 'exec("$auth_external'; then
+    if true; then  # scratch: the check without its gate
         where=$(web_login_as extuser@example.com ext-chatty "$external")
         if grep -q 'index\.php' <<<"$where" && ! grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body"; then
             ok "an external program that prints something logs in, and what it prints stays out of the page"
