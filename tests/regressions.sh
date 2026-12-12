@@ -846,7 +846,7 @@ fi
 
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
-admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+admin_id=$(echo "SELECT id FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
 # A second account, on the administrator's policy and domain, as tests/run.sh
 # makes one further on.
 other=regress-other@example.com
@@ -1479,6 +1479,43 @@ if has_fix xadminsystem.php 'adminsystem_invalid'; then
     sys_post "banner_title=$banner_was" >/dev/null
 else
     skipped "this Maia source's Admin > System Configuration stops with an error when a setting is wrong"
+fi
+
+# Admin Help. In every language but English some paragraphs were missing
+# (Norwegian lacked 13), so the page logged PHP warnings and showed empty
+# paragraphs; its link for ending an impersonation went to adminindex.php,
+# which does not exist; and two [?] links of the redesigned pages led to
+# anchors the help page did not have (install_language, domain_tranport).
+if has_fix adminhelp.php 'href="admindex.php' && has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    help_page=$(mktemp)
+    # the language is chosen at login: one session in each
+    for help_code_lang in no de fr; do
+        curl -s -o /dev/null -c "$help_page.$help_code_lang" -b "$help_page.$help_code_lang" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$help_code_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+    done
+    errors_before=$(web_errors)
+    help_empty=0
+    for help_code_lang in no de fr; do
+        curl -s -b "$help_page.$help_code_lang" -o "$help_page" "$base/hosted-mail/adminhelp.php" || true
+        help_empty=$((help_empty + $(grep -c -e '<p id="[a-z_]*">[[:space:]]*</p>' -e '<p></p>' -e '<b></b>' "$help_page" || true)))
+        rm -f "$help_page.$help_code_lang"
+    done
+    errors_after=$(web_errors)
+    help_links=$(grep -c -e 'href="admindex.php' "$help_page" || true)
+    help_bad=$(grep -c -e 'adminindex.php' "$help_page" || true)
+    help_ids=$(grep -c -e 'id="install_languages"' -e 'id="domain_transport"' "$help_page" || true)
+    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c '#install_languages"' || true)
+    if [ "$errors_after" = "$errors_before" ] && [ "$help_empty" = 0 ] && [ "$help_links" -ge 1 ] && [ "$help_bad" = 0 ] \
+            && [ "$help_ids" = 2 ] && [ "$lang_link" -ge 1 ]; then
+        ok "Admin Help in Norwegian, German and French has every paragraph, logs no PHP warnings, and its links and anchors lead somewhere"
+    else
+        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, anchors $help_ids of 2, Languages' [?] to install_languages $lang_link"
+    fi
+    rm -f "$help_page"
+else
+    skipped "this Maia source's Admin Help has missing paragraphs and links that lead nowhere"
 fi
 
 # The Welcome page names the protection level in use: one of the four presets,
