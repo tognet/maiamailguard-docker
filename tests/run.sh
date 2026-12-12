@@ -1321,6 +1321,53 @@ DELETE FROM maia_domains WHERE id = 910011;
 DELETE FROM policy WHERE id BETWEEN 910011 AND 910015;
 SQL
 
+# --- deleting an account in the web interface -------------------------------------
+# Admin > Users, Delete Users removes an account and the rows which point at
+# it. Since Maia 1.0.2a it left the account's statistics history behind:
+# rows of an account which no longer exists. The account here has id 920101.
+note "deleting an account in the web interface"
+if ! has_fix maia_db/user_management.php 'DELETE FROM maia_stats_history WHERE user_id'; then
+    skipped "this Maia source's Delete Users leaves the statistics history behind, so that is not tested"
+else
+    sql <<SQL
+INSERT INTO policy (policy_name) VALUES ('deleted-user@example.com');
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id)
+  VALUES (920101, 7, (SELECT id FROM policy WHERE policy_name = 'deleted-user@example.com'), 'deleted-user@example.com', 920101, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id) VALUES (920101, 'deleted-user@example.com', 920101);
+INSERT INTO maia_stats (user_id) VALUES (920101);
+INSERT INTO maia_stats_history (user_id, type, taken_at) VALUES (920101, 'H', CURRENT_TIMESTAMP), (920101, 'D', CURRENT_TIMESTAMP);
+SQL
+    # left_of_deleted: the account's rows left anywhere
+    left_of_deleted() {
+        echo "SELECT (SELECT COUNT(*) FROM maia_users WHERE id = 920101)
+                   + (SELECT COUNT(*) FROM users WHERE id = 920101)
+                   + (SELECT COUNT(*) FROM policy WHERE policy_name = 'deleted-user@example.com')
+                   + (SELECT COUNT(*) FROM maia_stats WHERE user_id = 920101),
+                     (SELECT COUNT(*) FROM maia_stats_history WHERE user_id = 920101);" \
+            | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
+    }
+    del_before=$(left_of_deleted)
+    del_jar=$(mktemp)
+    wp_login "$del_jar" "$admin" "$admin_pw"
+    del_ufid=$(curl -s -b "$del_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    curl -s -o /dev/null -b "$del_jar" -c "$del_jar" --data-urlencode "ufid=$del_ufid" \
+        -d "del_user[]=920101" -d "button_delete_user=Delete" "$base/hosted-mail/xadminusers.php"
+    rm -f "$del_jar"
+    del_after=$(left_of_deleted)
+    if [ "$del_before" = "4 2" ] && [ "$del_after" = "0 0" ]; then
+        ok "Delete Users removes the account, its address, policy, statistics and statistics history"
+    else
+        fail "Delete Users: the account's rows, and its statistics history rows, '$del_after' after ('$del_before' before; '0 0' expected; form token '${del_ufid:0:8}')"
+    fi
+    sql <<SQL
+DELETE FROM maia_stats_history WHERE user_id = 920101;
+DELETE FROM maia_stats WHERE user_id = 920101;
+DELETE FROM maia_users WHERE id = 920101;
+DELETE FROM users WHERE id = 920101;
+DELETE FROM policy WHERE policy_name = 'deleted-user@example.com';
+SQL
+fi
+
 # --- SpamAssassin's sender reputation (TxRep) ---------------------------------------
 # The table is not in upstream's schema; the first-time setup added it.
 if echo "SELECT COUNT(*) FROM txrep;" | sql >/dev/null 2>&1; then
