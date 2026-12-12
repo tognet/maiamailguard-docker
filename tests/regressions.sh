@@ -790,8 +790,10 @@ SQL
     refuse_tried=$(echo "$refuse_tried_sql" | sql | tr -d '[:space:]')
     echo "$refuse_drop_sql" | sql
     refuse_rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%' AND rule_count = 1;" | sql | tr -d '[:space:]')
-    refuse_linked=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_mail m ON m.id = t.mail_id
-                           WHERE m.subject = 'Maia rule-hit race refused';" | sql | tr -d '[:space:]')
+    # (of the 40 test rules: the message fires a few of SpamAssassin's own as well)
+    refuse_linked=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules r ON r.id = t.rule_id
+                            JOIN maia_mail m ON m.id = t.mail_id
+                           WHERE r.rule_name LIKE 'MAIA_TEST_HIT_RACE%' AND m.subject = 'Maia rule-hit race refused';" | sql | tr -d '[:space:]')
     sql <<SQL
 DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule-hit race refused');
 DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule-hit race refused');
