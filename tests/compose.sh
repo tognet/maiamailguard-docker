@@ -16,6 +16,10 @@
 #   3. Two Compose projects standing in for two hosts: database, web interface
 #      and maintenance scripts in one, a mail server in the other, reaching
 #      the database through its published port. Both are set up by maia-setup.
+#   4. compose.rspamd.yaml and compose.rspamd-ui.yaml, as Compose reads them:
+#      the two containers they add, the settings they give maia-scan and
+#      maia-cron, and the refusal without MAIA_RSPAMD_PASSWORD. (tests/run.sh
+#      runs the containers.)
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -797,6 +801,47 @@ else
         as_root ip netns del maia-fw-allowed
         as_root ip netns del maia-fw-other
     fi
+fi
+
+note "compose.rspamd.yaml and compose.rspamd-ui.yaml"
+rspamd_dir=$(make_host rspamd)
+cp "$root/compose.rspamd.yaml" "$root/compose.rspamd-ui.yaml" "$rspamd_dir/"
+printf '%s\n' 'MAIA_DB_PASSWORD=compose-test-password' 'MAIA_RSPAMD_PASSWORD=compose-test-rspamd' \
+    'COMPOSE_PROFILES=database,mx,web,cron,scan' \
+    'COMPOSE_FILE=compose.yaml:compose.rspamd.yaml:compose.rspamd-ui.yaml' >"$rspamd_dir/.env"
+if rspamd_config=$(compose "$rspamd_dir" config --format json 2>&1); then
+    rspamd_seen=$(python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+s = d["services"]
+def env(name, key):
+    return s.get(name, {}).get("environment", {}).get(key, "")
+ports = s.get("maia-rspamd", {}).get("ports", [])
+print(" ".join([
+    "rspamd" if "maia-rspamd" in s else "no-rspamd",
+    "valkey" if "maia-valkey" in s else "no-valkey",
+    "waits" if "maia-valkey" in s.get("maia-rspamd", {}).get("depends_on", {}) else "no-wait",
+    "scan=" + env("maia-scan", "MAIA_RSPAMD_URL"),
+    "cron=" + env("maia-cron", "MAIA_RSPAMD_CONTROLLER_URL"),
+    "pq=" + env("maia-cron", "MAIA_PQ_LOG_LEVEL"),
+    "pw=" + ("yes" if env("maia-cron", "MAIA_RSPAMD_PASSWORD") == env("maia-rspamd", "MAIA_RSPAMD_PASSWORD") == "compose-test-rspamd" else "no"),
+    "ui=" + ",".join("%s:%s" % (p.get("host_ip", ""), p.get("published", "")) for p in ports),
+]))' <<<"$rspamd_config")
+    if [ "$rspamd_seen" = "rspamd valkey waits scan=http://maia-rspamd:11333/checkv2 cron=http://maia-rspamd:11334 pq=info pw=yes ui=127.0.0.1:11334" ]; then
+        ok "the overlays add maia-rspamd and maia-valkey, point maia-scan and maia-cron at rspamd, and publish the web interface on 127.0.0.1:11334"
+    else
+        fail "the overlays as Compose reads them: $rspamd_seen"
+    fi
+else
+    fail "Compose does not take the rspamd overlays: $(tail -n 3 <<<"$rspamd_config")"
+fi
+sed -i '/^MAIA_RSPAMD_PASSWORD=/d' "$rspamd_dir/.env"
+if rspamd_refused=$(compose "$rspamd_dir" config 2>&1); then
+    fail "without MAIA_RSPAMD_PASSWORD, Compose takes compose.rspamd.yaml all the same"
+elif grep -q 'Set MAIA_RSPAMD_PASSWORD in .env for compose.rspamd.yaml' <<<"$rspamd_refused"; then
+    ok "without MAIA_RSPAMD_PASSWORD, Compose refuses compose.rspamd.yaml and says what to set"
+else
+    fail "without MAIA_RSPAMD_PASSWORD: $(tail -n 2 <<<"$rspamd_refused")"
 fi
 
 note "result for the Compose files"

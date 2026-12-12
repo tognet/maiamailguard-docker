@@ -4,9 +4,11 @@
 #   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
 #   ├─ maia-mx       inbound mail server: Postfix, driven by Maia's domain list
 #   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
-#   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
-#      ├─ maia-cron     runs those scripts on a schedule
-#      └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
+#   ├─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
+#   │  ├─ maia-cron     runs those scripts on a schedule
+#   │  └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
+#   ├─ maia-rspamd   rspamd, for a trial beside SpamAssassin (compose.rspamd.yaml)
+#   └─ maia-valkey   Valkey, where that rspamd keeps its data
 #
 # Build one image by naming its stage:
 #   docker build --target maia-database -t maia-database .
@@ -14,6 +16,8 @@
 #   docker build --target maia-web      -t maia-web      .
 #   docker build --target maia-cron     -t maia-cron     .
 #   docker build --target maia-scan     -t maia-scan     .
+#   docker build --target maia-rspamd   -t maia-rspamd   .   (compose.rspamd.yaml)
+#   docker build --target maia-valkey   -t maia-valkey   .   (compose.rspamd.yaml)
 #
 # maia-mx, maia-web, maia-cron and maia-scan work with MariaDB/MySQL and with
 # PostgreSQL (MAIA_DB_TYPE at run time); maia-database is for those who do not
@@ -25,11 +29,12 @@ ARG DEBIAN_TAG=trixie-slim
 # MAIA_REPO and MAIA_REF in .env when building through Docker Compose. The same
 # two values are shown, commented out, in .env.example: change them together.
 #
-# For now this is the maiad-hardening branch of the tognet fork, which holds
-# fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
-# time. It goes back to einheit's repository once that has all of them.
+# On this branch of the project (rspamd), the rspamd branch of the tognet fork:
+# maiad-hardening, the fixes being sent upstream to einheit/maia_mailguard_1.05
+# a few at a time, with the rspamd comparison on top. Back to maiad-hardening
+# once that has the rspamd work.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=0e69dfb250358bcb281765981dc4647966844357
+ARG MAIA_REF=44d01e64b738b9b1948bf87b0357b0448be77057
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -753,3 +758,115 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10m --retries=3 \
 
 ENTRYPOINT ["maia-scan-entrypoint"]
 CMD ["scan"]
+
+# ---------------------------------------------------------------------------
+# rspamd-key: the signing key of rspamd's own Debian packages (nothing from
+# this stage ships but the key)
+# ---------------------------------------------------------------------------
+FROM debian:${DEBIAN_TAG} AS rspamd-key
+
+# The key is fetched from rspamd's site over HTTPS, and a key without this
+# fingerprint stops the build: the fingerprint of the key rspamd served when
+# this was written (December 2026). Should rspamd change its key, check the
+# new one with rspamd and change it here; set it empty to take whatever key
+# the site serves.
+ARG RSPAMD_KEY_URL=https://rspamd.com/apt-stable/gpg.key
+ARG RSPAMD_KEY_FINGERPRINT=3FA347D5E599BE4595CA2576FFA232EDBF21E25E
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gpg; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /out; \
+    curl -fsSL -o /out/rspamd.asc "${RSPAMD_KEY_URL}"; \
+    fingerprints=$(gpg --show-keys --with-colons /out/rspamd.asc | awk -F: '$1 == "fpr" { print $10 }'); \
+    printf '%s\n' "$fingerprints" >/out/rspamd.fingerprint; \
+    echo "maia: rspamd's package signing key: $(tr '\n' ' ' </out/rspamd.fingerprint)"; \
+    if [ -n "${RSPAMD_KEY_FINGERPRINT}" ]; then \
+        printf '%s\n' "$fingerprints" | grep -qx "${RSPAMD_KEY_FINGERPRINT}" \
+            || { echo "maia: rspamd's key is not the expected ${RSPAMD_KEY_FINGERPRINT}"; exit 1; }; \
+    fi
+
+# ---------------------------------------------------------------------------
+# maia-rspamd: rspamd, asked by maiad as well as SpamAssassin, for comparison
+# only, and taught what users confirm by process-quarantine.pl
+# (compose.rspamd.yaml)
+# ---------------------------------------------------------------------------
+FROM base AS maia-rspamd
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# rspamd from its own Debian repository (apt-stable), whose packages follow
+# its releases: Debian 13's own rspamd is a much older version. apt checks
+# every package against the key from the stage above.
+COPY --from=rspamd-key /out/rspamd.asc /etc/apt/keyrings/rspamd.asc
+# Its fingerprint(s), for anyone who wants to compare them with rspamd's.
+COPY --from=rspamd-key /out/rspamd.fingerprint /usr/share/maia/rspamd-key.fingerprint
+RUN set -eux; \
+    chmod 0644 /etc/apt/keyrings/rspamd.asc /usr/share/maia/rspamd-key.fingerprint; \
+    . /etc/os-release; \
+    printf 'Types: deb\nURIs: https://rspamd.com/apt-stable/\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/rspamd.asc\n' \
+        "$VERSION_CODENAME" >/etc/apt/sources.list.d/rspamd.sources; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends rspamd; \
+    rm -rf /var/lib/apt/lists/*; \
+    # The package's own folders, whatever an install left there.
+    rm -rf /var/lib/rspamd/* /var/log/rspamd/*; \
+    getent passwd _rspamd
+
+COPY rspamd/entrypoint.sh /usr/local/bin/maia-rspamd-entrypoint
+COPY rspamd/maia-rspamd-healthcheck /usr/local/bin/maia-rspamd-healthcheck
+
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/maia-rspamd-entrypoint /usr/local/bin/maia-rspamd-healthcheck; \
+    rspamd --version; \
+    perl -c /usr/local/bin/maia-rspamd-healthcheck; \
+    # rspamd's own settings, before this image adds any, are sound.
+    rspamadm configtest
+
+# 11333: the scan worker, for maiad. 11334: the controller, for
+# process-quarantine.pl and the web interface (compose.rspamd-ui.yaml).
+EXPOSE 11333 11334
+# Statistics, caches and compiled rules; the Bayes data is in Valkey.
+VOLUME ["/var/lib/rspamd"]
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --retries=3 \
+    CMD ["maia-rspamd-healthcheck"]
+
+ENTRYPOINT ["maia-rspamd-entrypoint"]
+CMD ["rspamd"]
+
+# ---------------------------------------------------------------------------
+# maia-valkey: Valkey, where rspamd keeps its Bayes data (compose.rspamd.yaml)
+# ---------------------------------------------------------------------------
+FROM base AS maia-valkey
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Debian 13's own Valkey (the 8.1 series). Valkey carries on Redis under the
+# BSD license; rspamd talks to it as to Redis.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends valkey-server; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -rf /var/lib/valkey/*; \
+    getent passwd valkey; \
+    command -v valkey-server valkey-cli setpriv
+
+COPY valkey/entrypoint.sh /usr/local/bin/maia-valkey-entrypoint
+COPY valkey/maia-valkey-healthcheck /usr/local/bin/maia-valkey-healthcheck
+
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/maia-valkey-entrypoint /usr/local/bin/maia-valkey-healthcheck; \
+    valkey-server --version
+
+EXPOSE 6379
+VOLUME ["/var/lib/valkey"]
+STOPSIGNAL SIGTERM
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=1m --retries=3 \
+    CMD ["maia-valkey-healthcheck"]
+
+ENTRYPOINT ["maia-valkey-entrypoint"]
+CMD ["valkey"]

@@ -53,7 +53,7 @@ maia_install_key() {
 maia_host_path() {
     _maia_etc=${MAIA_ETC_DIR:-/etc/maia}
     if [ -n "${MAIA_DIR:-}" ]; then
-        for _maia_folder in web cron scan mx templates spamassassin tls keys; do
+        for _maia_folder in web cron scan mx templates spamassassin tls keys rspamd; do
             case "$1" in
                 "$_maia_etc/$_maia_folder" | "$_maia_etc/$_maia_folder"/*)
                     printf '%s\n' "${MAIA_DIR%/}/${1#"$_maia_etc"/}"

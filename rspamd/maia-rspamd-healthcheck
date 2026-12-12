@@ -1,0 +1,18 @@
+#!/usr/bin/perl
+# Container health check: rspamd's scan worker (11333) and controller (11334)
+# both answer their /ping with "pong".
+use strict;
+use warnings;
+use IO::Socket::INET;
+
+for my $port (11333, 11334) {
+    my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $port, Timeout => 4)
+        or exit 1;
+    $s->timeout(4);
+    print $s "GET /ping HTTP/1.0\r\n\r\n";
+    local $/;
+    my $answer = <$s> // '';
+    close($s);
+    exit 1 unless $answer =~ /\A HTTP\/1\.[01] [ ] 200 \b .* \bpong\b /xs;
+}
+exit 0;

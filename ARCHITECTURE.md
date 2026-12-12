@@ -330,3 +330,37 @@ Two more things that differ from what one might expect:
   `maia-mx`, which only receives. It goes through the outgoing mail server you
   name. Mail released from the quarantine does go back through `maia-mx`.
   [Outgoing mail](README.md#outgoing-mail)
+
+## Two optional containers: rspamd for comparison
+
+`compose.rspamd.yaml` adds two containers, for a trial of rspamd beside
+SpamAssassin. Neither changes what happens to mail.
+[Trying rspamd beside SpamAssassin](README.md#trying-rspamd-beside-spamassassin)
+
+```
+  maia-scan ───── each message, port 11333 ─────▶ maia-rspamd ───▶ maia-valkey
+  maia-cron ───── what users confirmed, 11334 ──▶      (scan worker,     (what rspamd
+                                                        controller)       has learned)
+```
+
+- **`maia-rspamd`** runs rspamd from rspamd's own Debian repository, signed
+  with its key. At every start it writes rspamd's settings for this setup
+  into its `local.d`: the scan worker for maiad, the controller with only a
+  hash of `MAIA_RSPAMD_PASSWORD`, no milter proxy, Valkey as its store,
+  Bayes autolearning, logging to the container log, and the DNS resolvers
+  from `MAIA_DNS_RESOLVERS`. Your own files from `/opt/maia/rspamd` come
+  after, in place of one of the same name, and rspamd checks the result
+  before it starts. Healthy once both workers answer.
+- **`maia-valkey`** runs Debian's Valkey, on the private network only, with
+  no password. What rspamd learns is written to its volume as it changes,
+  so it survives a restart. It keeps below `MAIA_VALKEY_MAXMEMORY`; when that
+  is full, keys rspamd set to expire go first, and nothing else.
+- **maiad asks, and logs.** With `MAIA_RSPAMD_URL`, maiad asks rspamd about
+  each message SpamAssassin looks at and logs both scores. An rspamd that
+  does not answer costs a message its wait, 10 seconds at most, and after
+  three failures in a row it is left alone for a minute.
+- **process-quarantine.pl teaches.** With `MAIA_RSPAMD_CONTROLLER_URL` and
+  the password, it sends rspamd each item users confirmed, once, and logs
+  what came of it at the `info` level, which `compose.rspamd.yaml` sets for
+  `maia-cron`.
+- **Linux only for now;** the FreeBSD images come later.

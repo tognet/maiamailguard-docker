@@ -1678,7 +1678,12 @@ CONF
         }
         echo "DELETE FROM txrep;" | sql
         # rspamd_logged PATTERN: the filter's log has a line that matches.
-        rspamd_logged() { docker logs "$scan_rspamd" 2>&1 | grep -q -E -- "$1"; }
+        # log_has CONTAINER PATTERN: the container's log has a line that
+        # matches. (Read into a variable first: with pipefail, a grep -q that
+        # stops at the first match can fail the pipeline while docker logs is
+        # still writing.)
+        log_has() { local log; log=$(docker logs "$1" 2>&1) || true; grep -q -E -- "$2" <<<"$log"; }
+        rspamd_logged() { log_has "$scan_rspamd" "$1"; }
         # rspamd_failures: how many times the log says rspamd gave no answer.
         rspamd_failures() { docker logs "$scan_rspamd" 2>&1 | grep -c -F 'rspamd-compare: rspamd was asked and gave no usable answer' || true; }
         # stub_saw SUBJECT: what the stand-in noted of the request about that
@@ -1962,7 +1967,7 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
             fi
 
             # None of it may count as trouble with a message.
-            if docker logs "$scan_rspamd" 2>&1 | grep -q -F 'TROUBLE'; then
+            if log_has "$scan_rspamd" 'TROUBLE'; then
                 fail "maiad reported trouble with a message while rspamd was asked as well"
                 docker logs "$scan_rspamd" 2>&1 | grep -F 'TROUBLE' | tail -n 3
             else
@@ -1983,3 +1988,154 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
     fi
     ;;
 esac
+
+# --- maia-rspamd and maia-valkey (compose.rspamd.yaml) ----------------------------------
+# The two containers compose.rspamd.yaml adds, with a real rspamd: maia-scan
+# given MAIA_RSPAMD_URL asks it, maia-cron given MAIA_RSPAMD_CONTROLLER_URL and
+# MAIA_RSPAMD_PASSWORD teaches it, and what it learned is still there once
+# Valkey has been stopped and started again. The images are built here when
+# this run has none (RSPAMD_IMAGE, VALKEY_IMAGE). Linux images only, for now:
+# on FreeBSD the log says so.
+#
+# Once, with the database in the project's own container.
+# shellcheck disable=SC2016  # the settings' names
+if [ "$kind" = maia-database ]; then
+    note "regressions: maia-rspamd and maia-valkey"
+    if [ "$MAIA_OS" = FreeBSD ]; then
+        echo "     maia-rspamd and maia-valkey are Linux images for now; not tested on FreeBSD"
+    elif ! maiad_has '$rspamd_url' \
+         || ! cron_has '$rspamd_controller_url' /var/lib/maia/scripts/process-quarantine.pl; then
+        skipped "this Maia source can neither ask rspamd nor teach it"
+    else
+        real_ok=1
+        for pair in "maia-rspamd $RSPAMD_IMAGE" "maia-valkey $VALKEY_IMAGE"; do
+            target=${pair%% *} image=${pair#* }
+            docker image inspect "$image" >/dev/null 2>&1 && continue
+            build_log=$(mktemp)
+            if docker build --progress=plain --target "$target" -t "$image" "$root" >"$build_log" 2>&1; then
+                echo "     built $image"
+            else
+                fail "$image could not be built"
+                tail -n 25 "$build_log"
+                real_ok=0
+            fi
+            rm -f "$build_log"
+        done
+        # the fingerprint of rspamd's package signing key the image was built
+        # with, as the Dockerfile can pin it (RSPAMD_KEY_FINGERPRINT)
+        if [ "$real_ok" = 1 ]; then
+            echo "     rspamd's package signing key: $(docker run --rm --entrypoint cat "$RSPAMD_IMAGE" \
+                /usr/share/maia/rspamd-key.fingerprint 2>/dev/null | tr '\n' ' ')"
+        fi
+        healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ]; }
+        start_valkey() {
+            docker run -d --name "$valkey_real" --network "$net" --network-alias valkey.test \
+                -v "$valkey_volume:/var/lib/valkey" "$VALKEY_IMAGE" >/dev/null
+        }
+        # learns spam|ham: how many messages rspamd's Bayes has learned as that
+        learns() { docker exec "$valkey_real" valkey-cli hget RS "learns_$1" 2>/dev/null | tr -cd '0-9-'; }
+        real_password=maia-test-rspamd-real
+        if [ "$real_ok" = 1 ]; then
+            docker rm -f -v "$valkey_real" "$rspamd_real" >/dev/null 2>&1 || true
+            docker volume rm "$valkey_volume" >/dev/null 2>&1 || true
+            start_valkey
+            docker run -d --name "$rspamd_real" --network "$net" --network-alias rspamd.test \
+                -e MAIA_RSPAMD_PASSWORD="$real_password" -e MAIA_VALKEY_HOST=valkey.test \
+                "$RSPAMD_IMAGE" >/dev/null
+            if wait_until 90 healthy "$valkey_real" && wait_until 240 healthy "$rspamd_real"; then
+                ok "maia-valkey and maia-rspamd start and report healthy"
+            else
+                fail "maia-valkey or maia-rspamd did not become healthy"
+                docker logs "$valkey_real" 2>&1 | tail -n 8
+                docker logs "$rspamd_real" 2>&1 | tail -n 15
+                real_ok=0
+            fi
+        fi
+        if [ "$real_ok" = 1 ]; then
+            rspamd_log=$(docker logs "$rspamd_real" 2>&1)
+            if grep -q 'maia-rspamd: rspamd for comparison only: Valkey at valkey.test:6379, autolearn true' <<<"$rspamd_log" \
+               && ! grep -q -F "$real_password" <<<"$rspamd_log" \
+               && docker exec "$rspamd_real" grep -q '^password = "\$2\$' /etc/rspamd/local.d/worker-controller.inc; then
+                ok "maia-rspamd says what it uses, and keeps only a hash of the controller's password"
+            else
+                fail "maia-rspamd's start: $(grep 'maia-rspamd:' <<<"$rspamd_log" | tail -n 3 | tr '\n' ' ')"
+            fi
+
+            # maia-scan, told MAIA_RSPAMD_URL
+            docker rm -f -v "$scan_rspamd" >/dev/null 2>&1 || true
+            docker run -d --name "$scan_rspamd" --network "$net" "${scan_env[@]}" \
+                -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
+                -e MAIA_RSPAMD_URL=http://rspamd.test:11333/checkv2 "$SCAN_IMAGE" >/dev/null
+            if wait_for_scan "$scan_rspamd"; then
+                subject="Maia regression real rspamd"
+                answer=$(docker exec "$sink" python /send-mail.py --host "$scan_rspamd" --to "$admin" \
+                    --from rspamd-test@clean.example --subject "$subject" \
+                    --xforward "ADDR=192.0.2.7 HELO=client.example NAME=host.client.example" 2>&1 || true)
+                real_line() { log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=-?[0-9.]+/15\.00 action="[a-z ]+" time=[0-9.]+s$'; }
+                if grep -q '^answer: 2' <<<"$answer" && wait_until 20 real_line \
+                   && log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ symbols=[A-Z]'; then
+                    ok "maia-scan, given MAIA_RSPAMD_URL, has rspamd's real score and symbols in its log beside SpamAssassin's score"
+                else
+                    fail "maia-scan with MAIA_RSPAMD_URL: ${answer:-no answer}"
+                    docker logs "$scan_rspamd" 2>&1 | grep -E 'rspamd|SpamControl' | tail -n 4
+                fi
+                if wait_until 10 log_has "$rspamd_real" 'ip: 192\.0\.2\.7'; then
+                    ok "rspamd logs the message to the container log, with the client's address maiad passed on"
+                else
+                    fail "rspamd's log has no line for the message from 192.0.2.7"
+                    docker logs "$rspamd_real" 2>&1 | tail -n 5 | cut -c1-200
+                fi
+            else
+                fail "maia-scan with MAIA_RSPAMD_URL did not come up"
+                docker logs "$scan_rspamd" 2>&1 | tail -n 10
+            fi
+            docker rm -f -v "$scan_rspamd" >/dev/null 2>&1 || true
+
+            # maia-cron, told MAIA_RSPAMD_CONTROLLER_URL and MAIA_RSPAMD_PASSWORD
+            cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
+            real_text() {
+                printf '%s\n' "From: rspamd-real@example.org" "To: $admin" "Subject: $1" \
+                    "Message-ID: <$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')@example.org>" "" \
+                    "$2 harbour lantern orchard marigold cutlery quarterly velvet kettle ribbon" \
+                    "saddle meadow pewter thimble lagoon walnut tapestry brook juniper ledger" \
+                    "trellis seedling greenhouse perennial compost brochure petunia mulch."
+            }
+            spam_before=$(learns spam) ham_before=$(learns ham)
+            spam_id=$(put_item "Maia regression real learn spam" rspamd-real@example.org 600 12 \
+                "$(real_text "Maia regression real learn spam" "Discount pharmacy winnings")" C "$admin_id")
+            ham_id=$(put_item "Maia regression real learn ham" rspamd-real@example.org 600 -1 \
+                "$(real_text "Maia regression real learn ham" "Minutes of the garden club")" G "$admin_id")
+            cron_extra=(-e MAIA_RSPAMD_CONTROLLER_URL=http://rspamd.test:11334 -e MAIA_RSPAMD_PASSWORD="$real_password"
+                        -e MAIA_PQ_LOG_LEVEL=info)
+            pq_out=$(cron maia-cron-run process-quarantine.pl --learn </dev/null 2>&1) || true
+            cron_extra=()
+            spam_after=$(learns spam) ham_after=$(learns ham)
+            if grep -q "rspamd-learn: mail_id=$spam_id spam: learned\$" <<<"$pq_out" \
+               && grep -q "rspamd-learn: mail_id=$ham_id ham: learned\$" <<<"$pq_out" \
+               && [ "${spam_after:-0}" -gt "${spam_before:-0}" ] && [ "${ham_after:-0}" -gt "${ham_before:-0}" ]; then
+                ok "maia-cron, given MAIA_RSPAMD_CONTROLLER_URL and the password, teaches rspamd a confirmed spam and non-spam (spam ${spam_before:-0} -> $spam_after, ham ${ham_before:-0} -> $ham_after)"
+            else
+                fail "maia-cron teaching rspamd: spam ${spam_before:-none} -> ${spam_after:-none}, ham ${ham_before:-none} -> ${ham_after:-none}"
+                { grep -E 'rspamd|WARN' <<<"$pq_out" | tail -n 5; } || true
+                docker exec "$valkey_real" valkey-cli --scan --count 100 2>/dev/null | head -n 5 | sed 's/^/     key: /'
+            fi
+            if grep -q -F "$real_password" <<<"$pq_out"; then
+                fail "process-quarantine.pl's log has rspamd's password in it"
+            fi
+
+            # Valkey stopped and started again, on the same volume
+            docker stop -t 30 "$valkey_real" >/dev/null 2>&1 || true
+            docker rm -f "$valkey_real" >/dev/null 2>&1 || true
+            start_valkey
+            if wait_until 90 healthy "$valkey_real" && [ -n "$spam_after" ] \
+               && [ "$(learns spam)" = "$spam_after" ] && [ "$(learns ham)" = "$ham_after" ]; then
+                ok "what rspamd learned is still in Valkey after it is stopped and started again"
+            else
+                fail "after Valkey started again: spam $(learns spam) (was ${spam_after:-none}), ham $(learns ham) (was ${ham_after:-none})"
+                docker logs "$valkey_real" 2>&1 | tail -n 5
+            fi
+        fi
+        docker rm -f -v "$valkey_real" "$rspamd_real" >/dev/null 2>&1 || true
+        docker volume rm "$valkey_volume" >/dev/null 2>&1 || true
+    fi
+fi
