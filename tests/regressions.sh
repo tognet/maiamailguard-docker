@@ -1629,3 +1629,212 @@ SQL
     docker run --rm -v "$imap_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
     rmdir "$imap_dir" 2>/dev/null || true
 fi
+
+# --- rspamd asked as well, for comparison ------------------------------------------------
+# maiad can ask rspamd about each message SpamAssassin has looked at, and log
+# what the two made of it side by side ($rspamd_url). It is for comparison
+# only: whatever rspamd answers, and whether it answers at all, a message goes
+# the way SpamAssassin's score sends it.
+#
+# A filter of its own asks tests/rspamd-stub.py, known to it as rspamd.test,
+# which answers as the Subject of each message tells it to. The filter has one
+# maiad process, so that failures in a row are counted in one place, and waits
+# 3 seconds for an answer.
+#
+# The database only gives the item's number for the log line: one run with
+# MariaDB and one with PostgreSQL is enough.
+case "$kind" in maia-database|postgres)
+    note "regressions: rspamd asked as well, for comparison"
+    # shellcheck disable=SC2016  # the setting's name, not a shell variable
+    if maiad_has '$rspamd_url'; then
+        rspamd_dir=$(mktemp -d)
+        mkdir "$rspamd_dir/scan"
+        cat >"$rspamd_dir/scan/maiad.local.conf" <<'CONF'
+# The regression tests' own settings (tests/regressions.sh).
+$rspamd_url = 'http://rspamd.test:11333/checkv2';
+$rspamd_timeout = 3;
+CONF
+        chmod 0755 "$rspamd_dir" "$rspamd_dir/scan"
+        chmod 0644 "$rspamd_dir/scan/maiad.local.conf"
+        # start_rspamd_stub: the stand-in, and wait until it takes connections.
+        start_rspamd_stub() {
+            docker rm -f -v "$rspamd_stub" >/dev/null 2>&1 || true
+            docker run -d --name "$rspamd_stub" --network "$net" --network-alias rspamd.test \
+                -v "$root/tests/rspamd-stub.py:/rspamd-stub.py:ro" \
+                "$PYTHON_IMAGE" python /rspamd-stub.py >/dev/null
+            wait_until 40 docker exec "$sink" python -c \
+                'import socket; socket.create_connection(("rspamd.test", 11333), 2).close()' 2>/dev/null
+        }
+        # rspamd_send OPTION...: a message for the administrator, handed to
+        # this filter; prints send-mail.py's answer.
+        rspamd_send() { docker exec "$sink" python /send-mail.py --host "$scan_rspamd" --to "$admin" "$@" 2>&1 || true; }
+        # rspamd_logged PATTERN: the filter's log has a line that matches.
+        rspamd_logged() { docker logs "$scan_rspamd" 2>&1 | grep -q -E -- "$1"; }
+        # rspamd_failures: how many times the log says rspamd gave no answer.
+        rspamd_failures() { docker logs "$scan_rspamd" 2>&1 | grep -c -F 'rspamd-compare: rspamd was asked and gave no usable answer' || true; }
+        # stub_saw SUBJECT: what the stand-in noted of the request about that
+        # message, if it got one.
+        stub_saw() { docker logs "$rspamd_stub" 2>/dev/null | grep -F "\"subject\": \"$1\"" || true; }
+        # passed_on SUBJECT ANSWER: the filter took the message and the mail
+        # server received it.
+        passed_on() { grep -q '^answer: 2' <<<"$2" && wait_until 10 sink_subject "$1"; }
+
+        docker rm -f -v "$scan_rspamd" >/dev/null 2>&1 || true
+        docker run -d --name "$scan_rspamd" --network "$net" "${scan_env[@]}" \
+            -e MAIA_REINJECT_HOST=smtp.test -e MAIA_REINJECT_PORT=2525 -e MAIA_SCAN_ALLOW="$test_subnet" \
+            -e MAIA_SCAN_PROCESSES=1 \
+            -v "$rspamd_dir/scan:/etc/maia/scan" "$SCAN_IMAGE" >/dev/null
+        if start_rspamd_stub && wait_for_scan "$scan_rspamd"; then
+            if rspamd_logged 'SpamControl: rspamd at http://rspamd\.test:11333/checkv2 is asked about each message as well, for comparison only'; then
+                ok "maiad says at its start that rspamd is asked as well, for comparison only"
+            else
+                fail "maiad does not say at its start that rspamd is asked as well"
+                docker logs "$scan_rspamd" 2>&1 | grep -i -E 'rspamd|SpamControl' | tail -n 5
+            fi
+
+            # A clean message, from a client the mail server names with XFORWARD.
+            subject="Maia regression rspamd clean"
+            answer=$(rspamd_send --subject "$subject" --xforward "ADDR=192.0.2.7 HELO=client.example NAME=host.client.example")
+            if passed_on "$subject" "$answer" \
+               && wait_until 10 rspamd_logged 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=1\.50/15\.00 action="no action" time=[0-9.]+s$' \
+               && rspamd_logged 'rspamd-compare: mail_id=[0-9]+ symbols=STAND_IN_SCORE\(1\.60\),MIME_GOOD\(-0\.10\)$'; then
+                ok "a clean message is delivered, and the log has rspamd's score, action and symbols beside SpamAssassin's score"
+            else
+                fail "a clean message with rspamd asked as well: ${answer:-no answer}"
+                docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd' | tail -n 5
+            fi
+            seen=$(stub_saw "$subject")
+            if grep -q -F '"path": "/checkv2"' <<<"$seen" && grep -q -F '"ip": "192.0.2.7"' <<<"$seen" \
+               && grep -q -F '"helo": "client.example"' <<<"$seen" && grep -q -F '"hostname": "host.client.example"' <<<"$seen" \
+               && grep -q -F '"from": "sender@example.net"' <<<"$seen" && grep -q -F "\"rcpt\": [\"$admin\"]" <<<"$seen"; then
+                ok "rspamd is told the client's address, HELO name and host name, the sender and the recipient"
+            else
+                fail "what rspamd was told about the SMTP session: ${seen:-nothing}"
+            fi
+            # maiad puts three lines of its own in front of the message for
+            # SpamAssassin; they are not the message's, and rspamd gets none.
+            if grep -q -F '"header_names": ["From", "To", "Subject",' <<<"$seen" \
+               && ! grep -q -E 'X-Envelope-To|X-Maia-AV-Status|Return-Path' <<<"$seen"; then
+                ok "rspamd is sent the message as it came, without the lines maiad adds for SpamAssassin"
+            else
+                fail "the message rspamd was sent: ${seen:-nothing}"
+            fi
+
+            # rspamd would reject; SpamAssassin finds nothing: delivered.
+            subject="Maia regression rspamd clean score=20"
+            answer=$(rspamd_send --subject "$subject")
+            if passed_on "$subject" "$answer" \
+               && wait_until 10 rspamd_logged 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=20\.00/15\.00 action="reject"'; then
+                ok "a clean message that rspamd would reject is delivered all the same"
+            else
+                fail "a clean message that rspamd would reject: ${answer:-no answer}"
+            fi
+
+            # SpamAssassin's spam; rspamd finds nothing: quarantined. The
+            # log line names the quarantine item.
+            subject="Maia regression rspamd spam score=-2.5"
+            answer=$(rspamd_send --kind spam --subject "$subject")
+            spam_id=$(echo "SELECT id FROM maia_mail WHERE subject = '$subject';" | sql | tr -d '[:space:]')
+            if grep -q '^answer: 2' <<<"$answer" && [ "$(quarantined "$subject" "'S'")" = 1 ] && ! sink_subject "$subject" \
+               && wait_until 10 rspamd_logged "rspamd-compare: mail_id=$spam_id sa=[0-9]{3,}[0-9.]* rspamd=-2\\.50/15\\.00 action=\"no action\""; then
+                ok "spam that rspamd finds nothing wrong with is quarantined all the same, and the log line has the item's number"
+            else
+                fail "spam that rspamd finds nothing wrong with: ${answer:-no answer}, item ${spam_id:-none}"
+                docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd-compare' | tail -n 3
+            fi
+
+            # Nobody there. (What the log gives as the reason depends on how
+            # the name, now unknown, fails to resolve.)
+            docker rm -f -v "$rspamd_stub" >/dev/null 2>&1 || true
+            before=$(rspamd_failures)
+            subject="Maia regression rspamd nobody there"
+            answer=$(rspamd_send --subject "$subject")
+            rspamd_one_more() { [ "$(rspamd_failures)" = $((before + 1)) ]; }
+            if passed_on "$subject" "$answer" && wait_until 10 rspamd_one_more; then
+                ok "with no rspamd there, the message is delivered and the log says that rspamd gave no answer"
+            else
+                fail "with no rspamd there: ${answer:-no answer}"
+                docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd-compare' | tail -n 3
+            fi
+
+            if start_rspamd_stub; then
+                # An HTTP error, and then an answer again: the count of
+                # failures in a row starts over.
+                before=$(rspamd_failures)
+                subject="Maia regression rspamd status=500"
+                answer=$(rspamd_send --subject "$subject")
+                if passed_on "$subject" "$answer" && wait_until 10 rspamd_logged 'gave no usable answer: HTTP status 500' \
+                   && rspamd_one_more; then
+                    ok "when rspamd answers with an HTTP error, the message is delivered and the log has the status"
+                else
+                    fail "when rspamd answers with an HTTP error: ${answer:-no answer}"
+                fi
+                subject="Maia regression rspamd answers again score=7.25"
+                answer=$(rspamd_send --subject "$subject")
+                if passed_on "$subject" "$answer" \
+                   && wait_until 10 rspamd_logged 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=7\.25/15\.00 action="add header"'; then
+                    ok "after failures, rspamd's next answer is logged as before"
+                else
+                    fail "rspamd's answer after failures: ${answer:-no answer}"
+                fi
+
+                # Three failures in a row: no JSON, no score, no answer in time.
+                subject="Maia regression rspamd garbage"
+                answer=$(rspamd_send --subject "$subject")
+                if passed_on "$subject" "$answer" && wait_until 10 rspamd_logged 'gave no usable answer: its answer is not a JSON object$'; then
+                    ok "when rspamd's answer is not JSON, the message is delivered and the log says so"
+                else
+                    fail "when rspamd's answer is not JSON: ${answer:-no answer}"
+                fi
+                subject="Maia regression rspamd no-score"
+                answer=$(rspamd_send --subject "$subject")
+                if passed_on "$subject" "$answer" && wait_until 10 rspamd_logged 'gave no usable answer: its answer holds no score$'; then
+                    ok "when rspamd's answer holds no score, the message is delivered and the log says so"
+                else
+                    fail "when rspamd's answer holds no score: ${answer:-no answer}"
+                fi
+                subject="Maia regression rspamd sleep=12"
+                started=$(date +%s)
+                answer=$(rspamd_send --subject "$subject")
+                took=$(( $(date +%s) - started ))
+                if passed_on "$subject" "$answer" && [ "$took" -lt 10 ] \
+                   && wait_until 10 rspamd_logged 'gave no usable answer: no answer within 3 s; that is 3 in a row, it is not asked again for 60 s$'; then
+                    ok "an rspamd that takes too long is waited for 3 seconds, not longer (${took}s), and the message is delivered"
+                else
+                    fail "an rspamd that takes too long: after ${took}s, ${answer:-no answer}"
+                    docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd-compare' | tail -n 3
+                fi
+
+                # After three failures in a row rspamd is left alone for a minute.
+                before=$(rspamd_failures)
+                subject="Maia regression rspamd left alone"
+                answer=$(rspamd_send --subject "$subject")
+                if passed_on "$subject" "$answer" && [ -z "$(stub_saw "$subject")" ] && [ "$(rspamd_failures)" = "$before" ]; then
+                    ok "after three failures in a row the next message is delivered without rspamd being asked"
+                else
+                    fail "after three failures in a row: ${answer:-no answer}; rspamd was asked: $(stub_saw "$subject" | cut -c1-80)"
+                fi
+            else
+                fail "the stand-in for rspamd did not come back"
+            fi
+
+            # None of it may count as trouble with a message.
+            if docker logs "$scan_rspamd" 2>&1 | grep -q -F 'TROUBLE'; then
+                fail "maiad reported trouble with a message while rspamd was asked as well"
+                docker logs "$scan_rspamd" 2>&1 | grep -F 'TROUBLE' | tail -n 3
+            else
+                ok "none of this is trouble with a message, as far as maiad's log goes"
+            fi
+        else
+            fail "the filter that asks rspamd as well, or the stand-in for rspamd, did not come up"
+            docker logs "$scan_rspamd" 2>&1 | tail -n 15
+            docker logs "$rspamd_stub" 2>&1 | tail -n 5
+        fi
+        docker rm -f -v "$scan_rspamd" "$rspamd_stub" >/dev/null 2>&1 || true
+        docker run --rm -v "$rspamd_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$rspamd_dir" 2>/dev/null || true
+    else
+        skipped "this Maia source's maiad cannot ask rspamd as well"
+    fi
+    ;;
+esac
