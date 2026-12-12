@@ -778,7 +778,8 @@ RUN set -eux; \
     mkdir -p /out; \
     curl -fsSL -o /out/rspamd.asc "${RSPAMD_KEY_URL}"; \
     fingerprints=$(gpg --show-keys --with-colons /out/rspamd.asc | awk -F: '$1 == "fpr" { print $10 }'); \
-    echo "maia: rspamd's package signing key: $fingerprints"; \
+    printf '%s\n' "$fingerprints" >/out/rspamd.fingerprint; \
+    echo "maia: rspamd's package signing key: $(tr '\n' ' ' </out/rspamd.fingerprint)"; \
     if [ -n "${RSPAMD_KEY_FINGERPRINT}" ]; then \
         printf '%s\n' "$fingerprints" | grep -qx "${RSPAMD_KEY_FINGERPRINT}" \
             || { echo "maia: rspamd's key is not the expected ${RSPAMD_KEY_FINGERPRINT}"; exit 1; }; \
@@ -797,8 +798,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 # its releases: Debian 13's own rspamd is a much older version. apt checks
 # every package against the key from the stage above.
 COPY --from=rspamd-key /out/rspamd.asc /etc/apt/keyrings/rspamd.asc
+# Its fingerprint(s), for anyone who wants to compare them with rspamd's.
+COPY --from=rspamd-key /out/rspamd.fingerprint /usr/share/maia/rspamd-key.fingerprint
 RUN set -eux; \
-    chmod 0644 /etc/apt/keyrings/rspamd.asc; \
+    chmod 0644 /etc/apt/keyrings/rspamd.asc /usr/share/maia/rspamd-key.fingerprint; \
     . /etc/os-release; \
     printf 'Types: deb\nURIs: https://rspamd.com/apt-stable/\nSuites: %s\nComponents: main\nSigned-By: /etc/apt/keyrings/rspamd.asc\n' \
         "$VERSION_CODENAME" >/etc/apt/sources.list.d/rspamd.sources; \

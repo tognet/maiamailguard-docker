@@ -2014,10 +2014,14 @@ if [ "$kind" = maia-database ]; then
                 tail -n 25 "$build_log"
                 real_ok=0
             fi
-            # the fingerprint of rspamd's package signing key, for the Dockerfile
-            grep -o "maia: rspamd's package signing key: .*" "$build_log" | head -n 1 | sed 's/^/     /' || true
             rm -f "$build_log"
         done
+        # the fingerprint of rspamd's package signing key the image was built
+        # with, as the Dockerfile can pin it (RSPAMD_KEY_FINGERPRINT)
+        if [ "$real_ok" = 1 ]; then
+            echo "     rspamd's package signing key: $(docker run --rm --entrypoint cat "$RSPAMD_IMAGE" \
+                /usr/share/maia/rspamd-key.fingerprint 2>/dev/null | tr '\n' ' ')"
+        fi
         healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ]; }
         start_valkey() {
             docker run -d --name "$valkey_real" --network "$net" --network-alias valkey.test \
