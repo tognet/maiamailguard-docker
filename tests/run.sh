@@ -3155,7 +3155,9 @@ else
         rm -f "$jar"
         case "$(tail -n 1 <<<"$page")" in
             *index.php*) echo ok ;;
-            *) sed 's/<[^>]*>/\n/g' <<<"$page" | grep -m 1 -E 'Login for user' | tr -s ' ' ;;
+            # Desert Sand, the MySQL schema's default theme, puts the reason
+            # on a line of its own.
+            *) sed 's/<[^>]*>/ /g' <<<"$page" | tr -s ' \n' '  ' | grep -o -m 1 'Login for user[^)]*)' ;;
         esac
     }
     # Every row made here, to see whether the check changed any.
