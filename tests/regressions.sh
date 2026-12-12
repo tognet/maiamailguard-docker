@@ -1275,6 +1275,49 @@ else
     skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
 fi
 
+# Admin Help. In every language but English some paragraphs were missing
+# (Norwegian lacked 13), so the page logged PHP warnings and showed empty
+# paragraphs; its link for ending an impersonation went to adminindex.php,
+# which does not exist; and the Languages page's [?] led to an anchor the
+# help page did not have (install_language). The redesigned pages' link
+# from a domain's transport settings had the same problem (domain_tranport).
+if has_fix adminhelp.php 'href="admindex.php'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    help_page=$(mktemp)
+    # the language is chosen at login: one session in each
+    for help_code_lang in no de fr; do
+        curl -s -o /dev/null -c "$help_page.$help_code_lang" -b "$help_page.$help_code_lang" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$help_code_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+    done
+    errors_before=$(web_errors)
+    help_empty=0
+    for help_code_lang in no de fr; do
+        curl -s -b "$help_page.$help_code_lang" -o "$help_page" "$base/hosted-mail/adminhelp.php" || true
+        help_empty=$((help_empty + $(grep -c -e '<p id="[a-z_]*">[[:space:]]*</p>' -e '<p></p>' -e '<b></b>' "$help_page" || true)))
+        rm -f "$help_page.$help_code_lang"
+    done
+    errors_after=$(web_errors)
+    help_links=$(grep -c -e 'href="admindex.php' "$help_page" || true)
+    help_bad=$(grep -c -e 'adminindex.php' "$help_page" || true)
+    # the anchor, as the original themes write it (name=) or the redesigned page (id=)
+    help_ids=$(grep -c -e 'id="install_languages"' -e 'name="install_languages"' "$help_page" || true)
+    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c 'adminhelp.php[^"]*#install_languages["?]' || true)
+    help_transport=1
+    if has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+        help_transport=$(grep -c 'id="domain_transport"' "$help_page" || true)
+    fi
+    if [ "$errors_after" = "$errors_before" ] && [ "$help_empty" = 0 ] && [ "$help_links" -ge 1 ] && [ "$help_bad" = 0 ] \
+            && [ "$help_ids" -ge 1 ] && [ "$lang_link" -ge 1 ] && [ "$help_transport" -ge 1 ]; then
+        ok "Admin Help in Norwegian, German and French has every paragraph, logs no PHP warnings, and its links and anchors lead somewhere"
+    else
+        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, install_languages anchor $help_ids, Languages' [?] to it $lang_link, domain_transport anchor $help_transport"
+    fi
+    rm -f "$help_page"
+else
+    skipped "this Maia source's Admin Help has missing paragraphs and links that lead nowhere"
+fi
+
 # Admin > Languages, Virus Aliases, Users and Domains. Installing or
 # uninstalling a language, and adding or deleting a virus alias, stopped with
 # a PHP error (the queries were written for the old database library), and
