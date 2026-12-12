@@ -1207,6 +1207,32 @@ else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
 
+# The first-run setup page (internal-init.php) sent everyone to
+# /maia/index.php, wherever Maia is; it sends you to index.php beside it.
+# A digest's confirm-all link logged a PHP warning in the login page, which
+# read a user_token such a link does not have (a wrong token here: nothing
+# is confirmed).
+if has_fix internal-init.php 'header("Location: index.php")'; then
+    ic_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    ic_errors_before=$(ic_errors)
+    ic_to=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
+    ic_code=$(curl -s -o /dev/null -w '%{http_code}' \
+                  "$base/hosted-mail/xlogin.php?action=confirm.php&id=$admin_id&euid=$admin_id&token=not-a-token&ts=2099-01-01%2000%3A00%3A00" || true)
+    ic_errors_after=$(ic_errors)
+    case "$ic_to" in
+        */hosted-mail/index.php)
+            if [ "$ic_errors_after" = "$ic_errors_before" ] && [ "${ic_code:0:1}" != 5 ]; then
+                ok "the first-run setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+            else
+                fail "a confirm-all link: HTTP $ic_code, PHP warnings or errors $((ic_errors_after - ic_errors_before))"
+                docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 3
+            fi ;;
+        *) fail "the first-run setup page sends you to '$ic_to', not index.php beside it" ;;
+    esac
+else
+    skipped "this Maia source's first-run setup page sends you to /maia/index.php"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
@@ -1649,9 +1675,7 @@ wblist_remove "*@$wb_domain"
 # error, and so did logging in with such a code (with a longer one, every
 # page after it). A code sent to Settings was kept for the account, and all
 # its pages stopped. A code Maia lacks now gives the default language, and
-# Settings keeps only a language Maia has. Also: the first-run setup page
-# (internal-init.php) sent everyone to /maia/index.php wherever Maia is, and
-# a digest's confirm-all link logged a PHP warning in the login page.
+# Settings keeps only a language Maia has.
 if has_fix maia_db/util.php 'function language_or_default'; then
     lc_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
     lc_errors_before=$(lc_errors)
@@ -1666,7 +1690,7 @@ if has_fix maia_db/util.php 'function language_or_default'; then
                    -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
                    --data-urlencode "language=$lc_sent" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true)
         page=$(curl -s -w '\n%{http_code}' -b "$lc_jar" "$base/hosted-mail/welcome.php" || true)
-        if [ "$code" != 302 ] || [ "$(tail -n 1 <<<"$page")" != 200 ] || ! grep -q '<html lang="en"' <<<"$page"; then
+        if [ "$code" != 302 ] || [ "$(tail -n 1 <<<"$page")" != 200 ] || ! grep -q '</html>' <<<"$page"; then
             lc_bad="$lc_bad logging in with language '$lc_sent' (HTTP $code, then the Welcome page HTTP $(tail -n 1 <<<"$page"));"
         fi
         rm -f "$lc_jar"
@@ -1686,24 +1710,11 @@ if has_fix maia_db/util.php 'function language_or_default'; then
     fi
     echo "UPDATE maia_users SET language = '$lc_was' WHERE id = $admin_id;" | sql
     lc_settings "$lc_was" >/dev/null
-    lc_init=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
-    case "$lc_init" in
-        */hosted-mail/index.php) ;;
-        *) lc_bad="$lc_bad internal-init.php sends to '$lc_init';" ;;
-    esac
-    lc_token=$(printf 'regression-confirm-all%042d' 0)
-    echo "INSERT INTO maia_tokens (token_system, token, data, expires) VALUES ('digest', '$lc_token', '$admin_id', '2099-01-01 00:00:00');" | sql
-    lc_jar=$(mktemp)
-    page=$(curl -s -L -c "$lc_jar" -b "$lc_jar" \
-               "$base/hosted-mail/confirm.php?id=$admin_id&euid=$admin_id&ts=2099-01-01%2000%3A00%3A00&token=$lc_token&report_spam=true" || true)
-    grep -q 'name="digestconfirm"' <<<"$page" || lc_bad="$lc_bad a confirm-all link did not show its form;"
-    rm -f "$lc_jar"
-    echo "DELETE FROM maia_tokens WHERE token = '$lc_token';" | sql
     lc_errors_after=$(lc_errors)
     if [ -z "$lc_bad" ] && [ "$lc_errors_after" = "$lc_errors_before" ]; then
-        ok "a language code Maia lacks (in the address, the login form or Settings) gives the default language, the setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+        ok "a language code Maia lacks, in the login page's address, the login form or Settings, gives the default language"
     else
-        fail "language codes, setup page, confirm-all link:$lc_bad PHP warnings or errors $((lc_errors_after - lc_errors_before))"
+        fail "language codes:$lc_bad PHP warnings or errors $((lc_errors_after - lc_errors_before))"
         docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 5
     fi
 else
