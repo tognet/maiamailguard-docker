@@ -765,11 +765,13 @@ CMD ["scan"]
 # ---------------------------------------------------------------------------
 FROM debian:${DEBIAN_TAG} AS rspamd-key
 
-# The key is fetched from rspamd's site over HTTPS. Its fingerprint is printed
-# in the build log; with RSPAMD_KEY_FINGERPRINT set, a key with any other
-# fingerprint stops the build.
+# The key is fetched from rspamd's site over HTTPS, and a key without this
+# fingerprint stops the build: the fingerprint of the key rspamd served when
+# this was written (December 2026). Should rspamd change its key, check the
+# new one with rspamd and change it here; set it empty to take whatever key
+# the site serves.
 ARG RSPAMD_KEY_URL=https://rspamd.com/apt-stable/gpg.key
-ARG RSPAMD_KEY_FINGERPRINT=
+ARG RSPAMD_KEY_FINGERPRINT=3FA347D5E599BE4595CA2576FFA232EDBF21E25E
 
 RUN set -eux; \
     apt-get update; \
