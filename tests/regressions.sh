@@ -654,6 +654,93 @@ else
     skipped "this Maia source's load-sa-rules.pl stops when another run adds a rule at the same moment"
 fi
 
+# maiad records the rules each spam fired: it adds a rule it has not seen
+# before, and counts a hit on each. Its processes work side by side, so two
+# can find the same new rule missing and both add it; the second insert was
+# refused, and since maiad's connection raises errors, the whole message was
+# refused for now (451). And each read a rule's count and wrote that number
+# plus one, so two that counted the same rule at the same moment lost one hit.
+# Ten rounds of eight messages at once (as many as the filter has
+# processes), each firing the 40 rules tests/run.sh gave this filter, with
+# those rules taken out of the database first, so that each round adds them
+# anew. (On a maiad without the fixes, hits were lost in every round; a
+# message was refused in about one round in six.)
+fix_added=0 fix_counted=0
+if maiad_has 'added by another maiad process meanwhile'; then fix_added=1; fi
+if maiad_has 'rule_count = rule_count + 1'; then fix_counted=1; fi
+if [ "$fix_added$fix_counted" != 00 ]; then
+    hit_rules=40 hit_mails=8 hit_rounds=10
+    hit_log_from=$(docker logs "$scan" 2>&1 | wc -l)
+    hit_problems="" hit_refused="" hit_counts_off=""
+    for round in $(seq 1 "$hit_rounds"); do
+        echo "DELETE FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%';" | sql
+        # shellcheck disable=SC2016  # expanded in the container
+        hit_answers=$(docker exec "$sink" sh -c '
+            i=0
+            while [ "$i" -lt "$3" ]; do
+                python /send-mail.py --host "$1" --to "$2" --kind clean --subject "Maia rule-hit race $4.$i" >/tmp/hit-race.$i 2>&1 &
+                i=$((i + 1))
+            done
+            wait
+            cat /tmp/hit-race.*; rm -f /tmp/hit-race.*' sh "$scan" "$admin" "$hit_mails" "$round" 2>&1) || true
+        accepted=$(grep -c '^answer: 2' <<<"$hit_answers" || true)
+        if [ "$accepted" != "$hit_mails" ]; then
+            hit_refused="$hit_refused round $round: $accepted of $hit_mails accepted ($(grep '^answer:' <<<"$hit_answers" | grep -v '^answer: 2' | head -n 1 | cut -c 1-160));"
+        fi
+        counts=$(echo "SELECT COUNT(*), COUNT(DISTINCT rule_name), SUM(CASE WHEN rule_count = $accepted THEN 1 ELSE 0 END)
+                         FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%';" | sql | tr -s '[:space:]|' ' ' | sed 's/^ //; s/ $//')
+        linked=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_sa_rules r ON r.id = t.rule_id
+                        JOIN maia_mail m ON m.id = t.mail_id
+                       WHERE r.rule_name LIKE 'MAIA_TEST_HIT_RACE%' AND m.subject LIKE 'Maia rule-hit race $round.%';" | sql | tr -d '[:space:]')
+        read -r rows names right <<<"$counts"
+        # What every message that was accepted must show, fixes or not: the
+        # rules there once each, and all 40 of its hits linked to it.
+        if [ "$accepted" = 0 ] || [ "$rows" != "$hit_rules" ] || [ "$names" != "$hit_rules" ] \
+                || [ "$linked" != $((hit_rules * accepted)) ]; then
+            hit_problems="$hit_problems round $round: $accepted accepted, $rows rows for $names of $hit_rules rules, $linked hits linked;"
+        fi
+        # How many rules counted how many hits ("8x40" when all is well).
+        spread=$(echo "SELECT rule_count, COUNT(*) FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%'
+                        GROUP BY rule_count ORDER BY rule_count;" | sql | tr -s ' |\t' 'x' | sed 's/^x//; s/x$//' | tr '\n' ' ')
+        if [ "${right:-0}" != "$hit_rules" ]; then
+            hit_counts_off="$hit_counts_off round $round, $accepted messages: ${spread% };"
+        fi
+    done
+    hit_errors=$(docker logs "$scan" 2>&1 | tail -n +"$((hit_log_from + 1))" \
+        | grep -i -E 'Duplicate entry|duplicate key value|\[record_tests\] Couldn' || true)
+    if [ -n "$hit_problems" ]; then
+        fail "messages that fire the same new rules at once:$hit_problems"
+    fi
+    if [ "$fix_added" = 1 ]; then
+        if [ -z "$hit_refused" ] && [ -z "$hit_errors" ]; then
+            ok "$hit_mails messages at once that add the same new rules are all accepted, in $hit_rounds rounds, with no error"
+        else
+            fail "messages at once that add the same new rules:${hit_refused:- all accepted;} lines about it in the log: $(grep -c . <<<"$hit_errors" || true)"
+            head -n 2 <<<"$hit_errors" | cut -c 1-300 | sed 's/^/     /'
+        fi
+    else
+        skipped "this Maia source's maiad refuses a message for now when another of its processes adds the same new rule"
+    fi
+    if [ "$fix_counted" = 1 ]; then
+        if [ -z "$hit_counts_off" ]; then
+            ok "every hit of $hit_mails messages at once on the same $hit_rules rules is counted, in $hit_rounds rounds"
+        else
+            fail "hits lost when messages at once count the same rules (hits x rules):$hit_counts_off"
+        fi
+    else
+        skipped "this Maia source's maiad loses a hit when two of its processes count the same rule at once"
+    fi
+    sql <<SQL
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia rule-hit race%');
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia rule-hit race%');
+DELETE FROM maia_mail WHERE subject LIKE 'Maia rule-hit race%';
+DELETE FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%';
+SQL
+else
+    skipped "this Maia source's maiad refuses a message for now when another of its processes adds the same new rule"
+    skipped "this Maia source's maiad loses a hit when two of its processes count the same rule at once"
+fi
+
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')

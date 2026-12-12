@@ -1521,6 +1521,12 @@ describe MAIA_TEST_OWN_PLUGIN A rule that needs the administrator's own plugin
 score    MAIA_TEST_OWN_PLUGIN 0.1
 endif
 CF
+# Rules for tests/regressions.sh, which sends several messages at once that
+# fire all of them, to see what maiad's processes make of rules they record
+# at the same moment.
+for i in $(seq -w 1 40); do
+    printf 'header   MAIA_TEST_HIT_RACE_%s Subject =~ /Maia rule-hit race/\nscore    MAIA_TEST_HIT_RACE_%s 1\n' "$i" "$i"
+done >"$own/spamassassin/80_maia_hit_race.cf"
 chmod 0755 "$own" "$own/scan" "$own/spamassassin"
 chmod 0644 "$own/spamassassin"/*
 own_rule_before=$(cksum <"$own/spamassassin/local.cf")
