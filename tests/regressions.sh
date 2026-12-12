@@ -1654,7 +1654,8 @@ CONF
     docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
     # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
     # config.local.php; logs in, and prints where the login sent the browser
-    # ("index.php" when it worked).
+    # ("index.php" when it worked). What the page sent with it is in
+    # $imap_dir/login-body.
     web_login_as() {
         printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
         chmod 0644 "$imap_dir/web/config.local.php"
@@ -1670,7 +1671,7 @@ CONF
         done
         local auth_base
         auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
-        curl -s -o /dev/null -D - \
+        curl -s -o "$imap_dir/login-body" -D - \
             -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
             -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
             | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
@@ -1781,6 +1782,7 @@ SQL
 [ "$#" -eq 2 ] && [ "$1" = extuser ] || exit 1
 case "$2" in
     'ext-password' | 'pa&ss;w(or)d' | 'two" "words') exit 0 ;;
+    'ext-chatty') echo 'maia-auth-test says hello'; exit 0 ;;
 esac
 exit 1
 SH
@@ -1816,6 +1818,21 @@ SH
         fi
     else
         skipped "this Maia source hands the external program a password with backslashes added, or split in two"
+    fi
+    # The program's output: auth_external() ran it with system(), which sends
+    # whatever it prints to the browser, before the login page has sent its
+    # redirect. With PHP's output buffering off, the redirect is then lost and
+    # a right password ends on a blank page; with it on, the output still
+    # reaches whoever is at the login page. With exec() it is kept from both.
+    if has_fix auth.php 'exec("$auth_external'; then
+        where=$(web_login_as extuser@example.com ext-chatty "$external")
+        if grep -q 'index\.php' <<<"$where" && ! grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body"; then
+            ok "an external program that prints something logs in, and what it prints stays out of the page"
+        else
+            fail "an external program that prints something: sent to '${where:-nowhere}', its output in the page: $(grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body" && echo yes || echo no)"
+        fi
+    else
+        skipped "this Maia source sends what the external program prints to the browser"
     fi
     sql <<SQL
 DELETE FROM maia_stats WHERE user_id IN (SELECT maia_user_id FROM users WHERE email = 'extuser');
