@@ -741,6 +741,72 @@ else
     skipped "this Maia source's maiad loses a hit when two of its processes count the same rule at once"
 fi
 
+# An insert of a new rule that the database refuses is tried again. MariaDB
+# breaks a deadlock between processes adding the same rule by refusing one
+# of the inserts outright, and the rule is not there to be found until the
+# other process has finished its own: maiad then refused the message for now
+# (451), which is what the rounds above ran into now and then, their rules
+# being deleted and added again each round. Here the database itself refuses
+# the first two inserts of one of those rules, through a trigger that counts
+# on a sequence (a sequence keeps its count when the insert is undone). The
+# message is accepted all the same, on the third insert of that rule.
+if maiad_has 'was refused (%s), trying again'; then
+    echo "DELETE FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%';" | sql
+    if [ "$db_type" = mysql ]; then
+        sql <<'SQL'
+DROP TRIGGER IF EXISTS maia_test_refuse;
+DROP SEQUENCE IF EXISTS maia_test_refuse_seq;
+CREATE SEQUENCE maia_test_refuse_seq START WITH 1 INCREMENT BY 1 NOCACHE;
+DELIMITER //
+CREATE TRIGGER maia_test_refuse BEFORE INSERT ON maia_sa_rules FOR EACH ROW
+BEGIN
+  IF NEW.rule_name = 'MAIA_TEST_HIT_RACE_07' AND NEXTVAL(maia_test_refuse_seq) <= 2 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused for the test';
+  END IF;
+END//
+DELIMITER ;
+SQL
+        refuse_tried_sql="SELECT NEXTVAL(maia_test_refuse_seq) - 1;"
+        refuse_drop_sql="DROP TRIGGER IF EXISTS maia_test_refuse; DROP SEQUENCE IF EXISTS maia_test_refuse_seq;"
+    else
+        sql <<'SQL'
+SET client_min_messages = warning;
+DROP TRIGGER IF EXISTS maia_test_refuse ON maia_sa_rules;
+DROP SEQUENCE IF EXISTS maia_test_refuse_seq;
+CREATE SEQUENCE maia_test_refuse_seq;
+CREATE OR REPLACE FUNCTION maia_test_refuse_fn() RETURNS trigger AS $$
+BEGIN
+  IF NEW.rule_name = 'MAIA_TEST_HIT_RACE_07' AND nextval('maia_test_refuse_seq') <= 2 THEN
+    RAISE EXCEPTION 'refused for the test';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER maia_test_refuse BEFORE INSERT ON maia_sa_rules FOR EACH ROW EXECUTE FUNCTION maia_test_refuse_fn();
+SQL
+        refuse_tried_sql="SELECT nextval('maia_test_refuse_seq') - 1;"
+        refuse_drop_sql="SET client_min_messages = warning; DROP TRIGGER IF EXISTS maia_test_refuse ON maia_sa_rules; DROP FUNCTION IF EXISTS maia_test_refuse_fn(); DROP SEQUENCE IF EXISTS maia_test_refuse_seq;"
+    fi
+    refuse_answer=$(lmtp --kind clean --subject "Maia rule-hit race refused" 2>&1 || true)
+    refuse_tried=$(echo "$refuse_tried_sql" | sql | tr -d '[:space:]')
+    echo "$refuse_drop_sql" | sql
+    refuse_rules=$(echo "SELECT COUNT(*) FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%' AND rule_count = 1;" | sql | tr -d '[:space:]')
+    refuse_linked=$(echo "SELECT COUNT(*) FROM maia_sa_rules_triggered t JOIN maia_mail m ON m.id = t.mail_id
+                           WHERE m.subject = 'Maia rule-hit race refused';" | sql | tr -d '[:space:]')
+    sql <<SQL
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule-hit race refused');
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject = 'Maia rule-hit race refused');
+DELETE FROM maia_mail WHERE subject = 'Maia rule-hit race refused';
+DELETE FROM maia_sa_rules WHERE rule_name LIKE 'MAIA_TEST_HIT_RACE%';
+SQL
+    if grep -q '^answer: 2' <<<"$refuse_answer" && [ "$refuse_tried" = 3 ] && [ "$refuse_rules" = 40 ] && [ "$refuse_linked" = 40 ]; then
+        ok "a message whose new rule the database refuses twice is accepted, on the third insert, with all 40 rules counted and linked"
+    else
+        fail "a new rule refused twice by the database: $({ grep '^answer:' <<<"$refuse_answer" | head -n 1 | cut -c 1-160; } || true); inserts of it tried: ${refuse_tried:-?}; rules counted: ${refuse_rules:-?} of 40; hits linked: ${refuse_linked:-?}"
+    fi
+else
+    skipped "this Maia source's maiad refuses a message for now when the database refuses the insert of a new rule once"
+fi
+
 # With each hit, maiad writes the score the rule had in the message back to
 # the database where it differs from the stored one. It compared every rule
 # with the stored score of the last rule the message fired, and as text: a
