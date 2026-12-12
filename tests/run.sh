@@ -49,6 +49,10 @@ MARIADB_IMAGE=${MARIADB_IMAGE:-mariadb:11.8}
 POSTGRES_IMAGE=${POSTGRES_IMAGE:-postgres:17}
 
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3-alpine}
+# compose.rspamd.yaml's two containers; built by tests/regressions.sh when
+# missing (Linux only for now).
+RSPAMD_IMAGE=${RSPAMD_IMAGE:-maia-rspamd:ci}
+VALKEY_IMAGE=${VALKEY_IMAGE:-maia-valkey:ci}
 
 net=maia-test-$kind
 db=maia-test-$kind-db
@@ -66,6 +70,9 @@ scan_crypt=maia-test-$kind-scan-crypt
 scan_reg=maia-test-$kind-scan-reg
 scan_rspamd=maia-test-$kind-scan-rspamd
 rspamd_stub=maia-test-$kind-rspamd
+rspamd_real=maia-test-$kind-rspamd-real
+valkey_real=maia-test-$kind-valkey
+valkey_volume=maia-test-$kind-valkey-data
 imap=maia-test-$kind-imap
 web_auth=maia-test-$kind-web-auth
 web_fork=maia-test-$kind-web-fork
@@ -99,9 +106,10 @@ own=""
 web_own=""
 cleanup() {
     docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$web_auth" \
-        "$dns_a" "$dns_b" "$scan_rspamd" "$rspamd_stub" >/dev/null 2>&1 || true
+        "$dns_a" "$dns_b" "$scan_rspamd" "$rspamd_stub" "$rspamd_real" "$valkey_real" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
+    docker volume rm "$valkey_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi

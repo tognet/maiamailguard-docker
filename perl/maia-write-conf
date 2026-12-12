@@ -35,6 +35,18 @@ my $txrep_file = "$sa_etc/10_maia_txrep.cf";
 my $pre_file   = "$sa_etc/maia.pre";
 my $dns_file   = "$sa_etc/10_maia_dns.cf";
 
+# script_knows SCRIPT TEXT: whether Maia's script SCRIPT has TEXT in it, as a
+# setting it reads. (If the script cannot be read, the setting is written all
+# the same.)
+sub script_knows {
+    my ($script, $text) = @_;
+    open(my $sf, '<', "/var/lib/maia/scripts/$script") or return 1;
+    while (my $line = <$sf>) {
+        return 1 if index($line, $text) >= 0;
+    }
+    return 0;
+}
+
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {
     my @names = qw(none error warn info debug debug-worker debug-email debug-sa-info debug-sa-all);
@@ -121,6 +133,24 @@ if (defined(my $smtp_host = env_value('MAIA_SMTP_HOST'))) {
     );
     $conf .= "\n# Outgoing mail for Maia's own messages (MAIA_SMTP_*), read by MaiaMail.pm.\n";
     $conf .= "\$maia_smtp_$_ = $smtp{$_};\n" for sort keys %smtp;
+}
+
+# rspamd taught what users confirm (MAIA_RSPAMD_CONTROLLER_URL, with
+# MAIA_RSPAMD_PASSWORD; compose.rspamd.yaml sets them): process-quarantine.pl,
+# in maia-cron only, and only one that can.
+if (!$filter && defined(my $controller = env_value('MAIA_RSPAMD_CONTROLLER_URL'))) {
+    die "maia: MAIA_RSPAMD_CONTROLLER_URL must be an http:// or https:// address such as http://maia-rspamd:11334\n"
+        unless $controller =~ m{^https?://[\041-\176]+\z}i;
+    if (script_knows('process-quarantine.pl', '$rspamd_controller_url')) {
+        my $rspamd_password = env_secret('MAIA_RSPAMD_PASSWORD');
+        print STDERR "maia: MAIA_RSPAMD_CONTROLLER_URL is set without MAIA_RSPAMD_PASSWORD; rspamd will refuse to learn\n"
+            unless defined $rspamd_password;
+        $conf .= "\n# rspamd is taught what users confirm (MAIA_RSPAMD_CONTROLLER_URL).\n";
+        $conf .= "\$rspamd_controller_url = " . perl_quote($controller) . ";\n";
+        $conf .= "\$rspamd_password = " . perl_quote($rspamd_password // '') . ";\n";
+    } else {
+        print STDERR "maia: MAIA_RSPAMD_CONTROLLER_URL is set, but this process-quarantine.pl cannot teach rspamd; left out\n";
+    }
 }
 
 if (defined $local) {

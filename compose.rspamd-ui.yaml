@@ -1,0 +1,17 @@
+# Added after compose.rspamd.yaml to reach rspamd's own web interface, where
+# its Bayes counts, history and settings can be seen:
+#
+#   COMPOSE_FILE=compose.yaml:compose.rspamd.yaml:compose.rspamd-ui.yaml
+#
+# It is then at http://127.0.0.1:11334/ on this host, for an SSH tunnel or a
+# reverse proxy of yours; log in with MAIA_RSPAMD_PASSWORD. The password lets
+# whoever has it teach rspamd and change its settings, and the connection is
+# not encrypted: keep it on 127.0.0.1 unless the network it is opened to is
+# yours.
+#   MAIA_RSPAMD_UI_ADDRESS   the address it is published on (127.0.0.1)
+#   MAIA_RSPAMD_UI_PORT      the port (11334)
+
+services:
+  maia-rspamd:
+    ports:
+      - "${MAIA_RSPAMD_UI_ADDRESS:-127.0.0.1}:${MAIA_RSPAMD_UI_PORT:-11334}:11334"

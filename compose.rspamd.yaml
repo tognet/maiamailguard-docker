@@ -1,0 +1,88 @@
+# Added to compose.yaml for a trial of rspamd beside SpamAssassin:
+#
+#   COMPOSE_FILE=compose.yaml:compose.rspamd.yaml          (in .env)
+#   MAIA_RSPAMD_PASSWORD=a-long-password-of-your-own       (in .env)
+#
+# rspamd decides nothing here. maiad in maia-scan asks it about each message
+# SpamAssassin has looked at and logs what the two made of it side by side
+# ("rspamd-compare:" lines), and process-quarantine.pl in maia-cron teaches its
+# Bayes classifier every item users confirm as spam or not spam
+# ("rspamd-learn:" lines). See "Trying rspamd beside SpamAssassin" in the
+# README. It needs a Maia source that can do this (the rspamd branch of the
+# tognet fork); with one that cannot, maia-scan and maia-cron say so in their
+# logs and go on without it.
+#
+# Two containers more, on the private network only:
+#   maia-rspamd   rspamd: its scan worker for maiad, its controller for
+#                 process-quarantine.pl and its web interface
+#   maia-valkey   Valkey, where rspamd keeps what it learns
+# Both run on the host that runs maia-scan (COMPOSE_PROFILES "scan"). maia-cron
+# reaches the controller by name, so it runs on the same host here.
+#
+# rspamd's web interface: add compose.rspamd-ui.yaml as well.
+
+x-maia-trial: &maia-trial
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  logging:
+    driver: json-file
+    options:
+      max-size: 100m
+      max-file: "3"
+
+services:
+  maia-rspamd:
+    <<: *maia-trial
+    profiles: [scan]
+    image: ${MAIA_RSPAMD_IMAGE:-maia-rspamd}
+    build:
+      context: .
+      target: maia-rspamd
+    environment:
+      # Only so that log messages can name your files by their path on this host.
+      MAIA_DIR: ${MAIA_DIR:-/opt/maia}
+      MAIA_RSPAMD_PASSWORD: ${MAIA_RSPAMD_PASSWORD:?Set MAIA_RSPAMD_PASSWORD in .env for compose.rspamd.yaml}
+      TZ: ${TZ:-UTC}
+    # The most memory rspamd may use, swap included. 0 means no ceiling.
+    mem_limit: ${MAIA_RSPAMD_MEMORY:-1g}
+    memswap_limit: ${MAIA_RSPAMD_MEMORY:-1g}
+    volumes:
+      - maia-rspamd:/var/lib/rspamd
+      # your own rspamd settings: *.conf and *.inc, which go to rspamd's local.d
+      - ${MAIA_DIR:-/opt/maia}/rspamd:/etc/maia/rspamd
+    depends_on:
+      maia-valkey:
+        condition: service_healthy
+
+  maia-valkey:
+    <<: *maia-trial
+    profiles: [scan]
+    image: ${MAIA_VALKEY_IMAGE:-maia-valkey}
+    build:
+      context: .
+      target: maia-valkey
+    environment:
+      TZ: ${TZ:-UTC}
+    # The container's ceiling; Valkey itself keeps below MAIA_VALKEY_MAXMEMORY
+    # (400mb by default).
+    mem_limit: ${MAIA_VALKEY_MEMORY:-512m}
+    memswap_limit: ${MAIA_VALKEY_MEMORY:-512m}
+    volumes:
+      - maia-valkey:/var/lib/valkey
+
+  maia-scan:
+    environment:
+      MAIA_RSPAMD_URL: ${MAIA_RSPAMD_URL:-http://maia-rspamd:11333/checkv2}
+
+  maia-cron:
+    environment:
+      MAIA_RSPAMD_CONTROLLER_URL: ${MAIA_RSPAMD_CONTROLLER_URL:-http://maia-rspamd:11334}
+      MAIA_RSPAMD_PASSWORD: ${MAIA_RSPAMD_PASSWORD:?Set MAIA_RSPAMD_PASSWORD in .env for compose.rspamd.yaml}
+      # The "rspamd-learn:" lines are at this level; the default is warn.
+      MAIA_PQ_LOG_LEVEL: ${MAIA_PQ_LOG_LEVEL:-info}
+
+volumes:
+  maia-rspamd:
+  maia-valkey:

@@ -87,7 +87,7 @@ sub host_path {
     my $host = env_value('MAIA_DIR');
     return $path unless defined $host;
     $host =~ s{/+\z}{};
-    $path =~ s{^\Q$etc\E/(?=(?:web|cron|scan|mx|templates|spamassassin|tls|keys)(?:/|\z))}{$host/};
+    $path =~ s{^\Q$etc\E/(?=(?:web|cron|scan|mx|templates|spamassassin|tls|keys|rspamd)(?:/|\z))}{$host/};
     return $path;
 }
 

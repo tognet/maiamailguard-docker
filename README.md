@@ -966,6 +966,66 @@ considers spam, not only what the site as a whole does.
   `/opt/maia/web/config.local.php` as `$bayes_min_ham_num` and
   `$bayes_min_spam_num`, so the statistics page counts towards them.
 
+### Trying rspamd beside SpamAssassin
+
+rspamd is another spam filter. To see how it would do on your own mail
+before anything depends on it, two optional containers run it beside the
+filter, which keeps working as before:
+
+```
+COMPOSE_FILE=compose.yaml:compose.rspamd.yaml
+MAIA_RSPAMD_PASSWORD=a-long-password-of-your-own
+```
+
+This needs a Maia source that can ask rspamd and teach it: for now the
+`rspamd` branch of the tognet fork, which this project's `rspamd` branch
+builds from (see
+[Building from a fork or another commit](#building-from-a-fork-or-another-commit)).
+With a source that cannot, `maia-scan` and `maia-cron` say so in their logs
+and go on without it.
+
+- **rspamd decides nothing.** The filter asks it about each message
+  SpamAssassin looks at and writes what the two made of it side by side in
+  its log. SpamAssassin's score alone decides what happens to the message,
+  whether or not rspamd answers.
+
+  ```
+  rspamd-compare: mail_id=61 sa=7.31 rspamd=11.20/15.00 action="add header" time=0.212s
+  ```
+
+  The two scores are on different scales; compare what each would have done.
+- **It learns what your users confirm.** `maia-cron` teaches rspamd's Bayes
+  every item a user confirms as spam or not spam, once, and logs it:
+
+  ```
+  rspamd-learn: mail_id=61 spam: learned
+  ```
+
+  rspamd also learns by itself from very clear spam and ham
+  (`MAIA_RSPAMD_AUTOLEARN=1`). Its Bayes data, like SpamAssassin's, does
+  nothing until it has learned 200 spam and 200 legitimate messages.
+- **Two containers more:** `maia-rspamd`, and `maia-valkey`, the key-value
+  store rspamd keeps what it learns in, saved to a volume of its own. They
+  run where the filter runs (profile `scan`); `maia-cron` reaches rspamd by
+  name, so for now it runs on the same host. Neither publishes a port.
+- **rspamd's own web interface,** with its Bayes counts and history: add
+  `compose.rspamd-ui.yaml` to `COMPOSE_FILE`. It is then at
+  `http://127.0.0.1:11334/` on the host, for an SSH tunnel or your reverse
+  proxy; log in with `MAIA_RSPAMD_PASSWORD`, which also lets whoever has it
+  teach rspamd.
+- **Your own rspamd settings:** `.conf` and `.inc` files in
+  `/opt/maia/rspamd` go to rspamd's `local.d`, in place of the container's
+  own file of the same name; its log names each.
+- **What it costs:** the time rspamd takes for each message (10 seconds at
+  most; one that does not answer is left alone for a minute after three
+  failures), and the memory of the two containers (1G and 512M ceilings).
+- **Linux only, for now.** The FreeBSD images do not have these two yet.
+- rspamd comes from rspamd's own Debian repository, whose packages follow
+  its releases; Valkey from Debian's.
+
+[docs/rspamd-compare.txt](https://github.com/tognet/maia_mailguard_1.05/blob/rspamd/docs/rspamd-compare.txt)
+in the Maia source has the details of both log lines.
+
 ### Storing mail encrypted
 
 The filter can store the mail it keeps (the quarantine and the cache of
@@ -1724,7 +1784,9 @@ The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 | `MAIA_TXREP_SQL` | `1` | Keep SpamAssassin's sender reputation (TxRep) in the Maia database; `0` switches TxRep off |
 | `MAIA_TXREP_EXPIRE_DAYS` | `120` | Senders not seen for this many days are removed from the reputation table, once a week; `0` for never |
 | `MAIA_PER_USER_BAYES` | `0` | `1` teaches confirmed mail to each account's own Bayes database too; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
-| `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl` |
+| `MAIA_PQ_LOG_LEVEL` | `warn` | Log level of `process-quarantine.pl`; `info` with `compose.rspamd.yaml`, for its `rspamd-learn` lines |
+| `MAIA_RSPAMD_CONTROLLER_URL` | (`http://maia-rspamd:11334` with `compose.rspamd.yaml`) | rspamd's controller, which `process-quarantine.pl` teaches what users confirm; see [Trying rspamd beside SpamAssassin](#trying-rspamd-beside-spamassassin) |
+| `MAIA_RSPAMD_PASSWORD` | | The controller's password (or `MAIA_RSPAMD_PASSWORD_FILE`); required with `compose.rspamd.yaml` |
 | `MAIA_AUTH_METHOD`, `MAIA_ADDRESS_REWRITING_TYPE`, `MAIA_ROUTING_DOMAIN` | | Same values as maia-web's main instance |
 | `MAIA_KEY_FILE` | | The key for mail stored encrypted, as a path in the container: `/etc/maia/keys/blowfish.key`; see [Storing mail encrypted](#storing-mail-encrypted) |
 
@@ -1773,6 +1835,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
 | `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |
+| `MAIA_RSPAMD_URL` | (`http://maia-rspamd:11333/checkv2` with `compose.rspamd.yaml`) | rspamd's scan worker, which maiad asks about each message as well, for comparison only; see [Trying rspamd beside SpamAssassin](#trying-rspamd-beside-spamassassin) |
 
 Files and volumes:
 
@@ -1787,6 +1850,24 @@ Files and volumes:
 
 How the filter is fenced in and watched is described under
 [The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
+
+#### maia-rspamd and maia-valkey (compose.rspamd.yaml)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAIA_RSPAMD_PASSWORD` | | The password of rspamd's controller, 12 characters at least (or `MAIA_RSPAMD_PASSWORD_FILE`); rspamd keeps only a hash of it |
+| `MAIA_RSPAMD_AUTOLEARN` | `1` | rspamd's Bayes learns by itself from very clear spam and ham; `0` leaves it to what users confirm |
+| `MAIA_VALKEY_HOST` | `maia-valkey` | Where rspamd finds Valkey, as a name or address with `:port` if not 6379 |
+| `MAIA_DNS_RESOLVERS` | | As for maia-scan: rspamd asks these resolvers itself |
+| `MAIA_RSPAMD_MEMORY`, `MAIA_VALKEY_MEMORY` | `1g`, `512m` (in `compose.rspamd.yaml`) | The most memory each container may use, swap included |
+| `MAIA_VALKEY_MAXMEMORY` | `400mb` | The most Valkey keeps; when full, keys rspamd set to expire (old Bayes tokens among them) go first. Keep it below `MAIA_VALKEY_MEMORY` |
+| `MAIA_RSPAMD_UI_ADDRESS`, `MAIA_RSPAMD_UI_PORT` | `127.0.0.1`, `11334` | Where `compose.rspamd-ui.yaml` publishes rspamd's web interface |
+
+| Path in the container | Purpose |
+|---|---|
+| `/var/lib/rspamd` | Volume (maia-rspamd): rspamd's statistics and caches |
+| `/var/lib/valkey` | Volume (maia-valkey): what rspamd has learned, its history |
+| `/etc/maia/rspamd/` | Your own rspamd settings, `.conf` and `.inc`, for rspamd's `local.d`; `/opt/maia/rspamd` on the host |
 
 ### Tests
 

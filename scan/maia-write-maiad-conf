@@ -165,6 +165,20 @@ if (maiad_knows('$sa_per_user_bayes')) {
 } elsif ($per_user_bayes) {
     print STDERR "maia: MAIA_PER_USER_BAYES is set, but this maiad has no Bayes database per account; left out\n";
 }
+# rspamd asked about each message as well, for comparison only
+# (MAIA_RSPAMD_URL; compose.rspamd.yaml sets it). Only for a maiad that can.
+if (defined(my $rspamd_url = env_value('MAIA_RSPAMD_URL'))) {
+    die "maia: MAIA_RSPAMD_URL must be an http:// or https:// address such as http://maia-rspamd:11333/checkv2\n"
+        unless $rspamd_url =~ m{^https?://[\041-\176]+\z}i;
+    if (maiad_knows('$rspamd_url')) {
+        push @lines, '',
+            '# maiad asks rspamd about each message as well, and logs both opinions;',
+            "# for comparison only (MAIA_RSPAMD_URL).",
+            "\$rspamd_url = " . perl_quote($rspamd_url) . ';';
+    } else {
+        print STDERR "maia: MAIA_RSPAMD_URL is set, but this maiad cannot ask rspamd; left out\n";
+    }
+}
 if (defined(my $key_file = key_file_copy())) {
     push @lines, '',
         '# Mail is stored encrypted, with this key (MAIA_KEY_FILE; the entrypoint',
