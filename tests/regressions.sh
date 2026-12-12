@@ -1084,6 +1084,45 @@ SQL
 else
     skipped "this Maia source's quarantine lists show every item on one page"
 fi
+
+# The lists and the viewer take the name of the list from the address
+# (cache_type). They passed it on to the page as it came, and the page puts
+# it into its links. A name that is not one of the five lists now goes to the
+# non-spam list, as a missing one does, and nothing of it is in the answer;
+# the five names open their lists as before (one with nothing in it goes on
+# to the Welcome page).
+if has_fix list-cache.php 'mail_list_types()'; then
+    odd_name='spam%22%3E%3Cb%3Emaia-odd-name%3C%2Fb%3E'
+    # answer_to PATH: the status, where it sends the browser, and whether the odd name's markup is in what came back
+    answer_to() {
+        local out
+        out=$(curl -s -w '\n%{http_code} %{redirect_url}' -b "$list_jar" "$base/hosted-mail/$1" || true)
+        printf '%s%s' "$(tail -n 1 <<<"$out")" "$(grep -q -F '<b>maia-odd-name</b>' <<<"$out" && echo ' MARKUP' || true)"
+    }
+    odd_list=$(answer_to "list-cache.php?cache_type=$odd_name")
+    odd_view=$(answer_to "view.php?id=$spam_markup&cache_type=$odd_name")
+    if [[ "$odd_list" == "302 "*"list-cache.php?"*"cache_type=ham" ]] && [[ "$odd_view" == "302 "*"list-cache.php?"*"cache_type=ham" ]]; then
+        ok "a list name that is not one of the five goes to the non-spam list, from the list and from the viewer, with none of it in the answer"
+    else
+        fail "a made-up list name: the list answered '$odd_list', the viewer '$odd_view'"
+    fi
+    known_wrong=""
+    for known in ham spam virus attachment header; do
+        known_answer=$(answer_to "list-cache.php?cache_type=$known")
+        case "$known_answer" in
+            "200 "|"302 "*/hosted-mail/welcome.php*) ;;
+            *) known_wrong="$known_wrong $known: $known_answer;" ;;
+        esac
+    done
+    known_view=$(answer_to "view.php?id=$spam_markup&cache_type=spam")
+    if [ -z "$known_wrong" ] && [ "$known_view" = "200 " ]; then
+        ok "the five list names open their lists as before, and the viewer its message"
+    else
+        fail "the lists by their own names:${known_wrong:- all open;} the viewer answered '$known_view'"
+    fi
+else
+    skipped "this Maia source's lists and viewer take any list name from the address"
+fi
 rm -f "$list_jar"
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
