@@ -1199,9 +1199,10 @@ rm -f "$list_jar"
 # (config.local.php): over IMAP with STARTTLS (port 143), over IMAP on TLS
 # from the start (ssl://, port 993), and over POP3 (port 110). The image's
 # IMAP client checks the server's certificate, made here by the test CA.
-# Once is enough: the database plays no part beyond the new account.
+# Once is enough: the database plays no part beyond the new account. Then
+# the same maia-web with an external program to check passwords.
 if [ "$kind" = maia-database ]; then
-    note "regressions: logging in with a mailbox's password, over IMAP and POP3"
+    note "regressions: logging in with a mailbox's password, over IMAP and POP3, and through an external program"
     imap_dir=$(mktemp -d)
     mkdir "$imap_dir/tls" "$imap_dir/web"
     openssl req -new -newkey rsa:2048 -nodes -keyout "$imap_dir/tls/server.key" -out "$imap_dir/tls/server.csr" \
@@ -1251,6 +1252,29 @@ CONF
     printf '%s\n' 'mailbox@example.com:{PLAIN}mailbox-password' 'mailbox:{PLAIN}mailbox-password' >"$imap_dir/users"
     chmod -R a+rX "$imap_dir"
     docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
+    # config.local.php; logs in, and prints where the login sent the browser
+    # ("index.php" when it worked).
+    web_login_as() {
+        printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
+        chmod 0644 "$imap_dir/web/config.local.php"
+        docker rm -f -v "$web_auth" >/dev/null 2>&1 || true
+        docker run -d --name "$web_auth" --network "$net" -p 127.0.0.1::80 \
+            -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+            -e MAIA_DIR=/opt/maia -e MAIA_BASE_URL=http://mail.example.com/maia \
+            -v "$imap_dir/web:/etc/maia/web" "${mail_env[@]}" "$WEB_IMAGE" >/dev/null
+        local attempt
+        for attempt in $(seq 1 30); do
+            if docker exec "$web_auth" maia-web-healthcheck 2>/dev/null; then break; fi
+            sleep 1
+        done
+        local auth_base
+        auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
+        curl -s -o /dev/null -D - \
+            -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
+            -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
+            | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
+    }
     # Dovecot from Debian's packages; on FreeBSD from FreeBSD's, in an image
     # tests/freebsd/suite.sh has built (DOVECOT_IMAGE, tests/platform.sh).
     # Either one reads /etc/dovecot/dovecot.conf.
@@ -1270,29 +1294,6 @@ DOCKERFILE
         docker run -d --name "$imap" --network "$net" --network-alias imap.test \
             -v "$imap_dir/dovecot.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
             -v "$imap_dir/tls:/etc/dovecot/tls:ro" "$dovecot_image" >/dev/null
-        # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
-        # config.local.php; logs in, and prints where the login sent the browser
-        # ("index.php" when it worked).
-        web_login_as() {
-            printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
-            chmod 0644 "$imap_dir/web/config.local.php"
-            docker rm -f -v "$web_auth" >/dev/null 2>&1 || true
-            docker run -d --name "$web_auth" --network "$net" -p 127.0.0.1::80 \
-                -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
-                -e MAIA_DIR=/opt/maia -e MAIA_BASE_URL=http://mail.example.com/maia \
-                -v "$imap_dir/web:/etc/maia/web" "${mail_env[@]}" "$WEB_IMAGE" >/dev/null
-            local attempt
-            for attempt in $(seq 1 30); do
-                if docker exec "$web_auth" maia-web-healthcheck 2>/dev/null; then break; fi
-                sleep 1
-            done
-            local auth_base
-            auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
-            curl -s -o /dev/null -D - \
-                -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
-                -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
-                | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
-        }
         imap_ca="\$auth_imap_tls_ca_file = '/etc/maia/web/imap-ca.crt';"
         where=$(web_login_as mailbox@example.com mailbox-password \
             "\$auth_method = 'imap'; \$auth_imap_host = 'imap.test'; \$auth_imap_port = 143; $imap_ca")
@@ -1365,6 +1366,62 @@ SQL
     else
         fail "the Dovecot test server could not be built"
     fi
+
+    # Logging in through an external program ($auth_method = "external"):
+    # Maia runs $auth_external with the name and the password as its two
+    # arguments, and lets in on status 0. Its login page took the domain off
+    # the name with ereg_replace(), which PHP 7 removed, so every such login
+    # failed. And it put each argument in double quotes after escapeshellcmd(),
+    # which left a backslash in front of characters such as & ; ( ) in a
+    # password, and split one with a pair of double quotes into more
+    # arguments. The program here lets extuser in with any of three passwords,
+    # given as one argument each.
+    cat >"$imap_dir/web/maia-auth-test" <<'SH'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = extuser ] || exit 1
+case "$2" in
+    'ext-password' | 'pa&ss;w(or)d' | 'two" "words') exit 0 ;;
+esac
+exit 1
+SH
+    chmod 0755 "$imap_dir/web/maia-auth-test"
+    external="\$auth_method = 'external'; \$auth_external = '/etc/maia/web/maia-auth-test';"
+    if has_fix xlogin.php "preg_replace('/@.*\$/', '', \$user_name)"; then
+        where=$(web_login_as extuser@example.com ext-password "$external")
+        accounts=$(echo "SELECT COUNT(*) FROM users WHERE email = 'extuser' AND maia_user_id > 0;" | sql | tr -d '[:space:]')
+        if grep -q 'index\.php' <<<"$where" && [ "$accounts" = 1 ]; then
+            ok "a mailbox logs in through an external program, and gets an account"
+        else
+            fail "logging in through an external program: sent to '${where:-nowhere}', accounts: $accounts; $(docker logs "$web_auth" 2>&1 | grep -i -m 1 'fatal\|error' | cut -c 1-200)"
+        fi
+        where=$(web_login_as extuser@example.com wrong-password "$external")
+        if ! grep -q 'index\.php' <<<"$where"; then
+            ok "a wrong password is refused through the external program"
+        else
+            fail "a wrong password logs in through the external program"
+        fi
+    else
+        skipped "this Maia source's login page calls ereg_replace(), gone since PHP 7, for an external login"
+    fi
+    if has_fix auth.php 'escapeshellarg('; then
+        odd_refused=""
+        for odd in 'pa&ss;w(or)d' 'two" "words'; do
+            where=$(web_login_as extuser@example.com "$odd" "$external")
+            grep -q 'index\.php' <<<"$where" || odd_refused="$odd_refused [$odd]"
+        done
+        if [ -z "$odd_refused" ]; then
+            ok "passwords with & ; ( ) or a pair of double quotes reach the external program as they are"
+        else
+            fail "passwords the external program never got as they are:$odd_refused"
+        fi
+    else
+        skipped "this Maia source hands the external program a password with backslashes added, or split in two"
+    fi
+    sql <<SQL
+DELETE FROM maia_stats WHERE user_id IN (SELECT maia_user_id FROM users WHERE email = 'extuser');
+DELETE FROM users WHERE email = 'extuser';
+DELETE FROM maia_users WHERE user_name IN ('extuser', 'extuser@example.com');
+SQL
     docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
     docker run --rm -v "$imap_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
     rmdir "$imap_dir" 2>/dev/null || true
