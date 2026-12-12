@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """A stand-in for rspamd, for the tests of maiad asking rspamd about each
-message as well as SpamAssassin ($rspamd_url; tests/regressions.sh).
+message as well as SpamAssassin ($rspamd_url), and of process-quarantine.pl
+teaching it what users confirmed ($rspamd_controller_url; tests/regressions.sh).
 
-It answers POST /checkv2 as rspamd's scan worker does, with JSON of the same
-shape. The answer is chosen by the message's own Subject, so that a test
-decides it with the message it sends:
+It answers POST /checkv2 as rspamd's scan worker does, and POST /learnspam and
+/learnham as its controller does, with JSON of the same shape, on both ports
+(--port, 11333, and --controller-port, 11334). The answer is chosen by the
+message's own Subject, so that a test decides it with the message it sends:
 
   score=N      a score of N in place of 1.5, with the action rspamd's default
                thresholds give it: reject from 15, add header from 6,
@@ -13,11 +15,13 @@ decides it with the message it sends:
   garbage      status 200, and text that is not JSON
   no-score     status 200, and a JSON object without a score
   sleep=N      waits N seconds before it answers
+  already      (learning) status 208: learned already, as rspamd answers for
+               a message it learned as that before
 
-Every request is printed as one JSON line on standard output: the path, what
-the request said about the SMTP session (IP, Helo, Hostname, From, each Rcpt,
-Queue-Id), and of the message its size, its Subject and the names of its
-header fields.
+Every request is printed as one JSON line on standard output: the port and
+path, what the request said about the SMTP session (IP, Helo, Hostname, From,
+each Rcpt, Queue-Id), the Password it gave, and of the message its size, its
+Subject and the names of its header fields.
 
 Python standard library only.
 """
@@ -26,6 +30,7 @@ import email
 import json
 import re
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -66,7 +71,9 @@ class Handler(BaseHTTPRequestHandler):
         message = email.message_from_bytes(body)
         subject = str(message.get("Subject", ""))
         record = {
+            "port": self.server.server_address[1],
             "path": self.path,
+            "password": self.headers.get("Password"),
             "ip": self.headers.get("IP"),
             "helo": self.headers.get("Helo"),
             "hostname": self.headers.get("Hostname"),
@@ -80,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         print(json.dumps(record), flush=True)
 
-        if self.path != "/checkv2":
+        if self.path not in ("/checkv2", "/learnspam", "/learnham"):
             self.reply(404, '{"error":"unknown command"}')
             return
         wait = re.search(r"\bsleep=(\d+)", subject)
@@ -89,6 +96,14 @@ class Handler(BaseHTTPRequestHandler):
         status = re.search(r"\bstatus=(\d{3})\b", subject)
         if status:
             self.reply(int(status.group(1)), '{"error":"the stand-in was asked for this status"}')
+            return
+        if self.path != "/checkv2":
+            if re.search(r"\balready\b", subject):
+                self.reply(208, json.dumps({"error": "<%s> has been already learned as %s, ignore it"
+                                            % (str(message.get("Message-ID", "")).strip("<>"),
+                                               self.path[len("/learn"):])}))
+            else:
+                self.reply(200, '{"success":true}')
             return
         if re.search(r"\bgarbage\b", subject):
             self.reply(200, "this is not JSON\n", "text/plain")
@@ -123,12 +138,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=11333)
+    parser.add_argument("--controller-port", type=int, default=11334)
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
-    server.daemon_threads = True
-    print(f"# listening: {args.bind} {args.port}", flush=True)
+    servers = []
+    for port in (args.port, args.controller_port):
+        server = ThreadingHTTPServer((args.bind, port), Handler)
+        server.daemon_threads = True
+        servers.append(server)
+    print(f"# listening: {args.bind} {args.port} {args.controller_port}", flush=True)
+    threading.Thread(target=servers[1].serve_forever, daemon=True).start()
     try:
-        server.serve_forever()
+        servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     return 0

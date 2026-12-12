@@ -1826,6 +1826,129 @@ CONF
                 fail "the stand-in for rspamd did not come back"
             fi
 
+            # process-quarantine.pl teaches rspamd what users confirmed
+            # ($rspamd_controller_url), through the stand-in's controller
+            # port, with a password, and an autolearn threshold that has
+            # SpamAssassin learn an unconfirmed spam by its score: one so
+            # high that only the item made for it reaches it, so that the
+            # suspected spam of the tests before stays where it is.
+            # shellcheck disable=SC2016  # the setting's name
+            if cron_has '$rspamd_controller_url' /var/lib/maia/scripts/process-quarantine.pl; then
+                mkdir "$rspamd_dir/cron"
+                cat >"$rspamd_dir/cron/maia.local.conf" <<'CONF'
+# The regression tests' own settings (tests/regressions.sh).
+$rspamd_controller_url = 'http://rspamd.test:11334';
+$rspamd_password = 'maia-test-rspamd';
+$rspamd_timeout = 3;
+$autolearn_spam_threshold = 5000;
+CONF
+                chmod 0755 "$rspamd_dir/cron"
+                chmod 0644 "$rspamd_dir/cron/maia.local.conf"
+                # rspamd_item SUBJECT SCORE TYPE: an item for the administrator
+                # (TYPE C confirmed spam, G confirmed non-spam, S suspected
+                # spam); prints its id.
+                rspamd_item() {
+                    put_item "$1" rspamd-learn@example.org 400 "$2" "From: rspamd-learn@example.org
+To: $admin
+Subject: $1
+Message-ID: <$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')@example.org>
+
+Juniper ledger trellis pewter $1 quarterly lantern orchard." "$3" "$admin_id"
+                }
+                # pq_rspamd [OPTION...]: process-quarantine.pl with these
+                # settings; prints its log.
+                pq_rspamd() {
+                    cron_extra=(-e MAIA_PQ_LOG_LEVEL=info -v "$rspamd_dir/cron:/etc/maia/cron")
+                    cron maia-cron-run process-quarantine.pl --learn "$@" </dev/null 2>&1 || true
+                    cron_extra=()
+                }
+                # what is in the quarantine already is learned first, without rspamd
+                cron maia-cron-run process-quarantine.pl --learn </dev/null >/dev/null 2>&1 || true
+                if start_rspamd_stub; then
+                    spam_id=$(rspamd_item "Maia regression learn spam" 12 C)
+                    ham_id=$(rspamd_item "Maia regression learn ham" -1 G)
+                    # confirmed as non-spam by the second account, as spam by the administrator
+                    both_id=$(put_item "Maia regression learn both" rspamd-learn@example.org 400 5 \
+                        "From: rspamd-learn@example.org
+Subject: Maia regression learn both
+Message-ID: <regress-learn-both@example.org>
+
+Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id")
+                    echo "INSERT INTO maia_mail_recipients (mail_id, recipient_id, type, token)
+                          VALUES ($both_id, $admin_id, 'C', '$(printf 'regressionboth%025d%025d' "$both_id" "$admin_id")');" | sql
+                    already_id=$(rspamd_item "Maia regression learn already" 9 C)
+                    auto_id=$(rspamd_item "Maia regression learn by score" 6000 S)
+                    pq_out=$(pq_rspamd)
+                    learned=$(docker logs "$rspamd_stub" 2>/dev/null | grep -F '"path": "/learn' || true)
+                    # requests SUBJECT PATH: how many of that kind came for the item
+                    requests() { grep -F "\"subject\": \"$1\"" <<<"$learned" | grep -c -F "\"path\": \"$2\"" || true; }
+                    if grep -q 'rspamd at http://rspamd\.test:11334 is taught the items users confirm' <<<"$pq_out" \
+                       && grep -q "rspamd-learn: mail_id=$spam_id spam: learned\$" <<<"$pq_out" \
+                       && grep -q "rspamd-learn: mail_id=$ham_id ham: learned\$" <<<"$pq_out" \
+                       && [ "$(requests "Maia regression learn spam" /learnspam)" = 1 ] \
+                       && [ "$(requests "Maia regression learn ham" /learnham)" = 1 ]; then
+                        ok "process-quarantine.pl teaches rspamd a confirmed spam and a confirmed non-spam, and logs each"
+                    else
+                        fail "process-quarantine.pl teaching rspamd the confirmations:"
+                        { grep -E 'rspamd|WARN' <<<"$pq_out" | tail -n 8; } || true
+                    fi
+                    if [ -n "$learned" ] && ! grep -v -q -F '"password": "maia-test-rspamd"' <<<"$learned" \
+                       && ! grep -q -F 'maia-test-rspamd' <<<"$pq_out"; then
+                        ok "every request to rspamd's controller has the password, and the log does not"
+                    else
+                        fail "the password in the requests to rspamd's controller: $(grep -o '"password": [^,]*' <<<"$learned" | sort | uniq -c | tr '\n' ' ')"
+                    fi
+                    if [ "$(grep -c "rspamd-learn: mail_id=$both_id " <<<"$pq_out")" = 1 ] \
+                       && grep -q "rspamd-learn: mail_id=$both_id spam: learned\$" <<<"$pq_out" \
+                       && [ "$(requests "Maia regression learn both" /learnspam)" = 1 ] \
+                       && [ "$(requests "Maia regression learn both" /learnham)" = 0 ]; then
+                        ok "an item one account confirms as non-spam and another as spam is taught once, as spam"
+                    else
+                        fail "an item confirmed both ways: $(grep "rspamd-learn: mail_id=$both_id " <<<"$pq_out" | tr '\n' ' ')"
+                    fi
+                    if grep -q "rspamd-learn: mail_id=$already_id spam: learned already\$" <<<"$pq_out"; then
+                        ok "a message rspamd had learned already is logged as such"
+                    else
+                        fail "a message rspamd had learned already: $(grep "mail_id=$already_id " <<<"$pq_out")"
+                    fi
+                    if [ "$(requests "Maia regression learn by score" /learnspam)" = 0 ] \
+                       && ! grep -q "rspamd-learn: mail_id=$auto_id " <<<"$pq_out"; then
+                        ok "an unconfirmed spam that SpamAssassin learns by its score is not taught to rspamd"
+                    else
+                        fail "an unconfirmed spam learned by its score went to rspamd"
+                    fi
+                    if grep -q 'rspamd: 2 learned as spam, 1 learned as ham, 1 learned already, 0 not learned' <<<"$pq_out"; then
+                        ok "the run's summary counts what rspamd learned"
+                    else
+                        fail "the run's summary of rspamd: $(grep 'rspamd: ' <<<"$pq_out" || echo none)"
+                    fi
+
+                    # rspamd away: one worker, four confirmed spams. The
+                    # items are dealt with and deleted all the same.
+                    docker rm -f -v "$rspamd_stub" >/dev/null 2>&1 || true
+                    down_ids=""
+                    for n in 1 2 3 4; do
+                        down_ids="$down_ids $(rspamd_item "Maia regression learn away $n" 12 C)"
+                    done
+                    pq_out=$(pq_rspamd --workers=1)
+                    left=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject LIKE 'Maia regression learn away %';" | sql | tr -d '[:space:]')
+                    not_learned=$(grep -c -E 'rspamd-learn: mail_id=[0-9]+ spam: not learned: ' <<<"$pq_out" || true)
+                    if [ "$left" = 0 ] && [ "$not_learned" = 4 ] \
+                       && grep -q 'rspamd-learn: 3 failures in a row, rspamd is not asked again by this worker in this run' <<<"$pq_out" \
+                       && grep -q 'spam: not learned: rspamd is not asked again in this run, after 3 failures in a row$' <<<"$pq_out" \
+                       && grep -q 'rspamd: 0 learned as spam, 0 learned as ham, 0 learned already, 4 not learned' <<<"$pq_out"; then
+                        ok "with rspamd away, the confirmed items are learned by SpamAssassin and deleted, and rspamd is left alone after three failures"
+                    else
+                        fail "with rspamd away: $left of the items left, $not_learned logged as not learned (items$down_ids)"
+                        { grep -E 'rspamd' <<<"$pq_out" | tail -n 6; } || true
+                    fi
+                else
+                    fail "the stand-in for rspamd did not come back for process-quarantine.pl"
+                fi
+            else
+                skipped "this Maia source's process-quarantine.pl cannot teach rspamd"
+            fi
+
             # None of it may count as trouble with a message.
             if docker logs "$scan_rspamd" 2>&1 | grep -q -F 'TROUBLE'; then
                 fail "maiad reported trouble with a message while rspamd was asked as well"
