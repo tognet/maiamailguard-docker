@@ -1484,9 +1484,10 @@ fi
 # Admin Help. In every language but English some paragraphs were missing
 # (Norwegian lacked 13), so the page logged PHP warnings and showed empty
 # paragraphs; its link for ending an impersonation went to adminindex.php,
-# which does not exist; and two [?] links of the redesigned pages led to
-# anchors the help page did not have (install_language, domain_tranport).
-if has_fix adminhelp.php 'href="admindex.php' && has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+# which does not exist; and the Languages page's [?] led to an anchor the
+# help page did not have (install_language). The redesigned pages' link
+# from a domain's transport settings had the same problem (domain_tranport).
+if has_fix adminhelp.php 'href="admindex.php'; then
     web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
     help_page=$(mktemp)
     # the language is chosen at login: one session in each
@@ -1505,13 +1506,18 @@ if has_fix adminhelp.php 'href="admindex.php' && has_fix themes/common/templates
     errors_after=$(web_errors)
     help_links=$(grep -c -e 'href="admindex.php' "$help_page" || true)
     help_bad=$(grep -c -e 'adminindex.php' "$help_page" || true)
-    help_ids=$(grep -c -e 'id="install_languages"' -e 'id="domain_transport"' "$help_page" || true)
-    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c '#install_languages"' || true)
+    # the anchor, as the original themes write it (name=) or the redesigned page (id=)
+    help_ids=$(grep -c -e 'id="install_languages"' -e 'name="install_languages"' "$help_page" || true)
+    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c 'adminhelp.php[^"]*#install_languages["?]' || true)
+    help_transport=1
+    if has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+        help_transport=$(grep -c 'id="domain_transport"' "$help_page" || true)
+    fi
     if [ "$errors_after" = "$errors_before" ] && [ "$help_empty" = 0 ] && [ "$help_links" -ge 1 ] && [ "$help_bad" = 0 ] \
-            && [ "$help_ids" = 2 ] && [ "$lang_link" -ge 1 ]; then
+            && [ "$help_ids" -ge 1 ] && [ "$lang_link" -ge 1 ] && [ "$help_transport" -ge 1 ]; then
         ok "Admin Help in Norwegian, German and French has every paragraph, logs no PHP warnings, and its links and anchors lead somewhere"
     else
-        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, anchors $help_ids of 2, Languages' [?] to install_languages $lang_link"
+        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, install_languages anchor $help_ids, Languages' [?] to it $lang_link, domain_transport anchor $help_transport"
     fi
     rm -f "$help_page"
 else
