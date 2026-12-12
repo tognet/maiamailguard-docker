@@ -16,15 +16,21 @@
  * show with real data (database queries, a login, viewing a message).
  */
 
-// Child mode: "maia-smoke-test --compile-theme DIR OUTDIR" compiles one theme's
-// templates and prints a JSON result. Each theme gets its own process because
+// Child mode: "maia-smoke-test --compile-theme DIR OUTDIR [COMMONDIR]" compiles one
+// theme's templates (and the shared ones in COMMONDIR) and prints a JSON result. Each theme gets its own process because
 // the themes ship plugin files that define the same function names.
 if (($argv[1] ?? '') === '--compile-theme') {
     error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
     ini_set('display_errors', '1');
     require_once 'Smarty/Smarty.class.php';
     $smarty = new Smarty();
-    $smarty->setTemplateDir($argv[2] . '/templates/');
+    // The theme's own templates, then those all themes share (themes/common,
+    // in sources that have it), as the web interface looks them up.
+    $dirs = [$argv[2] . '/templates/'];
+    if (($argv[4] ?? '') !== '' && is_dir($argv[4])) {
+        $dirs[] = $argv[4];
+    }
+    $smarty->setTemplateDir($dirs);
     $smarty->setCompileDir($argv[3] . '/');
     $smarty->addPluginsDir([$argv[2] . '/code/']);
     ob_start();
@@ -228,17 +234,26 @@ check('Smarty loads', function () {
     expect(class_exists('Smarty'), 'class Smarty not defined');
     return 'version ' . Smarty::SMARTY_VERSION;
 });
-// The themes Maia's database schema offers. Other theme directories shipped
-// upstream (dgm) are unfinished and not selectable, so they are not tested.
-$themes = preg_split('/[\s,]+/', getenv('MAIA_SMOKE_THEMES') ?: 'ocean_surf desert_sand', -1, PREG_SPLIT_NO_EMPTY);
+// The themes Maia's database schema offers: Ocean Surf and Desert Sand, and in
+// sources that have them the two legacy themes (the old pages kept as themes of
+// their own). Other theme directories shipped upstream (dgm) are unfinished
+// and not selectable, so they are not tested.
+$default_themes = 'ocean_surf desert_sand';
+foreach (['ocean_surf_legacy', 'desert_sand_legacy'] as $legacy) {
+    if (is_dir("$root/themes/$legacy")) {
+        $default_themes .= " $legacy";
+    }
+}
+$themes = preg_split('/[\s,]+/', getenv('MAIA_SMOKE_THEMES') ?: $default_themes, -1, PREG_SPLIT_NO_EMPTY);
+$common = is_dir("$root/themes/common/templates") ? "$root/themes/common/templates/" : '';
 foreach ($themes as $name) {
     $theme = "$root/themes/$name";
-    check("templates compile: theme $name", function () use ($theme, $tmp, $root) {
+    check("templates compile: theme $name" . ($common !== '' ? ' (with themes/common)' : ''), function () use ($theme, $tmp, $root, $common) {
         expect(is_dir("$theme/templates"), "$theme/templates not found");
         $out = [];
         $cmd = escapeshellarg(PHP_BINARY) . ' -d include_path=' . escapeshellarg(get_include_path()) . ' '
              . escapeshellarg(__FILE__) . ' --compile-theme ' . escapeshellarg($theme) . ' '
-             . escapeshellarg("$tmp/" . basename($theme)) . ' 2>&1';
+             . escapeshellarg("$tmp/" . basename($theme)) . ' ' . escapeshellarg($common) . ' 2>&1';
         exec($cmd, $out, $rc);
         $out = array_values(array_filter($out, fn ($l) => strpos($l, ' compiled in ') === false));
         $text = implode("\n", $out);

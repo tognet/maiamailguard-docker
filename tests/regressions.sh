@@ -1106,6 +1106,7 @@ if has_fix maia_db/util.php '" OFFSET "'; then
     echo "UPDATE maia_mail_recipients SET type = 'Q' WHERE recipient_id = $admin_id AND type = 'B';" | sql
     empty_list=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
         "$base/hosted-mail/list-cache.php?cache_type=header" || true)
+    empty_page=$(curl -s -b "$list_jar" "$base/hosted-mail/list-cache.php?cache_type=header" || true)
     paging_ids=""
     for n in 1 2 3 4 5; do
         paging_ids="$paging_ids $(put_item "Maia regression paging $n" paging@example.net 300 0 x B "$admin_id")"
@@ -1145,10 +1146,24 @@ SQL
     else
         fail "page 9 of 3 lists ${rows9:-nothing}; the last page lists ${rows3:-nothing}"
     fi
-    case "$empty_list" in
-        "302 "*/hosted-mail/welcome.php*) ok "a list with nothing in it goes to the Welcome page" ;;
-        *) fail "a list with nothing in it answered: $empty_list" ;;
-    esac
+    # (In sources with the redesigned themes the list shows its page instead,
+    # saying it is empty, with the other lists as tabs; the legacy themes keep
+    # the redirect, which the legacy themes' test below checks.)
+    if has_fix themes/common/templates/list-cache.tpl 'text_list_empty'; then
+        case "$empty_list" in
+            "200 "*) if grep -q -F 'There is nothing in this list.' <<<"$empty_page"; then
+                         ok "a list with nothing in it shows its page, saying the list is empty"
+                     else
+                         fail "a list with nothing in it shows a page that does not say it is empty"
+                     fi ;;
+            *) fail "a list with nothing in it answered: $empty_list" ;;
+        esac
+    else
+        case "$empty_list" in
+            "302 "*/hosted-mail/welcome.php*) ok "a list with nothing in it goes to the Welcome page" ;;
+            *) fail "a list with nothing in it answered: $empty_list" ;;
+        esac
+    fi
 else
     skipped "this Maia source's quarantine lists show every item on one page"
 fi
@@ -1211,9 +1226,11 @@ if has_fix xadminthemes.php 'SELECT id FROM maia_themes WHERE path = ?'; then
         curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$themes_ufid" "${args[@]}" \
             "$base/hosted-mail/xadminthemes.php" || true
     }
-    # theme_rows: the themes installed besides the two Maia comes with, as "name=path;"
+    # theme_rows: the themes installed besides those Maia comes with (two, and the
+    # two legacy themes in sources that have them), as "name=path;"
     theme_rows() {
-        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes WHERE path NOT IN ('ocean_surf', 'desert_sand') ORDER BY id;" \
+        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes
+              WHERE path NOT IN ('ocean_surf', 'desert_sand', 'ocean_surf_legacy', 'desert_sand_legacy') ORDER BY id;" \
             | sql | tr -d '\n'
     }
     theme_count() { echo "SELECT COUNT(*) FROM maia_themes;" | sql | tr -d '[:space:]'; }
@@ -1394,6 +1411,113 @@ else
     skipped "this Maia source lacks language files that its pages require"
 fi
 wblist_remove "*@$wb_domain"
+
+# The legacy themes: Ocean Surf and Desert Sand as they were before the web
+# interface was redesigned, kept as themes of their own (ocean_surf_legacy,
+# desert_sand_legacy). A new install has them; an account that chooses one
+# gets the old pages throughout. Where the redesign changed what a page does
+# afterwards, they keep the old way: the mail viewer goes back to the list
+# after an action, a list with nothing in it goes to the Welcome page, the
+# Settings page opens its tabs by number, and the allow/block list answers
+# the old pages' in-page requests (ajax=true) with the script they run.
+if has_fix themes/ocean_surf_legacy/name 'Ocean Surf Legacy'; then
+    legacy_rows=$(echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes
+                        WHERE path IN ('ocean_surf_legacy', 'desert_sand_legacy') ORDER BY path;" | sql | tr -d '\n')
+    if [ "$legacy_rows" = "Desert Sand Legacy=desert_sand_legacy;Ocean Surf Legacy=ocean_surf_legacy;" ]; then
+        ok "a new install has the two legacy themes"
+    else
+        fail "the legacy themes in maia_themes: '${legacy_rows:-none}'"
+    fi
+    legacy_saved=$(echo "SELECT CONCAT(theme_id, ' ', items_per_page) FROM maia_users WHERE id = $admin_id;" | sql | tr -d '\n')
+    echo "UPDATE maia_users SET items_per_page = 50 WHERE id = $admin_id;" | sql
+    # legacy_post URL FIELD...: posts the fields (and the session's form token)
+    # to the page; prints the status and where it leads
+    legacy_post() {
+        local url=$1 args=() field
+        shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
+            --data-urlencode "ufid=$legacy_ufid" "${args[@]}" "$base/hosted-mail/$url" || true
+    }
+    for legacy_theme in ocean_surf_legacy desert_sand_legacy; do
+        echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$legacy_theme')
+              WHERE id = $admin_id;" | sql
+        legacy_a=$(put_item "Maia regression legacy $legacy_theme a" legacy@example.net 300 9 x S "$admin_id")
+        legacy_b=$(put_item "Maia regression legacy $legacy_theme b" legacy@example.net 300 9 x S "$admin_id")
+        legacy_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/settings.php" | grep -o 'name="ufid" value="[^"]*"' \
+                          | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+
+        # Each page answers with the theme's own, old page.
+        legacy_pages=""
+        for legacy_page in welcome.php 'list-cache.php?cache_type=spam' "view.php?id=$legacy_a&cache_type=spam" \
+                           settings.php wblist.php stats.php help.php admindex.php; do
+            legacy_html=$(curl -s -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/$legacy_page" || true)
+            code=$(tail -n 1 <<<"$legacy_html")
+            if [ "$code" != 200 ] || ! grep -q -F "themes/$legacy_theme/" <<<"$legacy_html" \
+                    || grep -q '<main class="page' <<<"$legacy_html"; then
+                legacy_pages="$legacy_pages ${legacy_page%%\?*} (HTTP $code);"
+            fi
+        done
+        if [ -z "$legacy_pages" ]; then
+            ok "$legacy_theme: the Welcome page, a mail list, the viewer, Settings, the allow/block list, statistics, Help and Admin are the theme's old pages"
+        else
+            fail "$legacy_theme: pages that are not the theme's old page:$legacy_pages"
+        fi
+
+        # The viewer's action leads back to the list, not on to the next message.
+        legacy_view=$(legacy_post "view.php?id=$legacy_a&cache_type=spam" "cache_item[m][$legacy_a]=delete")
+        legacy_left=$(echo "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = $legacy_a;" | sql | tr -d '[:space:]')
+        case "$legacy_view" in
+            "302 "*"list-cache.php"*"cache_type=spam") [ "$legacy_left" = 0 ] && legacy_view_ok=1 || legacy_view_ok="" ;;
+            *) legacy_view_ok="" ;;
+        esac
+
+        # A list with nothing in it goes to the Welcome page (the bad-header
+        # items are set aside meanwhile, as in the paging test).
+        echo "UPDATE maia_mail_recipients SET type = 'Q' WHERE recipient_id = $admin_id AND type = 'B';" | sql
+        legacy_empty=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
+                           "$base/hosted-mail/list-cache.php?cache_type=header" || true)
+        echo "UPDATE maia_mail_recipients SET type = 'B' WHERE recipient_id = $admin_id AND type = 'Q';" | sql
+
+        # Settings: a tab by its number, and a form that comes back to it.
+        legacy_tab=$(curl -s -b "$list_jar" "$base/hosted-mail/settings.php?tab=1" | grep -c 'selected: 1})' || true)
+        legacy_misc=$(legacy_post xsettings.php "update_misc=1" "items_per_page=50")
+        legacy_misc_tab=$(curl -s -b "$list_jar" "$base/hosted-mail/settings.php?${legacy_misc#*settings.php?}" \
+                              | grep -c 'selected: 1})' || true)
+
+        if [ -n "$legacy_view_ok" ] && [ "${legacy_empty%% *}" = 302 ] && grep -q '/hosted-mail/welcome.php' <<<"$legacy_empty" \
+                && [ "$legacy_tab" -ge 1 ] && [ "$legacy_misc_tab" -ge 1 ]; then
+            ok "$legacy_theme: the viewer's action goes back to the list, an empty list to the Welcome page, and Settings opens its tabs by number"
+        else
+            fail "$legacy_theme: viewer action: $legacy_view (item left: $legacy_left); empty list: $legacy_empty; settings.php?tab=1 on its Misc tab: $legacy_tab; after saving Misc ($legacy_misc): $legacy_misc_tab"
+        fi
+
+        # The allow/block list's in-page requests: adding, then removing.
+        legacy_addr="legacy-$legacy_theme@example.org"
+        legacy_add=$(curl -s -w '\n%{http_code} %{content_type}' -b "$list_jar" --data-urlencode "ufid=$legacy_ufid" \
+                         -d 'ajax=true' --data-urlencode "newaddr=$legacy_addr" \
+                         "$base/hosted-mail/wblist.php?action=addblock" || true)
+        legacy_sid=$(echo "SELECT mailaddr.id FROM mailaddr, wblist WHERE mailaddr.id = wblist.sid AND wblist.rid = $admin_id
+                           AND wblist.wb = 'B' AND mailaddr.email = '$legacy_addr';" | sql | tr -d '[:space:]')
+        legacy_remove=$(curl -s -w '\n%{http_code}' -b "$list_jar" --data-urlencode "ufid=$legacy_ufid" \
+                            "$base/hosted-mail/wblist.php?action=remove&id=${legacy_sid:-0}&ajax=true" || true)
+        legacy_gone=$(echo "SELECT COUNT(*) FROM mailaddr WHERE email = '$legacy_addr';" | sql | tr -d '[:space:]')
+        if grep -q '^200 text/javascript' <<<"$(tail -n 1 <<<"$legacy_add")" && grep -q -F "#viewmessage" <<<"$legacy_add" \
+                && [ -n "$legacy_sid" ] && grep -q -F "#wb$legacy_sid').remove()" <<<"$legacy_remove" && [ "$legacy_gone" = 0 ]; then
+            ok "$legacy_theme: the allow/block list's in-page requests add and remove a rule and answer with the script the old pages run"
+        else
+            fail "$legacy_theme: adding over ajax answered '$(tail -n 1 <<<"$legacy_add")', the rule ${legacy_sid:-was not stored}; removing answered '$(tail -n 1 <<<"$legacy_remove")', addresses left: $legacy_gone"
+            echo "DELETE FROM wblist WHERE rid = $admin_id AND sid IN (SELECT id FROM mailaddr WHERE email = '$legacy_addr');
+                  DELETE FROM mailaddr WHERE email = '$legacy_addr';" | sql
+        fi
+        echo "DELETE FROM maia_mail_recipients WHERE mail_id IN ($legacy_a, $legacy_b);
+              DELETE FROM maia_mail WHERE id IN ($legacy_a, $legacy_b);" | sql
+    done
+    # Back as it was.
+    echo "UPDATE maia_users SET theme_id = ${legacy_saved%% *}, items_per_page = ${legacy_saved##* } WHERE id = $admin_id;" | sql
+else
+    skipped "this Maia source has no legacy themes"
+fi
 rm -f "$list_jar"
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
