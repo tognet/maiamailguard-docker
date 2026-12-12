@@ -93,11 +93,14 @@ build() {
 for target in maia-database maia-mx maia-web maia-cron maia-scan; do
     build Containerfile.freebsd "$target" 40
 done
-build tests/freebsd/Containerfile.test maia-test-python 15 "$helpers"
-build tests/freebsd/Containerfile.test maia-test-dovecot 15 "$helpers"
+# The helpers take one to six minutes, but up to 30 are allowed: FreeBSD's
+# PostgreSQL package alone brings LLVM and GCC (some 460 MB), and a slow
+# package mirror is not a failure of what is tested.
+build tests/freebsd/Containerfile.test maia-test-python 30 "$helpers"
+build tests/freebsd/Containerfile.test maia-test-dovecot 30 "$helpers"
 case "$kind" in
-    mariadb) build tests/freebsd/Containerfile.test maia-test-mariadb 15 "$helpers" ;;
-    postgres*) build tests/freebsd/Containerfile.test maia-test-postgres 15 "$helpers" ;;
+    mariadb) build tests/freebsd/Containerfile.test maia-test-mariadb 30 "$helpers" ;;
+    postgres*) build tests/freebsd/Containerfile.test maia-test-postgres 30 "$helpers" ;;
 esac
 # The filter once more with DCC built in, the way someone can build it for
 # their own use, for run.sh's DCC tests (with maia-database, as on Linux).

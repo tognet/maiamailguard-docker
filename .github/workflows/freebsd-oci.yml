@@ -35,6 +35,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # qemu for the virtual machine. vmactions/freebsd-vm installs qemu-utils,
+      # qemu-system-x86 and ovmf from the runner's own package index, which can
+      # name versions Ubuntu's mirrors no longer have: the install then fails
+      # with 404, and so does its retry. Installed here first, from a fresh
+      # index and with a few tries, they are there when it looks.
+      - name: qemu for the virtual machine
+        run: |
+          for attempt in 1 2 3; do
+            # An error from one of the runner's other sources (Microsoft's
+            # has answered 403) makes apt-get update fail, though Ubuntu's
+            # lists are fresh: the install below is what counts.
+            sudo apt-get update -q || echo "apt-get update reported an error; installing all the same"
+            if sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf; then
+              exit 0
+            fi
+            echo "qemu could not be installed (attempt $attempt of 3)"
+            sleep 30
+          done
+          exit 1
+
       - name: Podman and FreeBSD containers, in a FreeBSD virtual machine
         uses: vmactions/freebsd-vm@v1
         with:
