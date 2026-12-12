@@ -26,6 +26,11 @@
 
   --print        writes the message to standard output instead of sending it
 
+  --xforward "ADDR=192.0.2.7 HELO=client.example"
+                 tells the server first, with Postfix's XFORWARD command, which
+                 client the message came from, as a mail server does that
+                 hands mail on to a filter
+
 Prints the answer as "answer: CODE text", CODE being the server's reply code
 (250 when the message was accepted). Exits non-zero only if the server could
 not be talked to at all; a refused message is an answer, not an error.
@@ -78,6 +83,8 @@ def main():
                         help="make the message this many kilobytes bigger")
     parser.add_argument("--retries", type=int, default=0,
                         help="try again this many times while the server answers 4xx")
+    parser.add_argument("--xforward", metavar="ATTRIBUTES", default=None,
+                        help="send XFORWARD with these attributes before the message")
     args = parser.parse_args()
     # --to takes one address, or several separated by commas.
     recipients = [address.strip() for address in args.to.split(",") if address.strip()]
@@ -145,6 +152,11 @@ def main():
                         return 0, "the server does not offer STARTTLS"
                     client.starttls(context=ssl._create_unverified_context())
                     client.ehlo()
+                if args.xforward:
+                    client.ehlo_or_helo_if_needed()
+                    code, text = client.docmd("XFORWARD", args.xforward)
+                    if code != 250:
+                        return code, "XFORWARD: " + text.decode("utf-8", "replace")
                 client.sendmail(args.sender, recipients, payload)
                 return 250, "accepted" + (", encrypted" if args.starttls else "")
         except smtplib.SMTPRecipientsRefused as error:
