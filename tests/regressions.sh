@@ -913,7 +913,7 @@ fi
 first_line() { { grep '^answer:' <<<"$1" || head -n 1 <<<"$1"; } | head -n 1 | cut -c 1-160; }
 
 # A message fails, and its removal fails too: the 451 still goes out.
-if true  # proof: "Couldn't remove mail item %s after the failure"; then
+if : proof-forced "Couldn't remove mail item %s after the failure"; then
     kept_answer=$(lmtp --kind clean --subject "Maia database error, item kept" 2>&1 || true)
     if grep -q '^answer: 451 ' <<<"$kept_answer"; then
         ok "a message that fails, and whose removal the database refuses as well, still gets its 451"
@@ -927,7 +927,7 @@ fi
 # A message fails: all it stored is removed, its recipients' references too.
 # Those were left behind, for expire-quarantine-cache.pl to find as "stray
 # references", which it takes to mean a bug.
-if true  # proof: 'left behind as stray references'; then
+if : proof-forced 'left behind as stray references'; then
     gone_prior=$(echo "SELECT COALESCE(MAX(id), 0) FROM maia_mail;" | sql | tr -d '[:space:]')
     gone_answer=$(lmtp --kind clean --subject "Maia database error, item removed" 2>&1 || true)
     gone_left=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE id > $gone_prior),
@@ -944,7 +944,7 @@ fi
 
 # The cleanup after a delivery fails: the message has been passed on, so it
 # must get its 250, or the sending server sends it again.
-if true  # proof: "Couldn't clean up mail item %s after delivery"; then
+if : proof-forced "Couldn't clean up mail item %s"; then
     discard_before=$(echo "SELECT discard_ham FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
     echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
     after_answer=$(lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
@@ -979,7 +979,7 @@ SQL
 # The database stops, while a message is handed over, and starts again. With
 # no connection made, maiad still closed the connection it had not made
 # (maia_disconnect on nothing), so here too its answer was lost.
-if true  # proof: 'no connection was made, so there is none to close'; then
+if : proof-forced 'no connection was made, so there is none to close'; then
     docker stop --time 30 "$db" >/dev/null
     down_answer=$(lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
     docker start "$db" >/dev/null
@@ -998,7 +998,7 @@ if true  # proof: 'no connection was made, so there is none to close'; then
     # maiad's processes keep a connection for their policy lookups from one
     # message to the next. The one the restart closed must not make the next
     # messages fail.
-    if true  # proof: 'a connection the SQL server has closed since'; then
+    if : proof-forced 'a connection the SQL server has closed since'; then
         back_answers=""
         for i in 1 2 3; do
             back_answer=$(lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
