@@ -3897,6 +3897,14 @@ fi
 
 # --- result --------------------------------------------------------------------
 note "result for $kind"
+# Messages sent again because maiad was being restarted when they were first
+# sent (tests/send-mail.py): the maia-scan container's nightly restart, if a
+# run falls between 02:00 and 05:00 UTC.
+resent=$(docker exec "$sink" cat /tmp/send-mail-notes 2>/dev/null || true)
+if [ -n "$resent" ]; then
+    echo "sent once more, because nothing listened when they were first sent:"
+    sed 's/^/  - /' <<<"$resent"
+fi
 if [ "${#skipped_tests[@]}" -gt 0 ]; then
     echo "left out, because this Maia source lacks what they test:"
     printf '  - %s\n' "${skipped_tests[@]}"
