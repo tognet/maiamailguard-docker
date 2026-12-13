@@ -844,6 +844,189 @@ else
     skipped "this Maia source's maiad compares each rule's score with that of the message's last rule"
 fi
 
+note "regressions: when the database fails"
+# maiad turns on DBI's RaiseError once it has connected, so a query that
+# fails stops with an error. In check_mail() that is caught, the message is
+# refused for now (451) and what was stored for it is removed again. But the
+# database work after that catch was not covered: removing a failed
+# message's items, cleaning up after a delivered one, and closing the
+# connection. An error there stopped maiad's answer from going out at all,
+# and the connection was dropped. Here the database refuses chosen updates
+# and deletes through triggers, by subject:
+#   "..., item kept"      its status update and its removal are refused
+#   "..., item removed"   its status update is refused, its removal is not
+#   "... after delivery"  the removal of the item, which maiad does after
+#                         delivering it because the account keeps no ham
+#                         (discard_ham), is refused
+db_error_subjects="'Maia database error, item kept', 'Maia database error, item removed', 'Maia database error after delivery'"
+if [ "$db_type" = mysql ]; then
+    sql <<'SQL'
+DROP TRIGGER IF EXISTS maia_test_refuse_update;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete;
+DELIMITER //
+CREATE TRIGGER maia_test_refuse_update BEFORE UPDATE ON maia_mail_recipients FOR EACH ROW
+BEGIN
+  IF (SELECT subject FROM maia_mail WHERE id = NEW.mail_id)
+       IN ('Maia database error, item kept', 'Maia database error, item removed') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused for the test';
+  END IF;
+END//
+CREATE TRIGGER maia_test_refuse_delete BEFORE DELETE ON maia_mail FOR EACH ROW
+BEGIN
+  IF OLD.subject IN ('Maia database error, item kept', 'Maia database error after delivery') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused for the test';
+  END IF;
+END//
+DELIMITER ;
+SQL
+    db_error_drop_sql="DROP TRIGGER IF EXISTS maia_test_refuse_update; DROP TRIGGER IF EXISTS maia_test_refuse_delete;"
+else
+    sql <<'SQL'
+SET client_min_messages = warning;
+DROP TRIGGER IF EXISTS maia_test_refuse_update ON maia_mail_recipients;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete ON maia_mail;
+CREATE OR REPLACE FUNCTION maia_test_refuse_update_fn() RETURNS trigger AS $$
+BEGIN
+  IF (SELECT subject FROM maia_mail WHERE id = NEW.mail_id)
+       IN ('Maia database error, item kept', 'Maia database error, item removed') THEN
+    RAISE EXCEPTION 'refused for the test';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE OR REPLACE FUNCTION maia_test_refuse_delete_fn() RETURNS trigger AS $$
+BEGIN
+  IF OLD.subject IN ('Maia database error, item kept', 'Maia database error after delivery') THEN
+    RAISE EXCEPTION 'refused for the test';
+  END IF;
+  RETURN OLD;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER maia_test_refuse_update BEFORE UPDATE ON maia_mail_recipients FOR EACH ROW EXECUTE FUNCTION maia_test_refuse_update_fn();
+CREATE TRIGGER maia_test_refuse_delete BEFORE DELETE ON maia_mail FOR EACH ROW EXECUTE FUNCTION maia_test_refuse_delete_fn();
+SQL
+    db_error_drop_sql="SET client_min_messages = warning;
+DROP TRIGGER IF EXISTS maia_test_refuse_update ON maia_mail_recipients;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete ON maia_mail;
+DROP FUNCTION IF EXISTS maia_test_refuse_update_fn();
+DROP FUNCTION IF EXISTS maia_test_refuse_delete_fn();"
+fi
+# first_line TEXT: the answer line of send-mail.py, or else its first line, short.
+first_line() { { grep '^answer:' <<<"$1" || head -n 1 <<<"$1"; } | head -n 1 | cut -c 1-160; }
+
+# A message fails, and its removal fails too: the 451 still goes out.
+if maiad_has "Couldn't remove mail item %s after the failure"; then
+    kept_answer=$(lmtp --kind clean --subject "Maia database error, item kept" 2>&1 || true)
+    if grep -q '^answer: 451 ' <<<"$kept_answer"; then
+        ok "a message that fails, and whose removal the database refuses as well, still gets its 451"
+    else
+        fail "a message that fails, and whose removal the database refuses as well: $(first_line "$kept_answer")"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when it cannot remove a failed message's items"
+fi
+
+# A message fails: all it stored is removed, its recipients' references too.
+# Those were left behind, for expire-quarantine-cache.pl to find as "stray
+# references", which it takes to mean a bug.
+if maiad_has 'left behind as stray references'; then
+    gone_prior=$(echo "SELECT COALESCE(MAX(id), 0) FROM maia_mail;" | sql | tr -d '[:space:]')
+    gone_answer=$(lmtp --kind clean --subject "Maia database error, item removed" 2>&1 || true)
+    gone_left=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE id > $gone_prior),
+                             (SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id > $gone_prior);" \
+        | sql | tr -s ' |\t\n' ' ' | sed 's/^ //; s/ $//')
+    if grep -q '^answer: 451 ' <<<"$gone_answer" && [ "$gone_left" = "0 0" ]; then
+        ok "a message that fails leaves nothing behind, not even its recipients' references"
+    else
+        fail "a message that fails: $(first_line "$gone_answer"); items and recipients' references left: ${gone_left:-?}"
+    fi
+else
+    skipped "this Maia source's maiad leaves a failed message's recipients' references behind"
+fi
+
+# The cleanup after a delivery fails: the message has been passed on, so it
+# must get its 250, or the sending server sends it again. The message must be
+# ham for this: by now the test message scores as spam on some systems, so
+# the administrator's spam levels are out of reach meanwhile.
+if maiad_has "Couldn't clean up mail item %s"; then
+    discard_before=$(echo "SELECT discard_ham FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
+    read -r tag2_before kill_before <<<"$(echo "SELECT spam_tag2_level, spam_kill_level FROM policy WHERE id = $admin_policy;" | sql)"
+    echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
+    set_policy "spam_tag2_level = 999, spam_kill_level = 999"
+    after_answer=$(lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
+    set_policy "spam_tag2_level = ${tag2_before:-5}, spam_kill_level = ${kill_before:-5}"
+    echo "UPDATE maia_users SET discard_ham = '${discard_before:-N}' WHERE id = $admin_user_id;" | sql
+    after_copies=$(docker logs "$sink" 2>/dev/null | grep -c -F '"subject": "Maia database error after delivery"' || true)
+    # The item is still there (its removal was refused), without references:
+    # so the cleanup did run into the refusal.
+    after_item=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE subject = 'Maia database error after delivery'),
+                              (SELECT COUNT(*) FROM maia_mail_recipients r JOIN maia_mail m ON m.id = r.mail_id
+                                WHERE m.subject = 'Maia database error after delivery');" \
+        | sql | tr -s ' |\t\n' ' ' | sed 's/^ //; s/ $//')
+    if grep -q '^answer: 250 ' <<<"$after_answer" && [ "$after_copies" = 1 ] && [ "$after_item" = "1 0" ]; then
+        ok "a message whose cleanup after delivery the database refuses gets its 250, and is delivered once"
+    else
+        fail "a cleanup after delivery that the database refuses: $(first_line "$after_answer"); copies delivered: ${after_copies:-?}; items and references: ${after_item:-?} (1 0 expected)"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when its cleanup after a delivery fails"
+fi
+
+echo "$db_error_drop_sql" | sql
+# (the references a maiad without the fix left behind: theirs are the only
+# ones above $gone_prior without an item)
+[ -n "${gone_prior:-}" ] && echo "DELETE FROM maia_mail_recipients WHERE mail_id > $gone_prior
+    AND NOT EXISTS (SELECT 1 FROM maia_mail m WHERE m.id = maia_mail_recipients.mail_id);" | sql
+sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject IN ($db_error_subjects));
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject IN ($db_error_subjects));
+DELETE FROM maia_mail WHERE subject IN ($db_error_subjects);
+SQL
+
+# The database stops, while a message is handed over, and starts again. With
+# no connection made, maiad still closed the connection it had not made
+# (maia_disconnect on nothing), so here too its answer was lost.
+if maiad_has 'no connection was made, so there is none to close'; then
+    docker stop --time 30 "$db" >/dev/null
+    down_answer=$(lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
+    docker start "$db" >/dev/null
+    if [ "$kind" = maia-database ]; then wait_for_db || true; fi
+    db_back=0
+    for attempt in $(seq 1 60); do
+        if echo 'SELECT 1;' | sql >/dev/null 2>&1; then db_back=1; break; fi
+        sleep 2
+    done
+    [ "$db_back" = 1 ] || fail "the database did not come back after the test stopped it"
+    if grep -q '^answer: 451 ' <<<"$down_answer"; then
+        ok "with the database stopped, a message gets a 451"
+    else
+        fail "with the database stopped: $(first_line "$down_answer")"
+    fi
+    # maiad's processes keep a connection for their policy lookups from one
+    # message to the next. The one the restart closed must not make the next
+    # messages fail.
+    if maiad_has 'try the lookup once more on a new connection'; then
+        back_answers=""
+        for i in 1 2 3; do
+            back_answer=$(lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
+            grep -q '^answer: 250 ' <<<"$back_answer" || back_answers+=" message $i: $(first_line "$back_answer");"
+        done
+        if [ -z "$back_answers" ]; then
+            ok "once the database is back, the next messages are accepted at the first try"
+        else
+            fail "once the database is back:$back_answers"
+        fi
+        sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia database back %');
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia database back %');
+DELETE FROM maia_mail WHERE subject LIKE 'Maia database back %';
+SQL
+    else
+        skipped "this Maia source's maiad keeps a policy lookup connection that a database restart has closed"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when the database cannot be reached"
+    skipped "this Maia source's maiad keeps a policy lookup connection that a database restart has closed"
+fi
+
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
