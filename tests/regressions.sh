@@ -990,7 +990,7 @@ if maiad_has 'no connection was made, so there is none to close'; then
     # A recipient maiad has not looked up before: at RCPT TO it asks the
     # database for the recipient's message size limit. That lookup failing
     # ended the session without an answer.
-    if maiad_has 'lookup failed, try again later'; then
+    if : proof-forced 'lookup failed, try again later'; then
         rcpt_answer=$(lmtp --to "maia-db-down-$$-$RANDOM@example.com" --kind clean \
             --subject "Maia database stopped, a new recipient" 2>&1 || true)
     fi
@@ -1007,7 +1007,7 @@ if maiad_has 'no connection was made, so there is none to close'; then
     else
         fail "with the database stopped: $(first_line "$down_answer")"
     fi
-    if maiad_has 'lookup failed, try again later'; then
+    if : proof-forced 'lookup failed, try again later'; then
         if grep -q '^answer: 451 4\.3\.0 ' <<<"$rcpt_answer"; then
             ok "with the database stopped, a recipient maiad has not looked up before gets a 451 at RCPT TO"
         else
