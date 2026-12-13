@@ -987,6 +987,13 @@ SQL
 if maiad_has 'no connection was made, so there is none to close'; then
     docker stop --time 30 "$db" >/dev/null
     down_answer=$(lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
+    # A recipient maiad has not looked up before: at RCPT TO it asks the
+    # database for the recipient's message size limit. That lookup failing
+    # ended the session without an answer.
+    if maiad_has 'lookup failed, try again later'; then
+        rcpt_answer=$(lmtp --to "maia-db-down-$$-$RANDOM@example.com" --kind clean \
+            --subject "Maia database stopped, a new recipient" 2>&1 || true)
+    fi
     docker start "$db" >/dev/null
     if [ "$kind" = maia-database ]; then wait_for_db || true; fi
     db_back=0
@@ -999,6 +1006,15 @@ if maiad_has 'no connection was made, so there is none to close'; then
         ok "with the database stopped, a message gets a 451"
     else
         fail "with the database stopped: $(first_line "$down_answer")"
+    fi
+    if maiad_has 'lookup failed, try again later'; then
+        if grep -q '^answer: 451 4\.3\.0 ' <<<"$rcpt_answer"; then
+            ok "with the database stopped, a recipient maiad has not looked up before gets a 451 at RCPT TO"
+        else
+            fail "with the database stopped, a recipient maiad has not looked up before: $(first_line "$rcpt_answer")"
+        fi
+    else
+        skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
     fi
     # maiad's processes keep a connection for their policy lookups from one
     # message to the next. The one the restart closed must not make the next
@@ -1025,6 +1041,7 @@ SQL
 else
     skipped "this Maia source's maiad drops the connection when the database cannot be reached"
     skipped "this Maia source's maiad keeps a policy lookup connection that a database restart has closed"
+    skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
 fi
 
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
