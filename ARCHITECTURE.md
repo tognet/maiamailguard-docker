@@ -384,7 +384,10 @@ to run it. This section says what each one is for;
     as the release came out, so the build brings it up to the newest patch
     level FreeBSD has published. A build from the cache keeps the patch
     level it had; `--no-cache` brings in the newest.
-- **Everything else is FreeBSD's packages,** from the `latest` branch. Each
+- **Everything else is FreeBSD's packages,** from the `latest` branch. They
+  come from `pkg.FreeBSD.org`, which picks a mirror by where the build runs,
+  or from the mirror named in `MAIA_FREEBSD_PKG_MIRROR`;
+  `freebsd/pkg-mirrors.sh` finds the fastest. Each
   image leaves out what its services do not use at run time: manual pages,
   documentation, headers, static libraries and message translations
   (`freebsd/maia-trim`). License texts stay, in `/usr/local/share/licenses`.

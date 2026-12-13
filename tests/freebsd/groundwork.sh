@@ -9,7 +9,9 @@
 #      edited
 #   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
 #   3  its base stage builds, in Docker's image format, with the fixes FreeBSD
-#      has published for the base system since the release
+#      has published for the base system since the release, from the package
+#      mirror MAIA_FREEBSD_PKG_MIRROR names (pkg.FreeBSD.org when it is
+#      empty); a name that is not a host name stops the build at once
 #   4  in a container of it, platform.sh and maia-as-maia do what the start-up
 #      scripts need (tests/freebsd/platform-check.sh)
 #   5  maia_container_log_pipe carries a child's output to the container log
@@ -227,7 +229,7 @@ done
 # --- 3 ------------------------------------------------------------------------------------
 note "3. Containerfile.freebsd, base stage"
 t=$(now)
-if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
+if (cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
     grep -e '^bash ' -e '^perl ' -e '^locale ' -e '^maia: ' "$work/build.log" | show
@@ -257,6 +259,43 @@ if podman run --rm "$image" pkg -vv 2>&1 | awk '/^ *FreeBSD-base: *[{]/ { b = 1 
     fail "the image's pkg settings have FreeBSD-base on"
 else
     ok "the image's pkg settings leave FreeBSD-base off (the base system is updated by rebuilding)"
+fi
+
+# Where the image's packages come from: the mirror the build was given, for
+# the packages and the base system's fixes alike, or pkg.FreeBSD.org.
+mirror=$(printf '%s' "${MAIA_FREEBSD_PKG_MIRROR:-}" | tr 'A-Z' 'a-z')
+[ "$mirror" = pkg.freebsd.org ] && mirror=""
+urls=$(podman run --rm "$image" pkg -vv 2>&1 | awk '
+    /^ *FreeBSD-ports: *[{]/ { r = "ports" }  /^ *FreeBSD-base: *[{]/ { r = "base" }
+    r && /^ *url *:/ { u = $0; sub(/^[^"]*"/, "", u); sub(/".*/, "", u); print r, u }
+    /^ *[}]/ { r = "" }')
+echo "$urls" | show
+if [ -n "$mirror" ]; then
+    if echo "$urls" | grep -qx "ports http://$mirror/FreeBSD:[0-9]*:[a-z0-9]*/latest" \
+            && echo "$urls" | grep -qx "base http://$mirror/FreeBSD:[0-9]*:[a-z0-9]*/base_release_[0-9]*"; then
+        ok "the image's packages and base system fixes come from $mirror (MAIA_FREEBSD_PKG_MIRROR)"
+    else
+        fail "the image's pkg settings do not name $mirror for FreeBSD-ports and FreeBSD-base"
+    fi
+else
+    if echo "$urls" | grep -q '^ports pkg+https://pkg.FreeBSD.org/.*/latest$' \
+            && ! echo "$urls" | grep -v 'pkg.FreeBSD.org' | grep -q .; then
+        ok "the image's packages come from pkg.FreeBSD.org (MAIA_FREEBSD_PKG_MIRROR is empty)"
+    else
+        fail "the image's pkg settings name another mirror than pkg.FreeBSD.org"
+    fi
+fi
+# A mirror named wrong stops the build at once, at its first step that
+# downloads anything (base-root's, which the build above has cached up to it).
+t=$(now)
+if out=$(cd "$root" && timeout -k 10 300 podman build --format docker \
+        --build-arg "MAIA_FREEBSD_PKG_MIRROR=not a host;name" -f Containerfile.freebsd --target base-root . 2>&1); then
+    fail "a build with MAIA_FREEBSD_PKG_MIRROR='not a host;name' went through"
+elif echo "$out" | grep -q "MAIA_FREEBSD_PKG_MIRROR ('not a host;name') is not a host name"; then
+    ok "MAIA_FREEBSD_PKG_MIRROR that is not a host name stops the build, and says so ($(($(now) - t)) s)"
+else
+    echo "$out" | tail -n 10 | show
+    fail "a build with MAIA_FREEBSD_PKG_MIRROR='not a host;name' failed, but not with the message"
 fi
 
 # --- 4 ------------------------------------------------------------------------------------

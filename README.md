@@ -1445,6 +1445,26 @@ What is different:
   (pkgbase); the build's log names it (`maia: base system: 15.1-RELEASE-p…`).
   A build from the cache keeps the patch level it had: build with
   `--no-cache` for the newest (see [Updating](#updating)).
+- **The package mirror:** the images' packages, and the base system's
+  fixes, come from `pkg.FreeBSD.org`, which picks a mirror by where you are,
+  not by how fast it is. In much of the United States that is the New York
+  mirror, which is often slow, and a build then takes hours. To see which
+  mirror is fastest from your host:
+
+  ```sh
+  sh freebsd/pkg-mirrors.sh
+  ```
+
+  It tries each of FreeBSD's mirrors for a few seconds, changes nothing, and
+  ends with the line for `.env`, such as
+  `MAIA_FREEBSD_PKG_MIRROR=pkg0.your.freebsd.org`. Then build again:
+  `podman compose up -d --build`. A mirror named this way is reached over
+  plain HTTP (its certificate is `pkg.FreeBSD.org`'s); pkg still checks
+  every package's signature against FreeBSD's keys in the image. It has no
+  other mirror to fall back on: if it is down, the build stops, and leaving
+  the setting empty goes back to `pkg.FreeBSD.org`. The images keep the
+  mirror in their pkg settings. The FreeBSD CI picks the fastest mirror the
+  same way at the start of each run.
 - **Health checks:** Podman on FreeBSD does not run an image's health check
   by itself. The `maia_healthchecks` service does, at each image's interval,
   so `podman compose ps` and Compose's `depends_on` see `healthy` as on
@@ -1502,6 +1522,7 @@ Build arguments:
 | `PHP_VERSION` | `8.6` | PHP version, from packages.sury.org |
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
+| `MAIA_FREEBSD_PKG_MIRROR` | empty: `pkg.FreeBSD.org` | FreeBSD only: the package mirror, as a host name; see [On FreeBSD](#on-freebsd) |
 
 What a build of your own can change:
 
@@ -1511,6 +1532,8 @@ What a build of your own can change:
   [a fork or another commit](#building-from-a-fork-or-another-commit).
 - **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
   [RAR archives](ARCHITECTURE.md#rar-archives).
+- **On FreeBSD, the package mirror** with `MAIA_FREEBSD_PKG_MIRROR`; see
+  [On FreeBSD](#on-freebsd).
 
 #### DCC
 
