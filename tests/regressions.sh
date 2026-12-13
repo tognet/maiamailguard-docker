@@ -943,11 +943,16 @@ else
 fi
 
 # The cleanup after a delivery fails: the message has been passed on, so it
-# must get its 250, or the sending server sends it again.
+# must get its 250, or the sending server sends it again. The message must be
+# ham for this: by now the test message scores as spam on some systems, so
+# the administrator's spam levels are out of reach meanwhile.
 if : proof-forced "Couldn't clean up mail item %s"; then
     discard_before=$(echo "SELECT discard_ham FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
+    read -r tag2_before kill_before <<<"$(echo "SELECT spam_tag2_level, spam_kill_level FROM policy WHERE id = $admin_policy;" | sql)"
     echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
+    set_policy "spam_tag2_level = 999, spam_kill_level = 999"
     after_answer=$(lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
+    set_policy "spam_tag2_level = ${tag2_before:-5}, spam_kill_level = ${kill_before:-5}"
     echo "UPDATE maia_users SET discard_ham = '${discard_before:-N}' WHERE id = $admin_user_id;" | sql
     after_copies=$(docker logs "$sink" 2>/dev/null | grep -c -F '"subject": "Maia database error after delivery"' || true)
     # The item is still there (its removal was refused), without references:
@@ -998,7 +1003,7 @@ if : proof-forced 'no connection was made, so there is none to close'; then
     # maiad's processes keep a connection for their policy lookups from one
     # message to the next. The one the restart closed must not make the next
     # messages fail.
-    if : proof-forced 'a connection the SQL server has closed since'; then
+    if : proof-forced 'try the lookup once more on a new connection'; then
         back_answers=""
         for i in 1 2 3; do
             back_answer=$(lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
