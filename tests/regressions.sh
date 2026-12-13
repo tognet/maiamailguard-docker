@@ -1232,6 +1232,47 @@ else
     skipped "this Maia source's digest script sends a domain's second administrator the first one's digest as well"
 fi
 
+# Statistics. Two deliveries at the same time for an account without a
+# statistics row both inserted it; the second INSERT was refused and maiad
+# answered 451 (the mail came later, on a retry). Two at the same time for
+# an account with a row both read the same numbers and wrote back one more,
+# so one item was not counted. Now the row is made safely and each item is
+# added in one UPDATE. Ten clean messages for the administrator, who has no
+# row, are handed to the filter at once: all are accepted, and all counted.
+# (The administrator's statistics are put back afterwards, and the ten
+# messages taken away.)
+if maiad_has 'sub maia_add_to_stats'; then
+    echo "DROP TABLE IF EXISTS maia_stats_regression;
+          CREATE TABLE maia_stats_regression AS SELECT * FROM maia_stats WHERE user_id = $admin_user_id;
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;" | sql
+    sr_answers=$(docker exec "$sink" sh -c 'n=$1 host=$2 to=$3 i=0
+                     while [ "$i" -lt "$n" ]; do
+                         python /send-mail.py --host "$host" --to "$to" --kind clean \
+                             --subject "Maia regression statistics race $i" >"/tmp/statsrace.$i" 2>&1 &
+                         i=$((i + 1))
+                     done
+                     wait; cat /tmp/statsrace.*; rm -f /tmp/statsrace.*' sh 10 "$regression_filter" "$admin" || true)
+    sr_accepted=$(grep -c '^answer: 250' <<<"$sr_answers" || true)
+    sr_counted=$(echo "SELECT total_suspected_ham_items + total_ham_items + total_suspected_spam_items + total_spam_items
+                              + total_virus_items + total_bad_header_items + total_banned_file_items + total_wl_items
+                              + total_bl_items + total_oversized_items
+                       FROM maia_stats WHERE user_id = $admin_user_id;" | sql | tr -d '[:space:]')
+    if [ "$sr_accepted" = 10 ] && [ "$sr_counted" = 10 ]; then
+        ok "ten messages at once for an account without statistics: all accepted, all ten counted"
+    else
+        fail "ten messages at once for an account without statistics: $sr_accepted accepted, ${sr_counted:-no row,} counted"
+        grep -v '^answer: 250' <<<"$sr_answers" | head -n 3 | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id IN
+              (SELECT id FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %');
+          DELETE FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %';
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;
+          INSERT INTO maia_stats SELECT * FROM maia_stats_regression;
+          DROP TABLE maia_stats_regression;" | sql
+else
+    skipped "this maiad reads the statistics and writes them back: two deliveries at once can lose an item, or get a 451"
+fi
+
 # The reminder gives the size of the items with broken headers, where it
 # gave their number twice.
 if cron_has '(%%HEADERSIZE%% bytes)' /var/lib/maia/templates/reminder.tpl; then
@@ -1392,6 +1433,32 @@ else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
 
+# The first-run setup page (internal-init.php) sent everyone to
+# /maia/index.php, wherever Maia is; it sends you to index.php beside it.
+# A digest's confirm-all link logged a PHP warning in the login page, which
+# read a user_token such a link does not have (a wrong token here: nothing
+# is confirmed).
+if has_fix internal-init.php 'header("Location: index.php")'; then
+    ic_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    ic_errors_before=$(ic_errors)
+    ic_to=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
+    ic_code=$(curl -s -o /dev/null -w '%{http_code}' \
+                  "$base/hosted-mail/xlogin.php?action=confirm.php&id=$admin_id&euid=$admin_id&token=not-a-token&ts=2099-01-01%2000%3A00%3A00" || true)
+    ic_errors_after=$(ic_errors)
+    case "$ic_to" in
+        */hosted-mail/index.php)
+            if [ "$ic_errors_after" = "$ic_errors_before" ] && [ "${ic_code:0:1}" != 5 ]; then
+                ok "the first-run setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+            else
+                fail "a confirm-all link: HTTP $ic_code, PHP warnings or errors $((ic_errors_after - ic_errors_before))"
+                docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 3
+            fi ;;
+        *) fail "the first-run setup page sends you to '$ic_to', not index.php beside it" ;;
+    esac
+else
+    skipped "this Maia source's first-run setup page sends you to /maia/index.php"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
@@ -1473,6 +1540,49 @@ UPDATE maia_users SET theme_id = ${other_theme:-$default_theme} WHERE id = $othe
 SQL
 else
     skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
+fi
+
+# Admin Help. In every language but English some paragraphs were missing
+# (Norwegian lacked 13), so the page logged PHP warnings and showed empty
+# paragraphs; its link for ending an impersonation went to adminindex.php,
+# which does not exist; and the Languages page's [?] led to an anchor the
+# help page did not have (install_language). The redesigned pages' link
+# from a domain's transport settings had the same problem (domain_tranport).
+if has_fix adminhelp.php 'href="admindex.php'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    help_page=$(mktemp)
+    # the language is chosen at login: one session in each
+    for help_code_lang in no de fr; do
+        curl -s -o /dev/null -c "$help_page.$help_code_lang" -b "$help_page.$help_code_lang" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$help_code_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+    done
+    errors_before=$(web_errors)
+    help_empty=0
+    for help_code_lang in no de fr; do
+        curl -s -b "$help_page.$help_code_lang" -o "$help_page" "$base/hosted-mail/adminhelp.php" || true
+        help_empty=$((help_empty + $(grep -c -e '<p id="[a-z_]*">[[:space:]]*</p>' -e '<p></p>' -e '<b></b>' "$help_page" || true)))
+        rm -f "$help_page.$help_code_lang"
+    done
+    errors_after=$(web_errors)
+    help_links=$(grep -c -e 'href="admindex.php' "$help_page" || true)
+    help_bad=$(grep -c -e 'adminindex.php' "$help_page" || true)
+    # the anchor, as the original themes write it (name=) or the redesigned page (id=)
+    help_ids=$(grep -c -e 'id="install_languages"' -e 'name="install_languages"' "$help_page" || true)
+    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c 'adminhelp.php[^"]*#install_languages["?]' || true)
+    help_transport=1
+    if has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+        help_transport=$(grep -c 'id="domain_transport"' "$help_page" || true)
+    fi
+    if [ "$errors_after" = "$errors_before" ] && [ "$help_empty" = 0 ] && [ "$help_links" -ge 1 ] && [ "$help_bad" = 0 ] \
+            && [ "$help_ids" -ge 1 ] && [ "$lang_link" -ge 1 ] && [ "$help_transport" -ge 1 ]; then
+        ok "Admin Help in Norwegian, German and French has every paragraph, logs no PHP warnings, and its links and anchors lead somewhere"
+    else
+        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, install_languages anchor $help_ids, Languages' [?] to it $lang_link, domain_transport anchor $help_transport"
+    fi
+    rm -f "$help_page"
+else
+    skipped "this Maia source's Admin Help has missing paragraphs and links that lead nowhere"
 fi
 
 # Admin > Languages, Virus Aliases, Users and Domains. Installing or
@@ -1622,6 +1732,48 @@ else
     skipped "this Maia source's Admin > Languages and Virus Aliases stop with PHP errors"
 fi
 
+# Admin > System Configuration: a setting the database would refuse (an
+# empty or too large number, too long a text) stopped the save with an error
+# (HTTP 500), and nothing was saved. Now nothing is saved and the page comes
+# back with what was entered; a save that sends only some settings
+# changes those and keeps the rest; values no form offers are refused.
+if has_fix xadminsystem.php 'adminsystem_invalid'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    sys_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -o 'name="ufid" value="[^"]*"' \
+                   | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    sys_post() {
+        local args=() field
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$sys_ufid" "${args[@]}" \
+            "$base/hosted-mail/xadminsystem.php" || true
+    }
+    sys_now() { echo "SELECT CONCAT(size_limit, '|', expiry_period, '|', smtp_port, '|', banner_title, '|', oversize_policy, '|', currency_label)
+                       FROM maia_config WHERE id = 0;" | sql | tr -d '\n'; }
+    sys_was=$(sys_now)
+    errors_before=$(web_errors)
+    bad_code=$(sys_post "size_limit=" "expiry_period=12" "smtp_port=70000" "currency_label=XXXXXXXXXXXXXXXXXXXX")
+    after_bad=$(sys_now)
+    # the page shows what was entered again (expiry period 12, not what is stored)
+    reshown=$(curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -o '<input[^>]*name="expiry_period"[^>]*>' \
+                  | grep -c 'value="12"' || true)
+    part_code=$(sys_post "banner_title=Maia Test Banner")
+    after_part=$(sys_now)
+    odd_code=$(sys_post "oversize_policy=X" "use_icons=maybe" "expiry_period=13")
+    after_odd=$(sys_now)
+    errors_after=$(web_errors)
+    want_part=$(printf '%s' "$sys_was" | awk -F'|' -v OFS='|' '{ $4 = "Maia Test Banner"; print }')
+    if [ "$bad_code$part_code$odd_code" = 302302302 ] && [ "$after_bad" = "$sys_was" ] && [ "${reshown:-0}" = 1 ] \
+            && [ "$after_part" = "$want_part" ] && [ "$after_odd" = "$want_part" ] && [ "$errors_after" = "$errors_before" ]; then
+        ok "Admin > System Configuration saves nothing when a setting is wrong (and shows what was entered), saves only what is sent, and logs no PHP errors"
+    else
+        fail "System Configuration: wrong values HTTP $bad_code (stored '$after_bad', was '$sys_was', entered values shown: $reshown); only the banner HTTP $part_code ('$after_part'); values no form offers HTTP $odd_code ('$after_odd'); PHP errors $((errors_after - errors_before))"
+    fi
+    banner_was=$(printf '%s' "$sys_was" | cut -d'|' -f4)
+    sys_post "banner_title=$banner_was" >/dev/null
+else
+    skipped "this Maia source's Admin > System Configuration stops with an error when a setting is wrong"
+fi
+
 # The Czech and Latvian names in the schema's list of languages had a
 # control character (U+009A, a Windows-1252 byte converted as if it were
 # Latin-1) where "š" belongs. A new install's database has them right.
@@ -1641,9 +1793,26 @@ fi
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
 # preset ever matched, and the page said "Custom" whatever had been chosen.
+# Both themes Maia comes with are tested: Ocean Surf marks the level with a
+# radio button ("checked"), Desert Sand with the entry of a drop-down
+# ("selected").
 if has_fix welcome.php 'numbers compared as numbers'; then
+    # welcome_marked: the levels the Welcome page shows as the one in use
+    welcome_marked() {
+        local page
+        page=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" || true; } | tr '\n' ' ')
+        {
+            grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' <<<"$page" || true
+            if grep -q '<select name="protection_level"' <<<"$page"; then
+                sed 's/.*<select name="protection_level"//; s#</select>.*##' <<<"$page" \
+                    | grep -o '<option value="[a-z]*"[^>]*selected' || true
+            fi
+        } | sed 's/.*value="//; s/".*//' | tr '\n' ' '
+    }
     # (Choosing a level rewrites the policy of each of the account's
-    # addresses: each one is noted first, column by column, and put back.)
+    # addresses: each one is noted first, column by column, and put back.
+    # So is the account's theme.)
+    welcome_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
     policies_before=""
     for policy_id in $(echo "SELECT DISTINCT policy_id FROM users WHERE maia_user_id = $admin_user_id;" | sql); do
         policy_set=""
@@ -1658,25 +1827,38 @@ if has_fix welcome.php 'numbers compared as numbers'; then
         done
         policies_before="$policies_before$policy_id|${policy_set#, }"$'\n'
     done
-    welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
-                       | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
-    levels_named=""
-    for level in high medium low off; do
-        curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
-            -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
-        marked=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" \
-                     | grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' | sed 's/.*value="//; s/".*//' | tr '\n' ' '; } || true)
-        levels_named="$levels_named $level:${marked:-none}"
+    welcome_results=""
+    for welcome_theme_path in ocean_surf desert_sand; do
+        case $welcome_theme_path in ocean_surf) welcome_theme_name="Ocean Surf" ;; *) welcome_theme_name="Desert Sand" ;; esac
+        echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$welcome_theme_path')
+              WHERE id = $admin_user_id;" | sql
+        welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
+                           | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+        levels_named=""
+        for level in high medium low off; do
+            curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
+                -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
+            marked=$(welcome_marked)
+            levels_named="$levels_named $level:${marked:-none}"
+        done
+        welcome_results="$welcome_results$welcome_theme_name|$levels_named"$'\n'
     done
     # Back as they were, before anything else is filtered for the administrator.
     while IFS='|' read -r policy_id policy_set; do
         [ -z "$policy_id" ] || echo "UPDATE policy SET $policy_set WHERE id = $policy_id;" | sql
     done <<<"$policies_before"
-    if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
-        ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off)"
-    else
-        fail "the Welcome page after choosing each level (chosen:marked):$levels_named"
-    fi
+    case "$welcome_theme" in
+        ''|NULL) echo "UPDATE maia_users SET theme_id = NULL WHERE id = $admin_user_id;" | sql ;;
+        *)       echo "UPDATE maia_users SET theme_id = $welcome_theme WHERE id = $admin_user_id;" | sql ;;
+    esac
+    while IFS='|' read -r welcome_theme_name levels_named; do
+        [ -n "$welcome_theme_name" ] || continue
+        if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
+            ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off), in $welcome_theme_name"
+        else
+            fail "the Welcome page in $welcome_theme_name after choosing each level (chosen:marked):$levels_named"
+        fi
+    done <<<"$welcome_results"
 else
     skipped "this Maia source's Welcome page compares the protection level with the presets as text"
 fi
@@ -1756,6 +1938,58 @@ else
     skipped "this Maia source lacks language files that its pages require"
 fi
 wblist_remove "*@$wb_domain"
+
+# A language code from outside: pages load the files of the language they
+# are given. login.php?lang=.. (or any code Maia lacks) stopped with an
+# error, and so did logging in with such a code (with a longer one, every
+# page after it). A code sent to Settings was kept for the account, and all
+# its pages stopped. A code Maia lacks now gives the default language, and
+# Settings keeps only a language Maia has.
+if has_fix maia_db/util.php 'function language_or_default'; then
+    lc_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    lc_errors_before=$(lc_errors)
+    lc_bad=""
+    for lc_query in 'lang=..' 'prevlang=..' 'lang=zz' 'lang=%2e%2e'; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' "$base/hosted-mail/login.php?$lc_query" || true)
+        [ "$code" = 200 ] || lc_bad="$lc_bad login.php?$lc_query (HTTP $code);"
+    done
+    for lc_sent in '..' '../x'; do
+        lc_jar=$(mktemp)
+        code=$(curl -s -o /dev/null -w '%{http_code}' -c "$lc_jar" -b "$lc_jar" \
+                   -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                   --data-urlencode "language=$lc_sent" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true)
+        page=$(curl -s -w '\n%{http_code}' -b "$lc_jar" "$base/hosted-mail/welcome.php" || true)
+        if [ "$code" != 302 ] || [ "$(tail -n 1 <<<"$page")" != 200 ] || ! grep -q '</html>' <<<"$page"; then
+            lc_bad="$lc_bad logging in with language '$lc_sent' (HTTP $code, then the Welcome page HTTP $(tail -n 1 <<<"$page"));"
+        fi
+        rm -f "$lc_jar"
+    done
+    lc_was=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/settings.php" | grep -o 'name="ufid" value="[^"]*"' \
+                  | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    lc_settings() {
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$lc_ufid" -d 'update_misc=1' \
+            --data-urlencode "language=$1" "$base/hosted-mail/xsettings.php" || true
+    }
+    code=$(lc_settings '../x')
+    lc_kept=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_after=$(curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" "$base/hosted-mail/welcome.php" || true)
+    if [ "$lc_kept" != "$lc_was" ] || [ "$lc_after" != 200 ]; then
+        lc_bad="$lc_bad Settings with language '../x' (HTTP $code, kept '$lc_kept', then the Welcome page HTTP $lc_after);"
+    fi
+    echo "UPDATE maia_users SET language = '$lc_was' WHERE id = $admin_id;" | sql
+    lc_settings "$lc_was" >/dev/null
+    lc_errors_after=$(lc_errors)
+    if [ -z "$lc_bad" ] && [ "$lc_errors_after" = "$lc_errors_before" ]; then
+        ok "a language code Maia lacks, in the login page's address, the login form or Settings, gives the default language"
+    else
+        fail "language codes:$lc_bad PHP warnings or errors $((lc_errors_after - lc_errors_before))"
+        docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 5
+    fi
+else
+    skipped "this Maia source loads the files of any language code it is given (login.php?lang=.. stops with an error)"
+fi
+
 rm -f "$list_jar"
 
 # --- the web interface's PHP files, compiled with every notice on ------------------------

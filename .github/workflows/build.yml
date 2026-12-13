@@ -49,8 +49,12 @@ on:
 permissions:
   contents: read
 
+# Named for the workflow that runs it as well as the branch: called from
+# another workflow (einheit.yml, or the Maia repository's docker.yml), the
+# github context is that workflow's, and with the branch alone a nightly run on
+# main and a push to main would cancel each other.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
