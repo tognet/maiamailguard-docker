@@ -21,8 +21,9 @@
 # drops HEALTHCHECK):
 #   podman build --format docker -f Containerfile.freebsd --target maia-database -t maia-database .
 #
-# freebsd/host-setup.sh prepares a FreeBSD host for these images; the README
-# will say more once there are images to run.
+# freebsd/host-setup.sh prepares a FreeBSD host for these images, and
+# maia-setup builds and starts them with podman compose ("On FreeBSD" in the
+# README).
 
 ARG FREEBSD_RELEASE=15.1
 
@@ -65,6 +66,14 @@ ARG MAIA_CLAMAV_RAR=1
 # which offers only the current release under this name.
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
+
+# The package mirror every stage downloads from, packages and the base
+# system's fixes alike: a host name such as pkg0.your.freebsd.org, or empty
+# for pkg.FreeBSD.org, which picks a mirror by where the build runs, not by
+# how fast it is. freebsd/pkg-mirror.sh puts it in place, and
+# freebsd/pkg-mirrors.sh finds the fastest from a host. The images keep it in
+# their pkg settings.
+ARG MAIA_FREEBSD_PKG_MIRROR=
 
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
@@ -119,11 +128,16 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd
 # with --no-cache to bring it up to date.
 FROM freebsd AS base-root
 
+ARG MAIA_FREEBSD_PKG_MIRROR
+
 COPY --from=freebsd / /rootfs/
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
-COPY freebsd/tree-list.sh freebsd/base-trim.sh freebsd/base-remove.list /
+COPY freebsd/tree-list.sh freebsd/base-trim.sh freebsd/base-remove.list freebsd/pkg-mirror.sh /
 
 RUN set -eux; \
+    # The package mirror first: a name that is not a host name stops the
+    # build here, before anything is downloaded.
+    sh /pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
     # The copy is FreeBSD's image: the same files, with the same owners,
     # modes and hard links (this container's own files are still the image's).
     sh /tree-list.sh / >/tmp/image.list; \
@@ -170,10 +184,13 @@ CMD ["/bin/sh"]
 
 ARG MAIA_REPO
 ARG MAIA_REF
+ARG MAIA_FREEBSD_PKG_MIRROR
 
 # Packages from FreeBSD's latest branch, not the quarterly one, in this
-# image and every image built on it.
+# image and every image built on it, from the package mirror the build was
+# given (freebsd/pkg-mirror.sh).
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY freebsd/pkg-mirror.sh /tmp/pkg-mirror.sh
 COPY --from=base-root /rootfs.list /tmp/rootfs.list
 COPY freebsd/tree-list.sh /tmp/tree-list.sh
 COPY freebsd/maia-trim /tmp/maia-trim
@@ -193,6 +210,8 @@ RUN set -eux; \
     fi; \
     rm /tmp/tree-list.sh /tmp/rootfs.list /tmp/base.list /tmp/copy.diff; \
     echo "maia: base system: $(freebsd-version -u)"; \
+    sh /tmp/pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
+    rm /tmp/pkg-mirror.sh; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
@@ -267,11 +286,14 @@ ARG MARIADB_PKG
 ARG DBD_MYSQL_REPO
 ARG DBD_MYSQL_REF
 ARG DBD_MYSQL_VERSION
+ARG MAIA_FREEBSD_PKG_MIRROR
 
-# The same packages as the images it builds for.
+# The same packages as the images it builds for, from the same mirror.
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY freebsd/pkg-mirror.sh /tmp/pkg-mirror.sh
 
 RUN set -eux; \
+    sh /tmp/pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y perl5 p5-DBI p5-Devel-CheckLib "${MARIADB_PKG}-client"; \

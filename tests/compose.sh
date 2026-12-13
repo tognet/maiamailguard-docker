@@ -270,6 +270,28 @@ else
     fail "on FreeBSD, Docker Compose's configuration: $got"
 fi
 
+# The package mirror for the FreeBSD images: MAIA_FREEBSD_PKG_MIRROR in .env
+# reaches the build of every image, beside maia-mx's MAIA_DB_TYPE; without
+# it, each is built with it empty (pkg.FreeBSD.org).
+mirror_args() { compose "$1" config --format json 2>/dev/null | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+print(" ".join("%s=%s" % (n, (services[n].get("build", {}).get("args") or {}).get("MAIA_FREEBSD_PKG_MIRROR"))
+               for n in sorted(services)))'; }
+got_empty=$(mirror_args "$dir")
+echo "MAIA_FREEBSD_PKG_MIRROR=pkg0.your.freebsd.org" >>"$dir/.env"
+got_set=$(mirror_args "$dir")
+mx_db=$(compose "$dir" config --format json 2>/dev/null | python3 -c '
+import json, sys; print(json.load(sys.stdin)["services"]["maia-mx"]["build"]["args"].get("MAIA_DB_TYPE"))')
+names="maia-cron maia-database maia-mx maia-scan maia-web"
+want_empty=$(for n in $names; do printf '%s= ' "$n"; done | sed 's/ $//')
+want_set=$(for n in $names; do printf '%s=pkg0.your.freebsd.org ' "$n"; done | sed 's/ $//')
+if [ "$got_empty" = "$want_empty" ] && [ "$got_set" = "$want_set" ] && [ "$mx_db" = mysql ]; then
+    ok "on FreeBSD, MAIA_FREEBSD_PKG_MIRROR in .env reaches the build of every image, and maia-mx keeps MAIA_DB_TYPE"
+else
+    fail "on FreeBSD, the package mirror in the builds: without it '$got_empty', with it '$got_set', maia-mx's MAIA_DB_TYPE '$mx_db'"
+fi
+
 dir=$(make_host check-override "$root/.env.example")
 cp "$root/examples/compose.override.yaml" "$dir/compose.override.yaml"
 if compose "$dir" config --quiet; then

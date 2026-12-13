@@ -112,7 +112,7 @@ note "1. Building maia-scan (and maia-database, for the database)"
 pkg install -y python3 >/dev/null 2>&1 || true
 t=$(now)
 for target in maia-database maia-scan; do
-    if (cd "$root" && timeout -k 10 1500 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 1500 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f Containerfile.freebsd \
             --target "$target" -t "localhost/$target" .) >"$work/build-$target.log" 2>&1; then
         ok "$target builds"
     else

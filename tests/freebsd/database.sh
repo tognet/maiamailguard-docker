@@ -82,7 +82,7 @@ start_db() {
 # --- 1 ------------------------------------------------------------------------------------
 note "1. Building maia-database"
 t=$(now)
-if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfile.freebsd \
+if (cd "$root" && timeout -k 10 2400 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f Containerfile.freebsd \
         --target maia-database -t "$image" .) >"$work/build.log" 2>&1; then
     ok "maia-database builds"
     grep -E -e '^MariaDB client:' -e '^DBD::mysql ' -e 'libmariadb|libmysqlclient' -e 'mariadbd +Ver' \

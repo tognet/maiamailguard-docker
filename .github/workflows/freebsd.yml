@@ -198,7 +198,16 @@ jobs:
           # a test leaves running (Podman's API service, maia_healthchecks,
           # each container's conmon), waits for all of it, and kills it at
           # the limit.
+          #
+          # First the package mirror every image here is built with: the
+          # fastest from this machine (freebsd/pkg-mirrors.sh, which logs how
+          # fast each was), or pkg.FreeBSD.org when it is as fast or no mirror
+          # answers. pkg.FreeBSD.org picks by place, not speed, and from
+          # GitHub's machines that has been a slow one.
           run: |
+            MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
+            export MAIA_FREEBSD_PKG_MIRROR
+            echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
             failed=""
             for test in groundwork:20 menus:10 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
               name=${test%%:*}; minutes=${test#*:}
@@ -307,6 +316,10 @@ jobs:
             zpool create -O mountpoint=none -O compression=lz4 maiaci /var/tmp/maia-ci.zpool
             zfs create -o mountpoint=/var/db/containers maiaci/containers
           # A time limit for the whole: a hang ends the suite, and its output
-          # so far is in the log. --foreground, as in the groundwork job.
+          # so far is in the log. --foreground, as in the groundwork job. The
+          # package mirror first, as in the groundwork job.
           run: |
+            MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
+            export MAIA_FREEBSD_PKG_MIRROR
+            echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
             timeout --foreground -k 60 11400 sh tests/freebsd/suite.sh ${{ matrix.kind }}
