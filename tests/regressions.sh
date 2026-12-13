@@ -1021,19 +1021,44 @@ if maiad_has 'no connection was made, so there is none to close'; then
     else
         skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
     fi
+    # Until maiad answers again. When the database was away for a few
+    # minutes, the maia-scan container's watchdog restarts maiad (its probe's
+    # RCPT TO asks the database too), and a message sent meanwhile finds no
+    # one listening.
+    for attempt in $(seq 1 90); do
+        docker exec "$scan" maia-scan-probe --quiet >/dev/null 2>&1 && break
+        sleep 2
+    done
     # maiad's processes keep a connection for their policy lookups from one
-    # message to the next. The one the restart closed must not make the next
-    # messages fail.
+    # message to the next, and a restart of the database server closes it
+    # under them. Here the database closes them itself, once a few messages
+    # have made sure maiad's processes have one, so that the check does not
+    # depend on how long the restart above took, or on whether the watchdog
+    # restarted maiad meanwhile. The messages after it must not fail.
     if maiad_has 'try the lookup once more on a new connection'; then
+        for i in 1 2 3; do
+            db_lmtp --kind clean --subject "Maia database back, before $i" >/dev/null 2>&1 || true
+        done
+        if [ "$db_type" = mysql ]; then
+            closed=0
+            for id in $(echo "SELECT ID FROM information_schema.PROCESSLIST
+                              WHERE DB = DATABASE() AND ID <> CONNECTION_ID();" | sql); do
+                echo "KILL CONNECTION $id;" | sql >/dev/null 2>&1 && closed=$((closed + 1))
+            done
+        else
+            closed=$(echo "SELECT count(*) FROM (SELECT pg_terminate_backend(pid) AS gone FROM pg_stat_activity
+                             WHERE datname = current_database() AND pid <> pg_backend_pid()
+                               AND backend_type = 'client backend') AS t WHERE gone;" | sql | tr -d '[:space:]')
+        fi
         back_answers=""
         for i in 1 2 3; do
             back_answer=$(db_lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
             grep -q '^answer: 250 ' <<<"$back_answer" || back_answers+=" message $i: $(first_line "$back_answer");"
         done
-        if [ -z "$back_answers" ]; then
-            ok "once the database is back, the next messages are accepted at the first try"
+        if [ "${closed:-0}" -gt 0 ] && [ -z "$back_answers" ]; then
+            ok "once the database has closed maiad's connections ($closed), the next messages are accepted at the first try"
         else
-            fail "once the database is back:$back_answers"
+            fail "once the database has closed maiad's connections (${closed:-0} closed):${back_answers:- the messages were accepted, but there was no connection to close}"
         fi
         sql <<SQL
 DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia database back %');
