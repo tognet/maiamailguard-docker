@@ -1032,6 +1032,47 @@ else
     skipped "this Maia source's digest script sends a domain's second administrator the first one's digest as well"
 fi
 
+# Statistics. Two deliveries at the same time for an account without a
+# statistics row both inserted it; the second INSERT was refused and maiad
+# answered 451 (the mail came later, on a retry). Two at the same time for
+# an account with a row both read the same numbers and wrote back one more,
+# so one item was not counted. Now the row is made safely and each item is
+# added in one UPDATE. Ten clean messages for the administrator, who has no
+# row, are handed to the filter at once: all are accepted, and all counted.
+# (The administrator's statistics are put back afterwards, and the ten
+# messages taken away.)
+if maiad_has 'sub maia_add_to_stats'; then
+    echo "DROP TABLE IF EXISTS maia_stats_regression;
+          CREATE TABLE maia_stats_regression AS SELECT * FROM maia_stats WHERE user_id = $admin_user_id;
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;" | sql
+    sr_answers=$(docker exec "$sink" sh -c 'n=$1 host=$2 to=$3 i=0
+                     while [ "$i" -lt "$n" ]; do
+                         python /send-mail.py --host "$host" --to "$to" --kind clean \
+                             --subject "Maia regression statistics race $i" >"/tmp/statsrace.$i" 2>&1 &
+                         i=$((i + 1))
+                     done
+                     wait; cat /tmp/statsrace.*; rm -f /tmp/statsrace.*' sh 10 "$regression_filter" "$admin" || true)
+    sr_accepted=$(grep -c '^answer: 250' <<<"$sr_answers" || true)
+    sr_counted=$(echo "SELECT total_suspected_ham_items + total_ham_items + total_suspected_spam_items + total_spam_items
+                              + total_virus_items + total_bad_header_items + total_banned_file_items + total_wl_items
+                              + total_bl_items + total_oversized_items
+                       FROM maia_stats WHERE user_id = $admin_user_id;" | sql | tr -d '[:space:]')
+    if [ "$sr_accepted" = 10 ] && [ "$sr_counted" = 10 ]; then
+        ok "ten messages at once for an account without statistics: all accepted, all ten counted"
+    else
+        fail "ten messages at once for an account without statistics: $sr_accepted accepted, ${sr_counted:-no row,} counted"
+        grep -v '^answer: 250' <<<"$sr_answers" | head -n 3 | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id IN
+              (SELECT id FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %');
+          DELETE FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %';
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;
+          INSERT INTO maia_stats SELECT * FROM maia_stats_regression;
+          DROP TABLE maia_stats_regression;" | sql
+else
+    skipped "this maiad reads the statistics and writes them back: two deliveries at once can lose an item, or get a 451"
+fi
+
 # The reminder gives the size of the items with broken headers, where it
 # gave their number twice.
 if cron_has '(%%HEADERSIZE%% bytes)' /var/lib/maia/templates/reminder.tpl; then
