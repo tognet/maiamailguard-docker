@@ -1,8 +1,15 @@
 # How it is built, and what looks after itself
 
-Maia Mailguard in containers is five containers, each with one and a number of safeguards and chores that a classic amavisd or Maia
-installation leaves to you. This file describes them. Nothing in it has to be
-set up; the [README](README.md) has the steps.
+Maia Mailguard in containers is five containers, each with one job, and a
+number of safeguards and chores that a classic amavisd or Maia installation
+leaves to you. This file describes them. Nothing in it has to be set up; the
+[README](README.md) has the steps.
+
+The containers run under Docker on Linux, and under Podman on FreeBSD 15.1.
+They do the same things on both. Where the two differ, this file says so in
+place, and [On FreeBSD: Podman and the host](#on-freebsd-podman-and-the-host)
+describes what only FreeBSD has. Commands are written as `docker compose`;
+on FreeBSD that is `podman compose`.
 
 ## The five containers
 
@@ -22,12 +29,17 @@ set up; the [README](README.md) has the steps.
 |---|---|
 | `maia-mx` | The mail server your MX records point to: Postfix, which accepts mail for the domains added in Maia |
 | `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin |
-| `maia-database` | MariaDB 11.8, which loads Maia's schema into an empty volume by itself |
-| `maia-web` | The web interface: Apache and PHP 8.6 |
+| `maia-database` | MariaDB 11.8 (12.3 on FreeBSD), which loads Maia's schema into an empty volume by itself |
+| `maia-web` | The web interface: Apache and PHP 8.6 (8.5 on FreeBSD) |
 | `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail |
 
-All five images are stages of one `Dockerfile` and share a base layer, Debian
-13.
+All five images are stages of one file and share a base layer:
+
+- **on Linux,** the `Dockerfile`, on Debian 13;
+- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD 15.1's own base image.
+
+Both build the same Maia source, pinned to one commit, and both use the same
+start-up scripts.
 
 - **What stays yours:** the mail server that holds the mailboxes, a mail
   server Maia can send its own mail through (often the same one), and a DNS
@@ -66,6 +78,11 @@ domains of its own: it looks them up in Maia's database.
 - **Inbound only.** Port 25, for mail from the Internet to your domains: no
   submission port, no relaying for your users, and Maia's own digests and
   reminders do not go through it either (see [Outgoing mail](README.md#outgoing-mail)).
+- **One kind of database on FreeBSD.** Debian's Postfix can look the domains
+  up in MariaDB, MySQL or PostgreSQL. FreeBSD's Postfix package reads MySQL
+  and MariaDB, or PostgreSQL, not both, so there `maia-mx` is built for the
+  `MAIA_DB_TYPE` in your `.env`. It says so at its start when the two
+  disagree.
 - **STARTTLS only with a certificate of yours.** With `fullchain.pem` and
   `privkey.pem` in `/opt/maia/tls`, STARTTLS is offered to sending servers.
   Without them it is not offered, and mail arrives all the same. The server
@@ -103,7 +120,11 @@ container.
   in, three ways:
   - *The container has a ceiling*, `MAIA_SCAN_MEMORY`. At the ceiling the
     kernel stops a process inside this container, a maiad process before
-    `clamd`, and the rest of the host is left alone.
+    `clamd`, and the rest of the host is left alone. That is Linux. On
+    FreeBSD the ceiling is not enforced as things stand: Podman accepts it,
+    but the kernel applies it only with resource accounting turned on
+    (`kern.racct.enable=1` in `/boot/loader.conf`), and that has not been
+    tried with Maia yet. The two limits below hold on both.
   - *Each maiad process has a limit*, `MAIA_SCAN_TASK_MEMORY`. A message that
     blows up while being unpacked or scanned fails by itself; Postfix keeps it
     and tries again.
@@ -134,12 +155,12 @@ container.
     message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`.
 
   If that restart does not help, it is not repeated for an hour, and the log
-  says so. `docker ps` shows the filter as unhealthy while either is the
-  case. Mail that was in flight is retried by Postfix.
+  says so. `docker ps` (`podman ps` on FreeBSD) shows the filter as unhealthy
+  while either is the case. Mail that was in flight is retried by Postfix.
 - **When a part fails.** `clamd` is the only virus scanner; there is no slower
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
-  Docker's restart policy starts it again. Meanwhile the mail server keeps
-  the mail in its queue.
+  its restart policy starts it again: Docker's on Linux, Podman's on
+  FreeBSD. Meanwhile the mail server keeps the mail in its queue.
 - **Two of maiad's settings are off for good**: its BerkeleyDB statistics
   database, which nothing in the image reads, and the scan-result cache
   shared between its processes (`$enable_db`, `$enable_global_cache`). The
@@ -149,9 +170,12 @@ container.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Name resolvers of your own in `MAIA_DNS_RESOLVERS`:
   SpamAssassin asks them itself (`dns_server`), and on Linux `maia-setup`
-  gives them to the whole container (`dns:` in `compose.dns.yaml`). At its start the
-  container asks the test entries of Spamhaus and URIBL and says in its log
-  whether they answer. See
+  gives them to the whole container (`dns:` in `compose.dns.yaml`). On
+  FreeBSD there is no `compose.dns.yaml`: under Podman, a container given
+  `dns:` no longer finds the others by name. SpamAssassin asks your
+  resolvers as on Linux, and `maia-mx` asks them through dnsmasq of its own.
+  At its start the container asks the test entries of Spamhaus and URIBL and
+  says in its log whether they answer. See
   [DNS resolvers for the blocklists](README.md#dns-resolvers-for-the-blocklists),
   or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **SpamAssassin:** your own rule files, Bayes, sender reputation, Razor,
@@ -164,7 +188,9 @@ ClamAV does not look inside RAR archives by itself: the part of it that does
 is built from RARLAB's UnRAR source, which is not free software, so Debian
 ships it as a separate package, `libclamunrar`, in its "non-free" section.
 The mail filter image includes that package, because a virus inside a RAR
-attachment would otherwise not be found by its contents.
+attachment would otherwise not be found by its contents. The points below
+describe the Linux image; the last one says what is different on FreeBSD,
+whose ClamAV package has the RAR support built in.
 
 - **License.** UnRAR may be used and passed on, as long as its license text
   and copyright notices stay with it, and it may not be used to build a RAR
@@ -251,13 +277,16 @@ first as well.
   Only where `maiad` has the decoder: one without it does not know this
   setting and does not start with a configuration that mentions it.
 
-- **RAR is not its job here.** Debian's 7-Zip lists RAR archives but does not
-  decompress them; RAR is covered as described above.
+- **RAR is not its job here.** `maiad` gives RAR archives to unrar, as
+  described above, whatever the image's 7-Zip can do. Debian's 7-Zip lists
+  RAR archives but does not decompress them; FreeBSD's package is built
+  with 7-Zip's RAR code.
 
 ## The database: maia-database
 
-MariaDB 11.8 from Debian 13, on the same base as the other images. At every
-start, before it accepts connections from other containers, it:
+MariaDB, on the same base as the other images: 11.8 from Debian 13 on Linux,
+12.3 from FreeBSD's packages on FreeBSD. At every start, before it accepts
+connections from other containers, it:
 
 1. creates a MariaDB data directory if the volume is empty;
 2. makes sure the database and the account exist, with the password from
@@ -309,7 +338,8 @@ stops it.
 
 ## The web interface: maia-web
 
-Apache and PHP, with two doors to the same site:
+Apache and PHP (8.6 on Linux, 8.5 on FreeBSD), with two doors to the same
+site:
 
 - **Port 8080, plain HTTP, on `127.0.0.1` only:** for a reverse proxy that
   holds a real certificate.
@@ -330,3 +360,81 @@ Two more things that differ from what one might expect:
   `maia-mx`, which only receives. It goes through the outgoing mail server you
   name. Mail released from the quarantine does go back through `maia-mx`.
   [Outgoing mail](README.md#outgoing-mail)
+
+## On FreeBSD: Podman and the host
+
+The same five containers run on FreeBSD 15.1 (amd64; arm64 not yet). The
+images are built from `Containerfile.freebsd` and run by Podman. Docker
+Compose is the same program as on Linux: it talks to Podman instead of
+Docker, and `compose.freebsd.yaml` holds what changes for it.
+
+On Linux, Docker does a number of things by itself that on FreeBSD are the
+host's to do. `freebsd/host-setup.sh` sets them up, and `maia-setup` offers
+to run it. This section says what each one is for;
+[On FreeBSD](README.md#on-freebsd) in the README has the steps.
+
+### The images
+
+- **The base** is FreeBSD's own image of the release
+  (`freebsd-notoolchain`), with two changes:
+  - *What no Maia image uses is taken out:* firewalls, ZFS's tools, ssh,
+    manual pages and more, 51 MB less in every image.
+    `freebsd/base-remove.list` names them and says why the rest stays.
+  - *The base system's fixes are put in.* FreeBSD's image of a release stays
+    as the release came out, so the build brings it up to the newest patch
+    level FreeBSD has published. A build from the cache keeps the patch
+    level it had; `--no-cache` brings in the newest.
+- **Everything else is FreeBSD's packages,** from the `latest` branch. Each
+  image leaves out what its services do not use at run time: manual pages,
+  documentation, headers, static libraries and message translations
+  (`freebsd/maia-trim`). License texts stay, in `/usr/local/share/licenses`.
+- **Versions follow FreeBSD's packages:**
+  - PHP 8.5, the newest PHP that FreeBSD builds the mcrypt extension for.
+    The web interface needs it to read mail that maiad stored encrypted;
+  - MariaDB 12.3 in `maia-database`, without the extras FreeBSD's package
+    adds (Galera, the embedded server, further storage engines), as the
+    Linux image has none of them either.
+- **Perl's `DBD::mysql` is built in the image build.** FreeBSD's package of
+  it is built against MySQL's client library, which cannot be installed
+  next to MariaDB's. So the build compiles `DBD::mysql` against MariaDB's
+  client library, as Debian's package is. The compiler stays in a build
+  stage of its own, and only the module reaches the images.
+- **`maia-mx` is built for one kind of database,** as said under
+  [maia-mx](#the-mail-server-at-the-front-maia-mx).
+
+### The host
+
+- **Podman's API socket** (`podman_service`). Docker Compose talks to it,
+  which is why every command is `podman compose`.
+- **Starting at boot** (`podman`). Podman's rc.d service starts again, at
+  boot, only the containers marked `restart: always`. `compose.yaml` says
+  `unless-stopped`, which would leave Maia down after a reboot, so
+  `compose.freebsd.yaml` marks all five `always`.
+- **Health checks** (`maia_healthchecks`). On Linux, Podman has systemd
+  timers run each image's health check. FreeBSD has no systemd, and without
+  this service a container stays "starting" for ever, and so does whatever
+  waits for it to be healthy. The service, installed by `host-setup.sh`,
+  runs each check at its image's interval, so `podman compose ps` and
+  Compose's `depends_on` see `healthy` as on Linux.
+- **pf.** Podman uses pf for the containers' outgoing connections (NAT) and
+  for published ports. `host-setup.sh` never loads, reloads or edits a pf
+  ruleset of yours: it shows the lines to add and stops. It writes
+  `/etc/pf.conf` only when there is none, with Podman's anchors and nothing
+  else.
+- **Names between containers.** The containers find each other by name
+  through Podman's network plugin for names (`cni-dnsname`) and dnsmasq on
+  the host.
+- **Where images are kept.** A ZFS dataset at `/var/db/containers`. Without
+  ZFS, Podman keeps every image layer as a plain directory, which takes far
+  more room, and every build step copies the whole tree.
+- **`fdescfs` on `/dev/fd`,** which Podman needs.
+
+### What does not work as on Linux
+
+- **The filter's memory ceiling** (`MAIA_SCAN_MEMORY`) is not enforced, as
+  said under [Memory](#the-mail-filter-maia-scan). maiad's limit for each of
+  its processes and `clamd`'s single copy of the signatures still apply.
+- **Resolvers of your own** reach the containers through `.env`, not through
+  `compose.dns.yaml`, as said under DNS above.
+- **PostgreSQL or MariaDB for `maia-mx`** is decided when the image is
+  built: after changing `MAIA_DB_TYPE`, build `maia-mx` again.
