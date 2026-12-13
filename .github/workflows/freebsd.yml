@@ -117,9 +117,11 @@ permissions:
 # Called from the Maia repository (its docker.yml), the group is named in
 # that repository, where its own FreeBSD installer workflow has the group
 # freebsd-<ref>: under that name, each cancelled the other on the same pull
-# request or push.
+# request or push. It is named for the workflow that runs it too: called from
+# einheit.yml, the github context is that workflow's, and with the branch alone
+# a nightly run on main and a push to main would cancel each other.
 concurrency:
-  group: freebsd-images-${{ github.ref }}
+  group: freebsd-images-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

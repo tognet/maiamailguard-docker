@@ -1,0 +1,130 @@
+name: einheit
+
+# The whole test suite, on Linux and on FreeBSD, against the master branch of
+# einheit/maia_mailguard_1.05, the repository this project builds from once
+# it has every fix the pinned source has. Every night, when that branch has
+# changed since it was last tested here; or by hand.
+#
+# The tests run as for any Maia source named by hand: a test of something the
+# source does not have yet is left out, not failed. The run's summary lists
+# what each platform failed and left out: what einheit's master still lacks.
+
+on:
+  schedule:
+    # 07:17 UTC: 02:17 in New York, 03:17 in summer. Keep the runs, about
+    # 40 minutes, out of 02:00-05:00 UTC: there each maia-scan container
+    # restarts maiad at a time of its own, and a test that sends mail then
+    # finds no maiad to talk to.
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run the tests even if this commit of einheit's master was tested already"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time; a run started while another is going waits for it.
+concurrency:
+  group: einheit-master
+  cancel-in-progress: false
+
+jobs:
+  # einheit's master, and whether it was tested already: a cache entry is
+  # saved for each commit tested (kept while used, at least a week).
+  which:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.head.outputs.ref }}
+      tested: ${{ steps.tested.outputs.cache-hit }}
+    steps:
+      - name: einheit's master
+        id: head
+        run: |
+          ref=$(git ls-remote https://github.com/einheit/maia_mailguard_1.05.git refs/heads/master | cut -f1)
+          printf '%s' "$ref" | grep -Eqx '[0-9a-f]{40}' || { echo "einheit's master could not be read"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "einheit's master is $ref"
+      - name: Tested already?
+        id: tested
+        uses: actions/cache/restore@v4
+        with:
+          path: .einheit-tested
+          key: einheit-tested-${{ steps.head.outputs.ref }}
+          lookup-only: true
+      - name: Say so
+        if: ${{ steps.tested.outputs.cache-hit == 'true' }}
+        run: |
+          echo "$REF was tested already$( [ "$FORCE" = true ] && echo ', and is tested again')"
+        env:
+          REF: ${{ steps.head.outputs.ref }}
+          FORCE: ${{ inputs.force }}
+
+  linux:
+    needs: which
+    if: ${{ needs.which.outputs.tested != 'true' || inputs.force }}
+    uses: ./.github/workflows/build.yml
+    with:
+      maia_repo: https://github.com/einheit/maia_mailguard_1.05
+      maia_ref: ${{ needs.which.outputs.ref }}
+      strict: false
+
+  freebsd:
+    needs: which
+    if: ${{ needs.which.outputs.tested != 'true' || inputs.force }}
+    uses: ./.github/workflows/freebsd.yml
+    with:
+      maia_repo: https://github.com/einheit/maia_mailguard_1.05
+      maia_ref: ${{ needs.which.outputs.ref }}
+      strict: false
+
+  summary:
+    needs: [which, linux, freebsd]
+    if: ${{ always() && needs.which.result == 'success' && needs.linux.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # From the test jobs' logs: what each one failed, and left out because
+      # einheit's master lacks it.
+      - name: What failed, and what einheit's master lacks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.which.outputs.ref }}
+        run: |
+          {
+            echo "### einheit/maia_mailguard_1.05 master at \`${REF:0:12}\`"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[] | select(.name | test("build-and-test|test suite")) | "\(.id)\t\(.conclusion)\t\(.name)"' |
+          while IFS=$'\t' read -r id conclusion name; do
+              log=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" 2>/dev/null | sed -E 's/^[0-9T:.-]+Z //')
+              {
+                echo "**$name**: $conclusion"
+                echo
+                grep -E '^FAIL - ' <<<"$log" | sort -u | sed 's/^/- /'
+                awk '/^left out, because this Maia source lacks what they test:/ { f = 1; next }
+                     f && /^  - / { sub(/^  - /, ""); print; next } { f = 0 }' <<<"$log" | sort | uniq -c |
+                    sed -E 's/^ *([0-9]+) (.*)$/- left out (\1×): \2/'
+                echo
+              } >>"$GITHUB_STEP_SUMMARY"
+          done
+          cat "$GITHUB_STEP_SUMMARY"
+
+      # A run that was cancelled, or did not get to its tests, is tried again
+      # the next night; one that ran its tests is not, whatever they found.
+      - name: Remember the commit as tested
+        id: mark
+        if: ${{ (needs.linux.result == 'success' || needs.linux.result == 'failure') && (needs.freebsd.result == 'success' || needs.freebsd.result == 'failure') }}
+        run: mkdir -p .einheit-tested && echo "$REF" > .einheit-tested/ref
+        env:
+          REF: ${{ needs.which.outputs.ref }}
+      - if: ${{ steps.mark.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .einheit-tested
+          key: einheit-tested-${{ needs.which.outputs.ref }}

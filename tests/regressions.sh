@@ -1776,9 +1776,26 @@ fi
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
 # preset ever matched, and the page said "Custom" whatever had been chosen.
+# Both themes Maia comes with are tested: Ocean Surf marks the level with a
+# radio button ("checked"), Desert Sand with the entry of a drop-down
+# ("selected").
 if has_fix welcome.php 'numbers compared as numbers'; then
+    # welcome_marked: the levels the Welcome page shows as the one in use
+    welcome_marked() {
+        local page
+        page=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" || true; } | tr '\n' ' ')
+        {
+            grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' <<<"$page" || true
+            if grep -q '<select name="protection_level"' <<<"$page"; then
+                sed 's/.*<select name="protection_level"//; s#</select>.*##' <<<"$page" \
+                    | grep -o '<option value="[a-z]*"[^>]*selected' || true
+            fi
+        } | sed 's/.*value="//; s/".*//' | tr '\n' ' '
+    }
     # (Choosing a level rewrites the policy of each of the account's
-    # addresses: each one is noted first, column by column, and put back.)
+    # addresses: each one is noted first, column by column, and put back.
+    # So is the account's theme.)
+    welcome_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
     policies_before=""
     for policy_id in $(echo "SELECT DISTINCT policy_id FROM users WHERE maia_user_id = $admin_user_id;" | sql); do
         policy_set=""
@@ -1793,25 +1810,38 @@ if has_fix welcome.php 'numbers compared as numbers'; then
         done
         policies_before="$policies_before$policy_id|${policy_set#, }"$'\n'
     done
-    welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
-                       | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
-    levels_named=""
-    for level in high medium low off; do
-        curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
-            -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
-        marked=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" \
-                     | grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' | sed 's/.*value="//; s/".*//' | tr '\n' ' '; } || true)
-        levels_named="$levels_named $level:${marked:-none}"
+    welcome_results=""
+    for welcome_theme_path in ocean_surf desert_sand; do
+        case $welcome_theme_path in ocean_surf) welcome_theme_name="Ocean Surf" ;; *) welcome_theme_name="Desert Sand" ;; esac
+        echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$welcome_theme_path')
+              WHERE id = $admin_user_id;" | sql
+        welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
+                           | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+        levels_named=""
+        for level in high medium low off; do
+            curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
+                -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
+            marked=$(welcome_marked)
+            levels_named="$levels_named $level:${marked:-none}"
+        done
+        welcome_results="$welcome_results$welcome_theme_name|$levels_named"$'\n'
     done
     # Back as they were, before anything else is filtered for the administrator.
     while IFS='|' read -r policy_id policy_set; do
         [ -z "$policy_id" ] || echo "UPDATE policy SET $policy_set WHERE id = $policy_id;" | sql
     done <<<"$policies_before"
-    if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
-        ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off)"
-    else
-        fail "the Welcome page after choosing each level (chosen:marked):$levels_named"
-    fi
+    case "$welcome_theme" in
+        ''|NULL) echo "UPDATE maia_users SET theme_id = NULL WHERE id = $admin_user_id;" | sql ;;
+        *)       echo "UPDATE maia_users SET theme_id = $welcome_theme WHERE id = $admin_user_id;" | sql ;;
+    esac
+    while IFS='|' read -r welcome_theme_name levels_named; do
+        [ -n "$welcome_theme_name" ] || continue
+        if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
+            ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off), in $welcome_theme_name"
+        else
+            fail "the Welcome page in $welcome_theme_name after choosing each level (chosen:marked):$levels_named"
+        fi
+    done <<<"$welcome_results"
 else
     skipped "this Maia source's Welcome page compares the protection level with the presets as text"
 fi
