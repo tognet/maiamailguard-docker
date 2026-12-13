@@ -1192,6 +1192,32 @@ else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
 
+# The first-run setup page (internal-init.php) sent everyone to
+# /maia/index.php, wherever Maia is; it sends you to index.php beside it.
+# A digest's confirm-all link logged a PHP warning in the login page, which
+# read a user_token such a link does not have (a wrong token here: nothing
+# is confirmed).
+if has_fix internal-init.php 'header("Location: index.php")'; then
+    ic_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    ic_errors_before=$(ic_errors)
+    ic_to=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
+    ic_code=$(curl -s -o /dev/null -w '%{http_code}' \
+                  "$base/hosted-mail/xlogin.php?action=confirm.php&id=$admin_id&euid=$admin_id&token=not-a-token&ts=2099-01-01%2000%3A00%3A00" || true)
+    ic_errors_after=$(ic_errors)
+    case "$ic_to" in
+        */hosted-mail/index.php)
+            if [ "$ic_errors_after" = "$ic_errors_before" ] && [ "${ic_code:0:1}" != 5 ]; then
+                ok "the first-run setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+            else
+                fail "a confirm-all link: HTTP $ic_code, PHP warnings or errors $((ic_errors_after - ic_errors_before))"
+                docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 3
+            fi ;;
+        *) fail "the first-run setup page sends you to '$ic_to', not index.php beside it" ;;
+    esac
+else
+    skipped "this Maia source's first-run setup page sends you to /maia/index.php"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
