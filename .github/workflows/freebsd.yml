@@ -225,7 +225,11 @@ jobs:
       fail-fast: false
       matrix:
         release: ['15.1']
-        kind: [maia-database, mariadb, postgres, postgres-text]
+        # Not postgres-text: a database of the PostgreSQL layout from many
+        # years back is not worth most of an hour of a runner on every run
+        # (build.yml leaves it out too). tests/freebsd/suite.sh postgres-text
+        # runs it here by hand.
+        kind: [maia-database, mariadb, postgres]
     steps:
       - uses: actions/checkout@v5
         with:
