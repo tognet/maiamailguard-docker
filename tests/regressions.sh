@@ -998,7 +998,7 @@ if maiad_has 'no connection was made, so there is none to close'; then
     # maiad's processes keep a connection for their policy lookups from one
     # message to the next. The one the restart closed must not make the next
     # messages fail.
-    if maiad_has 'a connection the SQL server has closed since'; then
+    if maiad_has 'try the lookup once more on a new connection'; then
         back_answers=""
         for i in 1 2 3; do
             back_answer=$(lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
