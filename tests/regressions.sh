@@ -1752,6 +1752,7 @@ CONF
             subject="Maia regression rspamd spam score=-2.5"
             answer=$(rspamd_send --kind spam --from rspamd-spam@spam.example --subject "$subject")
             spam_id=$(echo "SELECT id FROM maia_mail WHERE subject = '$subject';" | sql | tr -d '[:space:]')
+            scan_spam_id=$spam_id   # spam_id is used again below; the report test needs this one
             if grep -q '^answer: 2' <<<"$answer" && [ "$(quarantined "$subject" "'S'")" = 1 ] && ! sink_subject "$subject" \
                && wait_until 10 rspamd_logged "rspamd-compare: mail_id=$spam_id sa=[0-9]{3,}[0-9.]* rspamd=-2\\.50/15\\.00 action=\"no action\""; then
                 ok "spam that rspamd finds nothing wrong with is quarantined all the same, and the log line has the item's number"
@@ -1896,6 +1897,7 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
                     already_id=$(rspamd_item "Maia regression learn already" 9 C)
                     auto_id=$(rspamd_item "Maia regression learn by score" 6000 S)
                     pq_out=$(pq_rspamd)
+                    pq_logs=$pq_out
                     learned=$(docker logs "$rspamd_stub" 2>/dev/null | grep -F '"path": "/learn' || true)
                     # requests SUBJECT PATH: how many of that kind came for the item
                     requests() { grep -F "\"subject\": \"$1\"" <<<"$learned" | grep -c -F "\"path\": \"$2\"" || true; }
@@ -1948,6 +1950,7 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
                         down_ids="$down_ids $(rspamd_item "Maia regression learn away $n" 12 C)"
                     done
                     pq_out=$(pq_rspamd --workers=1)
+                    pq_logs+=$'\n'"$pq_out"
                     left=$(echo "SELECT COUNT(*) FROM maia_mail WHERE subject LIKE 'Maia regression learn away %';" | sql | tr -d '[:space:]')
                     not_learned=$(grep -c -E 'rspamd-learn: mail_id=[0-9]+ spam: not learned: ' <<<"$pq_out" || true)
                     if [ "$left" = 0 ] && [ "$not_learned" = 4 ] \
@@ -1958,6 +1961,71 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
                     else
                         fail "with rspamd away: $left of the items left, $not_learned logged as not learned (items$down_ids)"
                         { grep -E 'rspamd' <<<"$pq_out" | tail -n 6; } || true
+                    fi
+
+                    # rspamd-compare-report.pl sums up the lines of all the
+                    # above: from this filter's log, four answers (the clean
+                    # message, two that only rspamd counts as spam, and the
+                    # spam it found nothing wrong with) and five failures,
+                    # three of them in a row; from process-quarantine.pl's,
+                    # nine confirmed items. The spam is one of them: confirmed
+                    # now, and logged as not learned, rspamd being still away.
+                    # SpamAssassin's level lies between the clean messages'
+                    # scores and the spam's.
+                    if cron_has 'rspamd-learn' /var/lib/maia/scripts/rspamd-compare-report.pl; then
+                        echo "UPDATE maia_mail_recipients SET type = 'C' WHERE mail_id = $scan_spam_id;" | sql
+                        pq_out=$(pq_rspamd)
+                        pq_logs+=$'\n'"$pq_out"
+                        report_in=$(docker logs "$scan_rspamd" 2>&1; printf '%s\n' "$pq_logs")
+                        report_status=0
+                        report=$(cron /var/lib/maia/scripts/rspamd-compare-report.pl --sa-level 100 \
+                                     <<<"$report_in" 2>/dev/null) || report_status=$?
+                        # report_has PATTERN: the report has a line that matches.
+                        report_has() { grep -q -E -- "$1" <<<"$report"; }
+                        if [ "$report_status" = 0 ] \
+                           && report_has '^  SpamAssassin: spam +0 +1$' \
+                           && report_has '^  SpamAssassin: not spam +2 +1$' \
+                           && report_has '^  The two agree on 1 of 4 items \(25\.0%\)\.$' \
+                           && report_has '^  no action +2 ' && report_has '^  add header +1 ' \
+                           && report_has '^  reject +1 '; then
+                            ok "rspamd-compare-report.pl counts from maiad's log where SpamAssassin and rspamd agreed, and rspamd's actions"
+                        else
+                            fail "rspamd-compare-report.pl on maiad's log (it ended with $report_status):"
+                            sed -n '1,30p' <<<"$report"
+                        fi
+                        if report_has '^  confirmed spam +1 +1 \(100\.0%\) +0 +\(0\.0%\)$' \
+                           && report_has '^  only SpamAssassin right +1$' \
+                           && report_has "^    mail_id $scan_spam_id +SpamAssassin +[0-9.]+ +rspamd +-2\\.50 no action +confirmed spam\$" \
+                           && report_has '^  8 confirmed items have no rspamd-compare line' \
+                           && report_has '^  as spam +2$' && report_has '^  as not spam +1$' \
+                           && report_has '^  learned already +1$' && report_has '^  not learned +5$'; then
+                            ok "it joins process-quarantine.pl's rspamd-learn lines to them: who was right about a confirmed item, and what rspamd was taught"
+                        else
+                            fail "rspamd-compare-report.pl on what users confirmed (the spam is item ${scan_spam_id:-none}):"
+                            sed -n '/^Items users confirmed/,/^rspamd.s answers/p' <<<"$report"
+                            sed -n '/^Disagreements/,$p' <<<"$report" | head -n 12
+                        fi
+                        if report_has '^rspamd gave no usable answer 5 times$' \
+                           && report_has 'made maiad leave it alone for a while once;$' \
+                           && report_has '^  spam for rspamd only \(2 items\):$' \
+                           && report_has '^    STAND_IN_SCORE +2$'; then
+                            ok "it counts the times rspamd gave no answer, and the symbols rspamd gave where the two disagreed"
+                        else
+                            fail "rspamd-compare-report.pl on rspamd's failures and symbols:"
+                            sed -n '/^rspamd gave no usable answer/,$p' <<<"$report" | head -n 20
+                        fi
+                        empty_status=0
+                        empty=$(cron /var/lib/maia/scripts/rspamd-compare-report.pl </dev/null 2>/dev/null) || empty_status=$?
+                        # shellcheck disable=SC2016  # the setting's name
+                        if [ "$empty_status" = 1 ] \
+                           && grep -q -F 'No rspamd-compare or rspamd-learn lines in standard input' <<<"$empty" \
+                           && grep -q -F '$rspamd_url is set in maiad.conf' <<<"$empty"; then
+                            ok "given a log without such lines, it says what writes them, and ends with 1"
+                        else
+                            fail "rspamd-compare-report.pl on a log without such lines (it ended with $empty_status): $empty"
+                        fi
+                    else
+                        skipped "this Maia source has no rspamd-compare-report.pl"
                     fi
                 else
                     fail "the stand-in for rspamd did not come back for process-quarantine.pl"
