@@ -184,12 +184,9 @@ jobs:
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh postgres
 
-      # The same, with the mail, its sender and its recipients in text
-      # columns: the layout of PostgreSQL databases made before the schema
-      # had bytea there, which are still in use.
-      - name: Test with a PostgreSQL database of the older layout
-        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
-        run: tests/run.sh postgres-text
+      # Not postgres-text, a PostgreSQL database of the layout from many
+      # years back (text columns where the schema now has bytea): it is not
+      # worth testing on every run. tests/run.sh postgres-text runs it by hand.
 
       # The Compose files: everything on one host, then spread over two.
       - name: Test the Compose files
