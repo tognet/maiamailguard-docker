@@ -225,10 +225,10 @@ jobs:
       fail-fast: false
       matrix:
         release: ['15.1']
-        # postgres-text, a database of the older PostgreSQL layout, is tested
-        # on Linux only (build.yml): what it adds is in the database's layout,
-        # the same on both systems, and each job here takes most of an hour.
-        # tests/freebsd/suite.sh postgres-text still runs it by hand.
+        # Not postgres-text: a database of the PostgreSQL layout from many
+        # years back is not worth most of an hour of a runner on every run.
+        # Linux (build.yml) still tests it, and tests/freebsd/suite.sh
+        # postgres-text runs it here by hand.
         kind: [maia-database, mariadb, postgres]
     steps:
       - uses: actions/checkout@v5
