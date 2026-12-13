@@ -1233,6 +1233,37 @@ else
     skipped "this Maia source's first-run setup page sends you to /maia/index.php"
 fi
 
+# Files an upgrade leaves behind from before the redesign: Ocean Surf and
+# Desert Sand take every page from themes/common, and an old page left in
+# the theme's templates/ was looked up first, bringing the old look back.
+# Now such a theme does not read its own templates/ (nor code/smarty.php),
+# and admin/configtest.php names what is left so it can be deleted. (The
+# administrator sees Ocean Surf for the test; a real page is never touched.)
+if has_fix maia_db/util.php 'function theme_takes_shared_pages'; then
+    lo_theme_was=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lo_theme=$(echo "SELECT id FROM maia_themes WHERE path = 'ocean_surf';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET theme_id = $lo_theme WHERE id = $admin_id;" | sql
+    lo_dir=/var/www/maia/themes/ocean_surf
+    lo_made=$(docker exec "$web" sh -c "test ! -e '$lo_dir/templates/welcome.tpl' && mkdir -p '$lo_dir/templates' \
+                  && printf '%s\n' 'MAIA-LEFTOVER-PAGE' > '$lo_dir/templates/welcome.tpl' && echo made" || true)
+    lo_page=$(curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" || true)
+    lo_test=$(curl -s "$base/mail/admin/configtest.php" | tr -d '\n' || true)
+    if [ "$lo_made" = made ]; then
+        docker exec "$web" sh -c "rm -f '$lo_dir/templates/welcome.tpl'; rmdir '$lo_dir/templates' 2>/dev/null || true"
+    fi
+    lo_clean=$(curl -s "$base/mail/admin/configtest.php" | tr -d '\n' || true)
+    echo "UPDATE maia_users SET theme_id = $lo_theme_was WHERE id = $admin_id;" | sql
+    if [ "$lo_made" = made ] && ! grep -q 'MAIA-LEFTOVER-PAGE' <<<"$lo_page" && grep -q 'common/css/base.css' <<<"$lo_page" \
+       && grep -q 'Old theme files.*NOTE.*themes/ocean_surf: templates/' <<<"$lo_test" \
+       && grep -q 'Old theme files</td>[^<]*<td[^>]*><b>OK</b>' <<<"$lo_clean"; then
+        ok "an old page left in a redesigned theme's templates/ is not used, and admin/configtest.php names it"
+    else
+        fail "an old page left in themes/ocean_surf/templates (made: '$lo_made'): used $(grep -c 'MAIA-LEFTOVER-PAGE' <<<"$lo_page" || true), configtest names it $(grep -c 'Old theme files.*NOTE' <<<"$lo_test" || true), OK without it $(grep -c 'Old theme files</td>[^<]*<td[^>]*><b>OK</b>' <<<"$lo_clean" || true)"
+    fi
+else
+    skipped "this Maia source looks up an old page left in a redesigned theme's templates/ before the shared one"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
