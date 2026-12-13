@@ -911,10 +911,15 @@ DROP FUNCTION IF EXISTS maia_test_refuse_delete_fn();"
 fi
 # first_line TEXT: the answer line of send-mail.py, or else its first line, short.
 first_line() { { grep '^answer:' <<<"$1" || head -n 1 <<<"$1"; } | head -n 1 | cut -c 1-160; }
+# db_lmtp: lmtp, without sending a message once more when nothing listens.
+# What is tested here is maiad's answer to each message at the first try, so a
+# maiad that went away while the database failed counts as a failure, not
+# something to wait out.
+db_lmtp() { lmtp --restart-wait 0 "$@"; }
 
 # A message fails, and its removal fails too: the 451 still goes out.
 if maiad_has "Couldn't remove mail item %s after the failure"; then
-    kept_answer=$(lmtp --kind clean --subject "Maia database error, item kept" 2>&1 || true)
+    kept_answer=$(db_lmtp --kind clean --subject "Maia database error, item kept" 2>&1 || true)
     if grep -q '^answer: 451 ' <<<"$kept_answer"; then
         ok "a message that fails, and whose removal the database refuses as well, still gets its 451"
     else
@@ -929,7 +934,7 @@ fi
 # references", which it takes to mean a bug.
 if maiad_has 'left behind as stray references'; then
     gone_prior=$(echo "SELECT COALESCE(MAX(id), 0) FROM maia_mail;" | sql | tr -d '[:space:]')
-    gone_answer=$(lmtp --kind clean --subject "Maia database error, item removed" 2>&1 || true)
+    gone_answer=$(db_lmtp --kind clean --subject "Maia database error, item removed" 2>&1 || true)
     gone_left=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE id > $gone_prior),
                              (SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id > $gone_prior);" \
         | sql | tr -s ' |\t\n' ' ' | sed 's/^ //; s/ $//')
@@ -951,7 +956,7 @@ if maiad_has "Couldn't clean up mail item %s"; then
     read -r tag2_before kill_before <<<"$(echo "SELECT spam_tag2_level, spam_kill_level FROM policy WHERE id = $admin_policy;" | sql)"
     echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
     set_policy "spam_tag2_level = 999, spam_kill_level = 999"
-    after_answer=$(lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
+    after_answer=$(db_lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
     set_policy "spam_tag2_level = ${tag2_before:-5}, spam_kill_level = ${kill_before:-5}"
     echo "UPDATE maia_users SET discard_ham = '${discard_before:-N}' WHERE id = $admin_user_id;" | sql
     after_copies=$(docker logs "$sink" 2>/dev/null | grep -c -F '"subject": "Maia database error after delivery"' || true)
@@ -986,7 +991,7 @@ SQL
 # (maia_disconnect on nothing), so here too its answer was lost.
 if maiad_has 'no connection was made, so there is none to close'; then
     docker stop --time 30 "$db" >/dev/null
-    down_answer=$(lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
+    down_answer=$(db_lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
     docker start "$db" >/dev/null
     if [ "$kind" = maia-database ]; then wait_for_db || true; fi
     db_back=0
@@ -1006,7 +1011,7 @@ if maiad_has 'no connection was made, so there is none to close'; then
     if maiad_has 'try the lookup once more on a new connection'; then
         back_answers=""
         for i in 1 2 3; do
-            back_answer=$(lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
+            back_answer=$(db_lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
             grep -q '^answer: 250 ' <<<"$back_answer" || back_answers+=" message $i: $(first_line "$back_answer");"
         done
         if [ -z "$back_answers" ]; then
