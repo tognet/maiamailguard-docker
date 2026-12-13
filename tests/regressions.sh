@@ -944,7 +944,7 @@ fi
 
 # The cleanup after a delivery fails: the message has been passed on, so it
 # must get its 250, or the sending server sends it again.
-if maiad_has "Couldn't clean up mail item %s after delivery"; then
+if maiad_has "Couldn't clean up mail item %s"; then
     discard_before=$(echo "SELECT discard_ham FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
     echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
     after_answer=$(lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
