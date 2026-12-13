@@ -11,7 +11,10 @@ name: einheit
 
 on:
   schedule:
-    # 07:17 UTC: 02:17 in New York, 03:17 in summer.
+    # 07:17 UTC: 02:17 in New York, 03:17 in summer. Keep the runs, about
+    # 40 minutes, out of 02:00-05:00 UTC: there each maia-scan container
+    # restarts maiad at a time of its own, and a test that sends mail then
+    # finds no maiad to talk to.
     - cron: '17 7 * * *'
   workflow_dispatch:
     inputs:
