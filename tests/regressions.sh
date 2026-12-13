@@ -1558,6 +1558,41 @@ fi
 wblist_remove "*@$wb_domain"
 rm -f "$list_jar"
 
+# --- the web interface's PHP files, compiled with every notice on ------------------------
+# The image's PHP compiles every .php file of the web interface (php -l) with
+# all notices on, which the image's settings leave out: nothing may be
+# deprecated, warned about or refused. "${var}" in a string, deprecated since
+# PHP 8.2 and gone in PHP 9, was in two themes' form tag and in the Japanese
+# texts; (double) as a cast and "case ...;" with a semicolon, deprecated since
+# PHP 8.5, in the settings pages and the allow/block list. Once is enough.
+if [ "$kind" = maia-database ]; then
+    if has_fix themes/ocean_surf/code/function.form.php "{\$params['action']}"; then
+        # shellcheck disable=SC2016  # expanded in the container
+        php_lint=$(docker exec "$web" sh -c '
+            n=0
+            for f in $(find /var/www/maia -name "*.php" -type f | sort); do
+                n=$((n + 1))
+                php -n -d error_reporting=-1 -d display_errors=1 -d log_errors=0 -l "$f" 2>&1 \
+                    | grep -E "Deprecated|Warning|Notice|Parse error|Fatal error" | sed "s|^|$f: |"
+            done
+            echo "files: $n"' 2>&1) || true
+        php_files=$(sed -n 's/^files: //p' <<<"$php_lint")
+        php_notices=$(grep -v '^files: ' <<<"$php_lint" || true)
+        if [ "${php_files:-0}" -gt 100 ] && [ -z "$php_notices" ]; then
+            ok "all $php_files PHP files of the web interface compile without a notice, with every notice on"
+        else
+            fail "PHP files of the web interface ($php_files) that do not compile cleanly: $(grep -c . <<<"$php_notices" || true) notices"
+            # Each file once, with what PHP said and on which lines.
+            sed -E 's/^([^:]+): [A-Za-z ]+: (.*) in [^ ]+ on line ([0-9]+)$/\1|\2|\3/' <<<"$php_notices" \
+                | awk -F'|' '{ k = $1 ": " $2; if (!(k in l)) { o[++n] = k; l[k] = $3 } else if (index(" " l[k] " ", " " $3 " ") == 0) l[k] = l[k] " " $3 }
+                             END { for (i = 1; i <= n; i++) print o[i] " (line " l[o[i]] ")" }' \
+                | cut -c 1-220 | sed 's/^/     /'
+        fi
+    else
+        skipped "this Maia source's themes use \${var} in strings, deprecated since PHP 8.2"
+    fi
+fi
+
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
 # A Dovecot server, as a mail server whose mailboxes Maia's users log in
 # with, and a maia-web of its own told to check passwords there
@@ -1619,7 +1654,8 @@ CONF
     docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
     # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
     # config.local.php; logs in, and prints where the login sent the browser
-    # ("index.php" when it worked).
+    # ("index.php" when it worked). What the page sent with it is in
+    # $imap_dir/login-body.
     web_login_as() {
         printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
         chmod 0644 "$imap_dir/web/config.local.php"
@@ -1635,7 +1671,7 @@ CONF
         done
         local auth_base
         auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
-        curl -s -o /dev/null -D - \
+        curl -s -o "$imap_dir/login-body" -D - \
             -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
             -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
             | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
@@ -1746,6 +1782,7 @@ SQL
 [ "$#" -eq 2 ] && [ "$1" = extuser ] || exit 1
 case "$2" in
     'ext-password' | 'pa&ss;w(or)d' | 'two" "words') exit 0 ;;
+    'ext-chatty') echo 'maia-auth-test says hello'; exit 0 ;;
 esac
 exit 1
 SH
@@ -1781,6 +1818,21 @@ SH
         fi
     else
         skipped "this Maia source hands the external program a password with backslashes added, or split in two"
+    fi
+    # The program's output: auth_external() ran it with system(), which sends
+    # whatever it prints to the browser, before the login page has sent its
+    # redirect. With PHP's output buffering off, the redirect is then lost and
+    # a right password ends on a blank page; with it on, the output still
+    # reaches whoever is at the login page. With exec() it is kept from both.
+    if has_fix auth.php 'exec("$auth_external'; then
+        where=$(web_login_as extuser@example.com ext-chatty "$external")
+        if grep -q 'index\.php' <<<"$where" && ! grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body"; then
+            ok "an external program that prints something logs in, and what it prints stays out of the page"
+        else
+            fail "an external program that prints something: sent to '${where:-nowhere}', its output in the page: $(grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body" && echo yes || echo no)"
+        fi
+    else
+        skipped "this Maia source sends what the external program prints to the browser"
     fi
     sql <<SQL
 DELETE FROM maia_stats WHERE user_id IN (SELECT maia_user_id FROM users WHERE email = 'extuser');
