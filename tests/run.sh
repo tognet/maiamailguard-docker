@@ -3282,6 +3282,169 @@ DELETE FROM policy WHERE policy_name LIKE 'data-%';
 SQL
 fi
 
+# --- addresses sharing a policy ---------------------------------------------------
+# Maia gives each address a policy of its own, but addresses can share one:
+# amavisd-new's own design shares policies, and a database set up or changed
+# by hand may do so. Deleting an address or an account in the web interface,
+# or with maiadbtool.pl --delete-address, deleted the address's policy even
+# when another address still used it: that address was left with no settings,
+# and maiad gave it its domain's or the system's defaults. Adding an address
+# in the web interface took the policy of that name it found first, so an
+# older one of the same name won over the one just made. And shared between
+# accounts, a change one account makes to its settings changes the other's
+# too: --check-data reports that and --repair-data gives the address a copy
+# of its own. Accounts, addresses and policies here have ids (or names) from
+# 930001 (share-...).
+note "addresses sharing a policy"
+sp_value() { echo "$1" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+sql <<SQL
+INSERT INTO policy (policy_name, spam_tag_level, spam_tag2_level, spam_kill_level, discard_spam, spam_modifies_subj)
+  VALUES ('share-a@example.com', 3.25, 13.5, 21, 'Y', 'N');
+INSERT INTO policy (policy_name) VALUES ('share-c@example.com'), ('share-d@example.com'), ('share-f@example.com');
+INSERT INTO policy (policy_name, spam_tag2_level) VALUES ('share-new@example.com', 77);
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id) VALUES
+  (930001, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-a@example.com', 930001, 0),
+  (930002, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-b@example.com', 930002, 0),
+  (930003, 7, (SELECT id FROM policy WHERE policy_name = 'share-c@example.com'), 'share-c@example.com', 930003, 0),
+  (930004, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-c-alias@example.com', 930003, 0),
+  (930005, 7, (SELECT id FROM policy WHERE policy_name = 'share-d@example.com'), 'share-d@example.com', 930005, 0),
+  (930006, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-e@example.com', 930006, 0),
+  (930007, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-g@example.com', 930007, 0),
+  (930008, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-a2@example.com', 930001, 0),
+  (930009, 7, (SELECT id FROM policy WHERE policy_name = 'share-f@example.com'), 'share-f@example.com', 930009, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id) VALUES
+  (930001, 'share-a@example.com', 930001), (930002, 'share-b@example.com', 930002),
+  (930003, 'share-c@example.com', 930003), (930005, 'share-d@example.com', 930005),
+  (930006, 'share-e@example.com', 930006), (930007, 'share-g@example.com', 930007),
+  (930009, 'share-f@example.com', 930009);
+INSERT INTO maia_stats (user_id) VALUES (930001), (930002), (930003), (930005), (930006), (930007), (930009);
+SQL
+# Rows put in with ids of their own leave PostgreSQL's sequences behind, which
+# --check-data waits for: moved on here, as --upgrade-layout would.
+if [ "$db_type" = pgsql ]; then
+    for sp_table in users maia_users; do
+        echo "SELECT setval(pg_get_serial_sequence('$sp_table', 'id'), (SELECT MAX(id) FROM $sp_table));" | sql >/dev/null
+    done
+fi
+sp_shared=$(sp_value "SELECT id FROM policy WHERE policy_name = 'share-a@example.com';")
+# sp_on IDS: the policy of each of these addresses, in order ("-" for one gone)
+sp_on() {
+    local id out=""
+    for id in "$@"; do
+        out+=" $(sp_value "SELECT COALESCE(MAX(policy_id), -1) FROM users WHERE id = $id;")"
+    done
+    sed 's/^ //; s/-1/-/g' <<<"$out"
+}
+
+if ! has_fix maia_db/addresses.php 'AND NOT EXISTS (SELECT 1 FROM users WHERE users.policy_id = ?)'; then
+    skipped "this Maia source's web interface deletes a policy other addresses still use, so that is not tested"
+else
+    sp_jar=$(mktemp)
+    wp_login "$sp_jar" "$admin" "$admin_pw"
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    # Delete Users: an account on the shared policy, and one with its own.
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" -d "del_user[]=930002" \
+        -d "del_user[]=930005" -d "button_delete_user=Delete" "$base/hosted-mail/xadminusers.php"
+    # Delete Email Address: another account's address on the shared policy,
+    # not its account's primary address.
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" -d "delete_email[]=930004" \
+        -d "button_delete_email=Delete" "$base/hosted-mail/xadminusers.php"
+    sp_left=$(sp_on 930001 930002 930004 930005 930006 930007 930008)
+    sp_policies=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE id = $sp_shared),
+                                   (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-d@example.com');")
+    if [ "$sp_left" = "$sp_shared - - - $sp_shared $sp_shared $sp_shared" ] && [ "$sp_policies" = "1 0" ]; then
+        ok "deleting an account or an address in the web interface keeps a policy other accounts' addresses still use, and removes one no other address uses"
+    else
+        fail "web deletion: policies of the addresses '$sp_left' ('$sp_shared - - - $sp_shared $sp_shared $sp_shared' expected); the shared policy and the deleted account's own: '$sp_policies' ('1 0' expected)"
+    fi
+    rm -f "$sp_jar"
+fi
+
+if ! has_fix maia_db/addresses.php 'SELECT MAX(id) AS id FROM policy WHERE policy_name'; then
+    skipped "this Maia source's web interface gives a new address the first policy of its name, so that is not tested"
+else
+    # An older policy named after the address is there already, with a level
+    # of 77: the new address must have the policy made for it.
+    sp_jar=$(mktemp)
+    wp_login "$sp_jar" "$admin" "$admin_pw"
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" \
+        --data-urlencode "new_email=share-new@example.com" -d "button_add=Add" "$base/hosted-mail/xadminusers.php"
+    rm -f "$sp_jar"
+    sp_new=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-new@example.com'),
+                              (SELECT p.spam_tag2_level FROM users u, policy p
+                                 WHERE u.email = 'share-new@example.com' AND p.id = u.policy_id),
+                              (SELECT COUNT(*) FROM users WHERE email = 'share-new@example.com'
+                                 AND policy_id = (SELECT MAX(id) FROM policy WHERE policy_name = 'share-new@example.com'));")
+    if [[ "$sp_new" == "2 "* ]] && [[ "$sp_new" == *" 1" ]] && ! [[ "$sp_new" == "2 77"* ]]; then
+        ok "an address added in the web interface gets the policy made for it, not an older one of the same name"
+    else
+        fail "the address added beside an older policy of its name: policies of that name, its level, on the newest: '$sp_new' ('2 <not 77> 1' expected)"
+    fi
+fi
+# (the older one, unused, is not what the data check below is about)
+echo "DELETE FROM policy WHERE policy_name = 'share-new@example.com'
+        AND NOT EXISTS (SELECT 1 FROM users WHERE users.policy_id = policy.id);" | sql
+
+if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'which another address still uses' /var/lib/maia/scripts/maiadbtool.pl; then
+    skipped "this Maia source's maiadbtool.pl --delete-address deletes a policy other addresses still use, so that is not tested"
+else
+    sp_out=$(cron maia-cron-run maiadbtool.pl --delete-address share-e@example.com </dev/null 2>&1 || true)
+    cron maia-cron-run maiadbtool.pl --delete-address share-f@example.com </dev/null >/dev/null 2>&1 || true
+    sp_left=$(sp_on 930001 930006 930009)
+    sp_policies=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE id = $sp_shared),
+                                   (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-f@example.com');")
+    if [ "$sp_left" = "$sp_shared - -" ] && [ "$sp_policies" = "1 0" ] \
+            && grep -q -F "Keeping policy id '$sp_shared', which another address still uses" <<<"$sp_out"; then
+        ok "maiadbtool.pl --delete-address keeps a policy other addresses still use, and says so; it removes one no other address uses"
+    else
+        fail "maiadbtool.pl --delete-address: policies of the addresses '$sp_left' ('$sp_shared - -' expected), the shared policy and the deleted address's own '$sp_policies' ('1 0' expected)"
+        tail -n 5 <<<"$sp_out"
+    fi
+fi
+
+if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'shares the policy' /var/lib/maia/scripts/maiadbtool.pl; then
+    skipped "this Maia source's maiadbtool.pl --check-data does not look at policies shared between accounts, so that is not tested"
+else
+    # Left now on the shared policy: share-a@ and share-a2@ (one account, which
+    # the policy is named after) and share-g@ (another account).
+    sp_rc=0
+    sp_out=$(cron maia-cron-run maiadbtool.pl --check-data </dev/null 2>&1) || sp_rc=$?
+    sp_left=$(sp_on 930001 930007 930008)
+    if [ "$sp_rc" = 2 ] && [ "$sp_left" = "$sp_shared $sp_shared $sp_shared" ] \
+            && grep -q -F "The address 'share-g@example.com' of account 'share-g@example.com' (id 930007) shares the policy 'share-a@example.com' (id $sp_shared) with another account's address" <<<"$sp_out" \
+            && ! grep -q -F "'share-a2@example.com' of account" <<<"$sp_out" && ! grep -q -F "'share-a@example.com' of account" <<<"$sp_out"; then
+        ok "maiadbtool.pl --check-data reports an address sharing its policy with another account's (exit 2), not one sharing it within its account, and changes nothing"
+    else
+        fail "maiadbtool.pl --check-data on a policy shared between accounts: exit $sp_rc (2 expected), policies '$sp_left'"
+        tail -n 8 <<<"$sp_out"
+    fi
+    sp_rc=0
+    sp_out=$(cron maia-cron-run maiadbtool.pl --repair-data </dev/null 2>&1) || sp_rc=$?
+    sp_copy=$(sp_value "SELECT COUNT(*) FROM policy a, policy b, users u
+                          WHERE a.id = $sp_shared AND u.id = 930007 AND b.id = u.policy_id AND b.id <> a.id
+                            AND b.policy_name = 'share-g@example.com' AND b.spam_tag_level = a.spam_tag_level
+                            AND b.spam_tag2_level = a.spam_tag2_level AND b.spam_kill_level = a.spam_kill_level
+                            AND b.discard_spam = a.discard_spam AND b.spam_modifies_subj = a.spam_modifies_subj;")
+    sp_left=$(sp_on 930001 930008)
+    if [ "$sp_rc" = 0 ] && [ "$sp_copy" = 1 ] && [ "$sp_left" = "$sp_shared $sp_shared" ] \
+            && grep -q -F "Repaired: the address 'share-g@example.com' of account 'share-g@example.com' (id 930007) has a copy of its own" <<<"$sp_out"; then
+        ok "maiadbtool.pl --repair-data gives that address a copy of its own, with the same settings, and the other account keeps the policy (exit 0)"
+    else
+        fail "maiadbtool.pl --repair-data on a policy shared between accounts: exit $sp_rc (0 expected), a copy with the same settings: $sp_copy (1 expected), the other account's policies '$sp_left'"
+        tail -n 8 <<<"$sp_out"
+    fi
+fi
+
+# Out of the way of the tests that follow.
+sql <<SQL
+DELETE FROM maia_stats WHERE user_id IN (SELECT id FROM maia_users WHERE user_name LIKE 'share-%');
+DELETE FROM maia_users WHERE user_name LIKE 'share-%';
+DELETE FROM users WHERE email LIKE 'share-%';
+DELETE FROM policy WHERE policy_name LIKE 'share-%';
+SQL
+
 # --- maia-mx: the inbound mail server ---------------------------------------------------
 # The whole path a message takes: in by SMTP on port 25 of maia-mx, over LMTP to
 # a filter, back to maia-mx on port 10025, and on to the final mail server (the
