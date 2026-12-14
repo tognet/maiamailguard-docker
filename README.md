@@ -371,7 +371,9 @@ fetches both by itself, every day.
 
 `docker compose ps` shows each container's state. All five should say
 "healthy". The filter says "unhealthy" while its mail filter fails or does not
-answer, and restarts that part by itself; see "Watching maiad" under
+answer, and restarts that part by itself. It also says "unhealthy" while it
+cannot reach the database, and names it; a restart would not help there, so
+none is made. See "Watching maiad" under
 [The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
 
 Each container writes its log to Docker, and `docker compose logs` shows it:
