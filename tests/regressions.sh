@@ -994,7 +994,12 @@ if maiad_has 'no connection was made, so there is none to close'; then
     # shown when a check below fails, so that what happened meanwhile shows.
     scan_log_from=$(docker logs "$scan" 2>&1 | wc -l)
     scan_log_since_stop() { docker logs "$scan" 2>&1 | tail -n +"$((scan_log_from + 1))" || true; }
-    show_scan_log() { scan_log_since_stop | tail -n 60 | sed 's/^/     /'; }
+    # The watchdog's own lines, then the last of maiad's.
+    show_scan_log() {
+        local since
+        since=$(scan_log_since_stop)
+        { grep '^maia-scan: ' <<<"$since" || true; echo '...'; tail -n 30 <<<"$since"; } | sed 's/^/     /'
+    }
     reg_maiad_master() { docker exec "$scan" cat /run/maia/maiad.supervised.pid 2>/dev/null || true; }
     master_before=$(reg_maiad_master)
     docker stop --time 30 "$db" >/dev/null
@@ -1033,10 +1038,20 @@ if maiad_has 'no connection was made, so there is none to close'; then
     if [ "$stopped_for" -gt 0 ]; then sleep "$stopped_for"; fi
     # The count is put back as it was before the database is started again:
     # maia-scan-logwatch keeps its own and writes the file only when that
-    # changes.
+    # changes. In between, two of the watchdog's looks, seen by its writes
+    # of the health status: the second began after the count was set. (A
+    # look can take over 20 seconds here, where looking up the stopped
+    # database's name keeps maiad waiting.)
+    health_at() { docker exec "$scan" cat /run/maia/health 2>/dev/null | awk '{ print $2 }' || true; }
+    health_after() { local at; at=$(health_at); [ -n "$at" ] && [ "$at" -gt "$seen_at" ]; }
     failures_kept=$(docker exec "$scan" cat /run/maia/failures 2>/dev/null || true)
+    seen_at=$(date +%s)
     docker exec "$scan" sh -c 'printf "9\nTROUBLE in check_mail: written by the test\n" >/run/maia/failures'
-    sleep 8
+    for _ in 1 2; do
+        wait_until 90 health_after || true
+        seen_at=$(health_at)
+        seen_at=${seen_at:-0}
+    done
     printf '%s\n' "$failures_kept" | docker exec -i "$scan" sh -c 'cat >/run/maia/failures'
     master_now=$(reg_maiad_master)
     watch_log=$(scan_log_since_stop)
@@ -1091,7 +1106,8 @@ if maiad_has 'no connection was made, so there is none to close'; then
         # being started again, and the watchdog says the database is back.
         healthy_again() { docker exec "$scan" maia-scan-healthcheck >/dev/null 2>&1; }
         if wait_until 60 healthy_again && [ "$(reg_maiad_master)" = "$master_before" ] \
-                && grep -q 'maia-scan: the database answers again, and so does maiad' <<<"$(scan_log_since_stop)"; then
+                && grep -q -e 'maia-scan: the database answers again' -e 'maia-scan: the database accepts connections again' \
+                    <<<"$(scan_log_since_stop)"; then
             ok "once the database is back the filter is healthy again, without maiad being started again"
         else
             fail "once the database is back: health '$(docker exec "$scan" maia-scan-healthcheck 2>&1 || true)'; maiad's process ${master_before:-?} -> $(reg_maiad_master)"

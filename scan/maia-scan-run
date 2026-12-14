@@ -387,6 +387,14 @@ monitor() {
             db_away=1
         fi
     }
+    # database_back TEXT: the probe no longer finds the database away; the
+    # log says TEXT, once.
+    database_back() {
+        if [ "$db_away" = 1 ]; then
+            log "$1"
+            db_away=0
+        fi
+    }
 
     while :; do
         # Until the first good probe, look often: the container counts as
@@ -419,6 +427,16 @@ monitor() {
             problem=$(maia-scan-probe 2>&1) || rc=$?
             if [ "$rc" = 2 ]; then
                 database_away "${problem#maia-scan-probe: }"
+            elif [ "$db_away" = 1 ]; then
+                # The database was away when last looked at, so these
+                # failed because of it. (A probe that began then may only
+                # have found it back after waiting for maiad.)
+                excused=${failures:-0}
+                if [ "$rc" = 0 ]; then
+                    database_back "the database answers again, and so does maiad"
+                else
+                    database_back "the database accepts connections again"
+                fi
             else
                 restart_for log "maiad failed on its last $failures messages; the last error: $(sed -n 2p "$run_dir/failures")"
             fi
@@ -434,10 +452,7 @@ monitor() {
         if [ "$rc" = 2 ]; then
             database_away "${problem#maia-scan-probe: }"
         elif [ "$rc" = 0 ]; then
-            if [ "$db_away" = 1 ]; then
-                log "the database answers again, and so does maiad"
-                db_away=0
-            fi
+            database_back "the database answers again, and so does maiad"
             seen_ok=1
             probe_bad=0
             probe_ok_since=1
@@ -446,9 +461,8 @@ monitor() {
             :
         else
             problem=${problem#maia-scan-probe: }
-            if [ "$db_away" = 1 ] && [[ "$problem" == *"accepts connections"* ]]; then
-                log "the database accepts connections again, but maiad still fails"
-                db_away=0
+            if [[ "$problem" == *"accepts connections"* ]]; then
+                database_back "the database accepts connections again"
             fi
             probe_bad=$((probe_bad + 1))
             write_health bad "$problem"

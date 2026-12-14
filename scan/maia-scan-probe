@@ -8,7 +8,9 @@
 #           greeting, LHLO, MAIL FROM, RCPT TO, then RSET and QUIT. At RCPT TO
 #           maiad looks up the recipient's message size limit in the Maia
 #           database; nothing is stored before a message's data arrives, so
-#           this leaves no trace there.
+#           this leaves no trace there. The recipient is a new one each time:
+#           a maiad process keeps what it looked up until its next message,
+#           and would otherwise answer from that without asking the database.
 #
 # When maiad fails at RCPT TO, the database's port is tried as well (a TCP
 # connection, nothing sent): a maiad that cannot reach the database is not
@@ -119,7 +121,7 @@ my $done = eval {
     $expect->('greeting',  220);
     $expect->('LHLO',      250, 'LHLO maia-scan-probe');
     $expect->('MAIL FROM', 250, 'MAIL FROM:<>');
-    $expect->('RCPT TO',   250, 'RCPT TO:<probe@maia-scan-probe.invalid>');
+    $expect->('RCPT TO',   250, sprintf('RCPT TO:<probe-%d-%d@maia-scan-probe.invalid>', time, $$));
     $expect->('RSET',      250, 'RSET');
     print $maiad "QUIT\r\n";
     1;
