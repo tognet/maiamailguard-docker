@@ -89,30 +89,45 @@ jobs:
       actions: read
     steps:
       # From the test jobs' logs: what each one failed, and left out because
-      # einheit's master lacks it.
+      # einheit's master lacks it, with the database kinds it was left out on.
+      # The logs are fetched with curl: "gh api" refuses to print one, for the
+      # colour codes in it, and the first run's summary had no lists for that.
       - name: What failed, and what einheit's master lacks
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ needs.which.outputs.ref }}
+          RUN: ${{ github.run_id }}
         run: |
           {
             echo "### einheit/maia_mailguard_1.05 master at \`${REF:0:12}\`"
             echo
           } >>"$GITHUB_STEP_SUMMARY"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
-              --jq '.jobs[] | select(.name | test("build-and-test|test suite")) | "\(.id)\t\(.conclusion)\t\(.name)"' |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \
+              --jq '.jobs[] | select(.name | test("build-and-test|test suite")) | "\(.id)\t\(.conclusion)\t\(.name)"' >jobs.tsv
           while IFS=$'\t' read -r id conclusion name; do
-              log=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" 2>/dev/null | sed -E 's/^[0-9T:.-]+Z //')
+              if ! curl -fsSL -o job.log -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+                      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs"; then
+                  { echo "**$name**: $conclusion (its log could not be read)"; echo; } >>"$GITHUB_STEP_SUMMARY"
+                  continue
+              fi
+              sed -E -i 's/^[0-9T:.-]+Z //' job.log
               {
                 echo "**$name**: $conclusion"
                 echo
-                grep -E '^FAIL - ' <<<"$log" | sort -u | sed 's/^/- /'
-                awk '/^left out, because this Maia source lacks what they test:/ { f = 1; next }
-                     f && /^  - / { sub(/^  - /, ""); print; next } { f = 0 }' <<<"$log" | sort | uniq -c |
-                    sed -E 's/^ *([0-9]+) (.*)$/- left out (\1×): \2/'
+                { grep -E '^FAIL - ' job.log || true; } | sort -u | sed 's/^/- /'
+                awk '/^=== result for / { kind = $4 }
+                     /^left out, because this Maia source lacks what they test:/ { f = 1; next }
+                     f && /^  - / {
+                         sub(/^  - /, "")
+                         if (!($0 in kinds)) order[++n] = $0
+                         kinds[$0] = kinds[$0] (kinds[$0] ? ", " : "") kind
+                         next
+                     }
+                     { f = 0 }
+                     END { for (i = 1; i <= n; i++) print "- left out (" kinds[order[i]] "): " order[i] }' job.log
                 echo
               } >>"$GITHUB_STEP_SUMMARY"
-          done
+          done <jobs.tsv
           cat "$GITHUB_STEP_SUMMARY"
 
       # A run that was cancelled, or did not get to its tests, is tried again
