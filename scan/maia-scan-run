@@ -24,6 +24,12 @@
 #     (maia-scan-probe, once a minute). If that restart does not help, it is
 #     not repeated for an hour.
 #
+# Not when the database is away: maiad then refuses mail for now, and the
+# probe finds that the database does not accept connections (its exit status
+# 2). Starting maiad again would not bring the database back, and would cut
+# off the messages being checked. The health status names the database, and
+# the log says so once when it goes and once when it answers again.
+#
 #   MAIA_CLAMAV_UPDATE=0     do not run freshclam (signatures come from elsewhere)
 #   MAIA_SA_UPDATE=0         do not fetch SpamAssassin rule updates
 #   MAIA_SA_UPDATE_HOURS     hours between rule update checks (default 24)
@@ -327,8 +333,11 @@ next_restart() {
 }
 
 monitor() {
-    local now tick=0 seen_ok=0 probe_bad=0 probe_ok_since=1 failures problem
+    local now tick=0 seen_ok=0 probe_bad=0 probe_ok_since=1 failures problem rc
     local next_nightly="" last_cause=0 told=0 grace_until replaced=""
+    # db_away: the last probe found the database away. excused: how many of
+    # the failed messages on file came while it was, and so are not maiad's.
+    local db_away=0 excused=0
     if [ "$restart_at" != off ]; then
         next_nightly=$(next_restart)
     fi
@@ -364,6 +373,29 @@ monitor() {
         request_restart "$reason"
     }
 
+    # database_away PROBLEM: the probe found maiad unable to reach the
+    # database. maiad is left running; the health status and, once, the log
+    # say why mail is refused for now. The messages that failed so far are
+    # put down to the database.
+    database_away() {
+        probe_bad=0
+        write_health bad "$1"
+        if [ "${failures:-0}" -gt "$excused" ]; then excused=${failures:-0}; fi
+        if [ "$db_away" = 0 ]; then
+            log "$1"
+            log "maiad is left running: starting it again would not bring the database back. Mail is refused for now, and the mail server keeps it until the database answers"
+            db_away=1
+        fi
+    }
+    # database_back TEXT: the probe no longer finds the database away; the
+    # log says TEXT, once.
+    database_back() {
+        if [ "$db_away" = 1 ]; then
+            log "$1"
+            db_away=0
+        fi
+    }
+
     while :; do
         # Until the first good probe, look often: the container counts as
         # started from then on.
@@ -386,8 +418,28 @@ monitor() {
             replaced=""
             read -r failures <"$run_dir/failures"
         fi
-        if [ "${failures:-0}" -ge 3 ]; then
-            restart_for log "maiad failed on its last $failures messages; the last error: $(sed -n 2p "$run_dir/failures")"
+        # The count started over: a message went through, or maiad was
+        # started again.
+        if [ "${failures:-0}" -lt "$excused" ]; then excused=0; fi
+        if [ $(( ${failures:-0} - excused )) -ge 3 ]; then
+            # Messages fail while the database is away too.
+            rc=0
+            problem=$(maia-scan-probe 2>&1) || rc=$?
+            if [ "$rc" = 2 ]; then
+                database_away "${problem#maia-scan-probe: }"
+            elif [ "$db_away" = 1 ]; then
+                # The database was away when last looked at, so these
+                # failed because of it. (A probe that began then may only
+                # have found it back after waiting for maiad.)
+                excused=${failures:-0}
+                if [ "$rc" = 0 ]; then
+                    database_back "the database answers again, and so does maiad"
+                else
+                    database_back "the database accepts connections again"
+                fi
+            else
+                restart_for log "maiad failed on its last $failures messages; the last error: $(sed -n 2p "$run_dir/failures")"
+            fi
             continue
         fi
 
@@ -395,7 +447,12 @@ monitor() {
         if [ "$seen_ok" = 1 ] && [ $((tick % 2)) = 1 ]; then
             continue
         fi
-        if problem=$(maia-scan-probe 2>&1); then
+        rc=0
+        problem=$(maia-scan-probe 2>&1) || rc=$?
+        if [ "$rc" = 2 ]; then
+            database_away "${problem#maia-scan-probe: }"
+        elif [ "$rc" = 0 ]; then
+            database_back "the database answers again, and so does maiad"
             seen_ok=1
             probe_bad=0
             probe_ok_since=1
@@ -404,6 +461,9 @@ monitor() {
             :
         else
             problem=${problem#maia-scan-probe: }
+            if [[ "$problem" == *"accepts connections"* ]]; then
+                database_back "the database accepts connections again"
+            fi
             probe_bad=$((probe_bad + 1))
             write_health bad "$problem"
             if [ "$probe_bad" -ge 3 ]; then

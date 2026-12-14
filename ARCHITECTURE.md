@@ -152,11 +152,21 @@ container.
     judged like a busy one;
   - when it does not answer three checks in a row. Once a minute a mail
     dialogue is started on port 10024 and carried as far as it goes without a
-    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`.
+    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`. At `RCPT TO` maiad
+    looks the recipient up in the database.
 
   If that restart does not help, it is not repeated for an hour, and the log
   says so. `docker ps` (`podman ps` on FreeBSD) shows the filter as unhealthy
   while either is the case. Mail that was in flight is retried by Postfix.
+
+  Not when the database is away. When maiad fails at `RCPT TO`, the check
+  also tries the database's port, and if that does not accept connections,
+  maiad is left running: starting it again would not bring the database
+  back, and would cut off the messages being checked. maiad refuses mail for
+  now meanwhile, and Postfix keeps it. The filter shows as unhealthy, its
+  health status names the database, and the log says so once when the
+  database goes and once when it answers again. Messages that fail while
+  the database is away do not count towards the three.
 - **When a part fails.** `clamd` is the only virus scanner; there is no slower
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
   its restart policy starts it again: Docker's on Linux, Podman's on

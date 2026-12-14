@@ -990,7 +990,20 @@ SQL
 # no connection made, maiad still closed the connection it had not made
 # (maia_disconnect on nothing), so here too its answer was lost.
 if maiad_has 'no connection was made, so there is none to close'; then
+    # The maia-scan container's log from here on, the last of it indented:
+    # shown when a check below fails, so that what happened meanwhile shows.
+    scan_log_from=$(docker logs "$scan" 2>&1 | wc -l)
+    scan_log_since_stop() { docker logs "$scan" 2>&1 | tail -n +"$((scan_log_from + 1))" || true; }
+    # The watchdog's own lines, then the last of maiad's.
+    show_scan_log() {
+        local since
+        since=$(scan_log_since_stop)
+        { grep '^maia-scan: ' <<<"$since" || true; echo '...'; tail -n 30 <<<"$since"; } | sed 's/^/     /'
+    }
+    reg_maiad_master() { docker exec "$scan" cat /run/maia/maiad.supervised.pid 2>/dev/null || true; }
+    master_before=$(reg_maiad_master)
     docker stop --time 30 "$db" >/dev/null
+    stopped_at=$(date +%s)
     down_answer=$(db_lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
     # A recipient maiad has not looked up before: at RCPT TO it asks the
     # database for the recipient's message size limit. That lookup failing
@@ -999,6 +1012,58 @@ if maiad_has 'no connection was made, so there is none to close'; then
         rcpt_answer=$(db_lmtp --to "maia-db-down-$$-$RANDOM@example.com" --kind clean \
             --subject "Maia database stopped, a new recipient" 2>&1 || true)
     fi
+
+    # The watchdog in the maia-scan container: its probe finds that maiad
+    # cannot reach the database (exit status 2), and maiad is left running,
+    # since starting it again would not bring the database back. That holds
+    # for a maiad that drops the connection at RCPT TO as well, so it does
+    # not depend on the Maia source. The database stays away here for more
+    # than three of the watchdog's checks, and meanwhile the count of failed
+    # messages is set to 9, which would also have had maiad started again.
+    probe_rc=0
+    probe_out=$(docker exec "$scan" maia-scan-probe 2>&1) || probe_rc=$?
+    if [ "$probe_rc" = 2 ] && grep -q 'the database at .* does not accept connections' <<<"$probe_out"; then
+        ok "with the database stopped, the probe says so, with exit status 2"
+    else
+        fail "with the database stopped, the probe: exit status $probe_rc, $(head -n 1 <<<"$probe_out" | cut -c 1-200)"
+    fi
+    health_names_db() {
+        local said
+        said=$(docker exec "$scan" maia-scan-healthcheck 2>&1 || true)
+        grep -q 'the database at .* does not accept connections' <<<"$said"
+    }
+    db_health=0
+    if wait_until 60 health_names_db; then db_health=1; fi
+    stopped_for=$(( stopped_at + 20 - $(date +%s) ))
+    if [ "$stopped_for" -gt 0 ]; then sleep "$stopped_for"; fi
+    # The count is put back as it was before the database is started again:
+    # maia-scan-logwatch keeps its own and writes the file only when that
+    # changes. In between, two of the watchdog's looks, seen by its writes
+    # of the health status: the second began after the count was set. (A
+    # look can take over 20 seconds here, where looking up the stopped
+    # database's name keeps maiad waiting.)
+    health_at() { docker exec "$scan" cat /run/maia/health 2>/dev/null | awk '{ print $2 }' || true; }
+    health_after() { local at; at=$(health_at); [ -n "$at" ] && [ "$at" -gt "$seen_at" ]; }
+    failures_kept=$(docker exec "$scan" cat /run/maia/failures 2>/dev/null || true)
+    seen_at=$(date +%s)
+    docker exec "$scan" sh -c 'printf "9\nTROUBLE in check_mail: written by the test\n" >/run/maia/failures'
+    for _ in 1 2; do
+        wait_until 90 health_after || true
+        seen_at=$(health_at)
+        seen_at=${seen_at:-0}
+    done
+    printf '%s\n' "$failures_kept" | docker exec -i "$scan" sh -c 'cat >/run/maia/failures'
+    master_now=$(reg_maiad_master)
+    watch_log=$(scan_log_since_stop)
+    left_running=$(grep -c 'maia-scan: maiad is left running' <<<"$watch_log" || true)
+    if [ "$db_health" = 1 ] && [ -n "$master_now" ] && [ "$master_now" = "$master_before" ] \
+            && ! grep -q 'maia-scan: starting maiad again' <<<"$watch_log" && [ "$left_running" = 1 ]; then
+        ok "with the database stopped for $(( $(date +%s) - stopped_at )) s and 9 failed messages on the count, the watchdog leaves maiad running, says so once, and the health check names the database"
+    else
+        fail "with the database stopped, the watchdog: health check named the database: $db_health; maiad's process ${master_before:-?} -> ${master_now:-?}; 'left running' logged ${left_running:-0} time(s)"
+        show_scan_log
+    fi
+
     docker start "$db" >/dev/null
     if [ "$kind" = maia-database ]; then wait_for_db || true; fi
     db_back=0
@@ -1011,20 +1076,21 @@ if maiad_has 'no connection was made, so there is none to close'; then
         ok "with the database stopped, a message gets a 451"
     else
         fail "with the database stopped: $(first_line "$down_answer")"
+        show_scan_log
     fi
     if maiad_has 'lookup failed, try again later'; then
         if grep -q '^answer: 451 4\.3\.0 ' <<<"$rcpt_answer"; then
             ok "with the database stopped, a recipient maiad has not looked up before gets a 451 at RCPT TO"
         else
             fail "with the database stopped, a recipient maiad has not looked up before: $(first_line "$rcpt_answer")"
+            show_scan_log
         fi
     else
         skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
     fi
-    # Until maiad answers again. When the database was away for a few
-    # minutes, the maia-scan container's watchdog restarts maiad (its probe's
-    # RCPT TO asks the database too), and a message sent meanwhile finds no
-    # one listening.
+    # Until maiad answers again. A maiad that does not connect again by
+    # itself keeps failing once the database is back, and the watchdog then
+    # starts it again; a message sent meanwhile would find no one listening.
     for attempt in $(seq 1 90); do
         docker exec "$scan" maia-scan-probe --quiet >/dev/null 2>&1 && break
         sleep 2
@@ -1036,6 +1102,17 @@ if maiad_has 'no connection was made, so there is none to close'; then
     # depend on how long the restart above took, or on whether the watchdog
     # restarted maiad meanwhile. The messages after it must not fail.
     if maiad_has 'try the lookup once more on a new connection'; then
+        # A maiad that connects again by itself is healthy again without
+        # being started again, and the watchdog says the database is back.
+        healthy_again() { docker exec "$scan" maia-scan-healthcheck >/dev/null 2>&1; }
+        if wait_until 60 healthy_again && [ "$(reg_maiad_master)" = "$master_before" ] \
+                && grep -q -e 'maia-scan: the database answers again' -e 'maia-scan: the database accepts connections again' \
+                    <<<"$(scan_log_since_stop)"; then
+            ok "once the database is back the filter is healthy again, without maiad being started again"
+        else
+            fail "once the database is back: health '$(docker exec "$scan" maia-scan-healthcheck 2>&1 || true)'; maiad's process ${master_before:-?} -> $(reg_maiad_master)"
+            show_scan_log
+        fi
         for i in 1 2 3; do
             db_lmtp --kind clean --subject "Maia database back, before $i" >/dev/null 2>&1 || true
         done
