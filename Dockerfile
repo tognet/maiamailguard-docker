@@ -190,10 +190,11 @@ RUN set -eux; \
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
 COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+COPY mx/maia-mx-transports /usr/local/bin/maia-mx-transports
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.
     MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \

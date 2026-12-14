@@ -1148,6 +1148,40 @@ Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail 
         *) put MAIA_BASE_URL "https://$(get MAIA_BASE_URL)$url_path" ;;
     esac
 fi
+# The path the web interface is served at (MAIA_URL_PATH) is that of its public
+# address (MAIA_BASE_URL), unless the reverse proxy changes the path on the
+# way. Without a MAIA_URL_PATH of your own, it follows the address: a line
+# for it is added to .env, and kept as yours from then on. With one that
+# differs, the next steps say so.
+url_path_from_base=0
+url_path_note=""
+if here web; then
+    _base=$(get MAIA_BASE_URL)
+    [ -n "$_base" ] || _base=$(old MAIA_BASE_URL)
+    case "$_base" in
+        http://* | https://*)
+            _path=$(printf '%s' "$_base" | sed -e 's|^https*://[^/]*||' -e 's|^/*||' -e 's|/*$||')
+            _want=/$_path
+            if [ "$_want" != "${url_path:-/}" ]; then
+                if has_cli MAIA_URL_PATH || has_old MAIA_URL_PATH; then
+                    url_path_note="MAIA_BASE_URL ends in $_want, but the web interface is served at ${url_path:-/} (MAIA_URL_PATH). Unless your reverse proxy changes the path on the way, the login page and the links in Maia's mail are not found."
+                else
+                    case "$_path" in
+                        *[!A-Za-z0-9_-]*)
+                            url_path_note="MAIA_BASE_URL ends in $_want, which the web interface cannot be served at (one name of letters, digits, - and _). Your reverse proxy has to change it to ${url_path:-/} on the way, or set MAIA_URL_PATH and MAIA_BASE_URL to one such name."
+                            ;;
+                        *)
+                            url_path=${_path:+/$_path}
+                            url_path_from_base=1
+                            other_lines="$other_lines# The path the web interface is served at, as in MAIA_BASE_URL.$nl"
+                            other_lines="${other_lines}MAIA_URL_PATH=$_want$nl"
+                            ;;
+                    esac
+                fi
+            fi
+            ;;
+    esac
+fi
 # The web interface's own HTTPS port. A new installation gets it open, for a
 # first look without a reverse proxy. An installation that has an .env keeps
 # what that says, and one that says nothing has it closed: an update must not
@@ -1620,6 +1654,7 @@ summary() {
     fi
     if here web || here cron; then
         [ -n "$(get MAIA_BASE_URL)" ] && echo "Web interface: $(get MAIA_BASE_URL)"
+        [ "$url_path_from_base" = 1 ] && echo "Served at: ${url_path:-/}, as in that address (MAIA_URL_PATH)"
         if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
             echo "Logins: checked with $(get MAIA_IMAP_HOST)"
         else
@@ -2021,10 +2056,15 @@ fi
         echo "     and restart maia-mx. Without them mail arrives unencrypted."
         _n=$((_n + 1))
     fi
+    if [ -n "$url_path_note" ]; then
+        echo "  $_n. Check the web interface's path:"
+        printf '%s\n' "$url_path_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
+        _n=$((_n + 1))
+    fi
     if here web && [ "$db_in_use" = 1 ]; then
         # A database Maia uses already has its administrators and domains.
         echo "  $_n. Log in as before, at"
-        _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+        _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)\(/.*\)\{0,1\}$|\1|p')
         if [ "$https_open" = 1 ]; then
             echo "     https://${_host:-THIS-SERVER}:$https_port$url_path/"
             if [ -n "$_host" ]; then
@@ -2047,7 +2087,7 @@ fi
             echo "  $_n. Create the administrator; the command prints the password:"
             echo "     cd $dir && $compose_cmd exec maia-web maia-create-admin you@example.com"
             if [ "$https_open" = 1 ]; then
-                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)\(/.*\)\{0,1\}$|\1|p')
                 echo "     Then log in at https://${_host:-THIS-SERVER}:$https_port$url_path/"
                 echo "     (with this server's name or address). The browser warns about the"
                 echo "     certificate, which Maia signed itself: go on past the warning."
@@ -2057,7 +2097,7 @@ fi
             if [ "$https_open" = 1 ]; then
                 # The name people will use later, if it has no port of its own;
                 # otherwise a stand-in.
-                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+                _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)\(/.*\)\{0,1\}$|\1|p')
                 echo "     https://${_host:-THIS-SERVER}:$https_port$url_path/login.php?super=register"
                 if [ -n "$_host" ]; then
                     echo "     (this server's address does as well as the name). The browser warns"
