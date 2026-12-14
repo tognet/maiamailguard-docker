@@ -131,8 +131,10 @@ signatures. `docker compose ps` shows when all five containers are healthy.
    viruses go to the quarantine, spam from a score of 5.
    [Filtering from the first message](#filtering-from-the-first-message) has
    the values and where to change them.
-3. **Point your domain's MX record** at this server. Mail now comes in here,
-   and what passes the filter is delivered to your mail server.
+3. **DNS.** The name you gave for this mail server needs an A record (and
+   AAAA, if you use IPv6) for this host's public address, if it has none
+   yet. Then point your domain's MX record at that name. Mail now comes in
+   here, and what passes the filter is delivered to your mail server.
 
 To watch mail arrive: `docker compose logs -f maia-mx maia-scan`.
 
@@ -644,6 +646,9 @@ with nothing but the standard tools every Linux has.
   root, it also offers to prepare the host: Docker on Linux (see
   [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
   [On FreeBSD](#on-freebsd)).
+- **A database on another server.** It asks whether Maia already uses it,
+  which decides the next steps it prints; see
+  [A database server of your own](#a-database-server-of-your-own).
 - **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
@@ -1192,6 +1197,16 @@ Rules for several hosts:
   many hosts as you like.
 
 ### A database server of your own
+
+With the database on another server, `maia-setup` asks whether Maia already
+uses it, as when you move an existing Maia into these containers or add a
+host to one. Nothing is written to the database either way; the answer
+changes what it says comes next. **In use:** you log in as before, and the
+administrators, domains and their filtering are as the database has them.
+**New:** prepare it with `maia-db-init` (below), then become the
+administrator as in [First steps](#first-steps). Without questions,
+`--database-in-use` and `--database-new` give the answer; with `--yes`
+alone, the database is taken to be in use.
 
 `maia-db-init`, in the maia-cron image, prepares a database on a server you
 run yourself (MariaDB, MySQL or PostgreSQL). `maia-database` runs the same
