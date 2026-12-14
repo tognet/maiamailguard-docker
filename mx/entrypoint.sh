@@ -44,4 +44,7 @@ postfix check
 # A container that was killed leaves its lock behind.
 rm -f /var/spool/postfix/pid/master.pid
 
+# Each domain's Transport, as Postfix will read it: one it cannot use leaves
+# that domain's mail undeliverable. Said in the log; Postfix starts meanwhile.
+maia-mx-transports &
 exec postfix start-fg

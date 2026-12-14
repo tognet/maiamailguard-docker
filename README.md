@@ -230,7 +230,9 @@ a small network of their own:
 
 4. In the proxy, the destination is **`http://maia-web:80`**. Set
    `MAIA_BASE_URL` in `.env` to the public address, for example
-   `https://mailcp.example.com/maia`.
+   `https://mailcp.example.com/maia`. Its path is the one `maia-web` serves
+   (`MAIA_URL_PATH`): `maia-setup` sets that from the address, and says so if
+   the two differ.
 
 `maia-web` recognizes the proxy's `X-Forwarded-Proto: https` header, so its
 links and redirects come out as https.
@@ -781,6 +783,18 @@ added your mail domain (`MAIA_MAIL_DOMAIN`); every further one is added here.
    The square brackets mean "this host itself", without looking up its MX
    record. Without a port, 25 is used.
 
+   `maia-mx` reads the Transport as Postfix's `TRANSPORT:NEXTHOP`. A value it
+   cannot use, such as a host name by itself, leaves the domain's mail
+   undeliverable, and its recipients are refused with "mail transport
+   unavailable". An older Maia database can hold such values unnoticed, when
+   its mail server had transport maps of its own. `maia-mx` checks every
+   Transport when it starts and names any it cannot use in its log; to check
+   again after a change:
+
+   ```sh
+   docker compose exec maia-mx maia-mx-transports
+   ```
+
 Steps 3 to 5 can be skipped for domains that all go to one server: a domain
 without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
 from `.env`.
@@ -1203,6 +1217,8 @@ uses it, as when you move an existing Maia into these containers or add a
 host to one. Nothing is written to the database either way; the answer
 changes what it says comes next. **In use:** you log in as before, and the
 administrators, domains and their filtering are as the database has them.
+Check that `maia-mx` can use each domain's Transport (see
+[More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes)).
 **New:** prepare it with `maia-db-init` (below), then become the
 administrator as in [First steps](#first-steps). Without questions,
 `--database-in-use` and `--database-new` give the answer; with `--yes`
@@ -1707,7 +1723,7 @@ Also:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level |
+| `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level. Without one, `maia-setup` writes the path of `MAIA_BASE_URL` here, as a reverse proxy passes the path on unchanged |
 | `MAIA_EXTRA_PATHS` | | More paths serving the same code, e.g. `/hostedmail` |
 | `MAIA_AUTH_METHOD` | `internal` (`imap` in `.env.example`) | `internal`, `imap`, `pop3`, or another method upstream supports |
 | `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |

@@ -1,0 +1,101 @@
+#!/bin/bash
+# maia-mx-transports
+#
+# Checks each domain's Transport in Maia (Admin, Domains, the domain, Settings,
+# Domain Transport): the route maia-mx hands that domain's mail on by. Postfix
+# reads it as TRANSPORT:NEXTHOP, such as smtp:[mail.example.com]:25, where
+# TRANSPORT is one of its delivery services. Anything else, a host name by
+# itself for example, leaves the domain's mail undeliverable: its recipients
+# are refused with "mail transport unavailable". An older Maia database can
+# hold such values unnoticed, when its mail server had a transport map of its
+# own.
+#
+# Run at container start, and at any time:
+#   docker compose exec maia-mx maia-mx-transports
+#
+# It asks the database through the same lookup table Postfix uses, so it sees
+# each Transport as Postfix does. It changes nothing.
+#
+# Exit status: 0 each Transport set is usable (or none is set); 1 one or more
+# are not, each named; 2 the database could not be asked.
+set -uo pipefail
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+conf=${MAIA_POSTFIX_DIR:-$MAIA_POSTFIX_ETC}
+
+say() { echo "maia: $*" >&2; }
+
+map=$(postconf -c "$conf" -h transport_maps 2>/dev/null)
+map=${map#proxy:}
+case "$map" in
+    mysql:/* | pgsql:/*) ;;
+    *)
+        say "transport_maps is not Maia's database ('$map'): no domain Transport to check"
+        exit 0
+        ;;
+esac
+type=${map%%:*}
+file=${map#*:}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# The same connection, asked for every domain that has a Transport of its own
+# (as maia-transport.cf counts it), all at once: Postfix joins the rows with
+# commas. Maia stores a domain as "@example.com"; "@." is its system default.
+sed -e '/^query *=/d' "$file" >"$work/list.cf"
+echo "query = SELECT SUBSTR(domain, 2) FROM maia_domains WHERE '%s' = '%s' AND domain <> '@.' AND transport <> ':' AND transport <> ''" >>"$work/list.cf"
+
+# lookup KEY MAP: the value, or status 1 when there is none and 2 when the
+# database did not answer properly.
+lookup() {
+    local value status
+    value=$(timeout 30 postmap -q "$1" "$2" 2>"$work/err")
+    status=$?
+    if [ "$status" = 0 ]; then
+        printf '%s' "$value"
+        return 0
+    fi
+    if [ "$status" = 1 ] && [ ! -s "$work/err" ]; then
+        return 1
+    fi
+    return 2
+}
+
+domains=$(lookup check "$type:$work/list.cf")
+case $? in
+    1)
+        say "no domain has a Transport of its own: each is delivered to MAIA_DELIVER_HOST"
+        exit 0
+        ;;
+    2)
+        say "could not ask the database for the domains' Transports: $(tr '\n' ' ' <"$work/err" | cut -c1-300)"
+        exit 2
+        ;;
+esac
+
+# The delivery services this Postfix has (master.cf), by name.
+services=$(postconf -c "$conf" -M 2>/dev/null | awk '$2 == "unix" { print $1 }')
+
+bad=0 good=0
+for domain in $(printf '%s' "$domains" | tr ',' ' '); do
+    value=$(lookup "$domain" "$map") || continue
+    # TRANSPORT:NEXTHOP; an empty TRANSPORT means the usual one. Without a
+    # colon, the whole value is taken as the TRANSPORT.
+    transport=${value%%:*}
+    if [ -z "$transport" ] || printf '%s\n' "$services" | grep -q -x -F -- "$transport"; then
+        good=$((good + 1))
+        continue
+    fi
+    bad=$((bad + 1))
+    say "the Transport of $domain is '$value', which this mail server cannot use: '$transport' is not one of its delivery services."
+    say "  Mail for $domain is not delivered; its recipients are refused (\"mail transport unavailable\")."
+    say "  In Maia: Admin, Domains, $domain, Settings, Domain Transport. Write it as smtp:[host]:port,"
+    say "  such as smtp:[mail.$domain]:25, or leave it empty to deliver to MAIA_DELIVER_HOST."
+done
+
+if [ "$bad" -gt 0 ]; then
+    say "$bad domain Transport(s) cannot be used (above); $good can"
+    exit 1
+fi
+say "the Transports of $good domain(s) with a route of their own can be used"
+exit 0

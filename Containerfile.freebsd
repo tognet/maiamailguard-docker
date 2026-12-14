@@ -472,11 +472,13 @@ RUN set -eux; \
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
 COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+COPY mx/maia-mx-transports /usr/local/bin/maia-mx-transports
 COPY mx/maia-mx-dns /usr/local/sbin/maia-mx-dns
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck /usr/local/sbin/maia-mx-dns; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports \
+               /usr/local/sbin/maia-mx-dns; \
     # What maia-mx-dns hands dnsmasq, with stand-in addresses, and the user
     # and group dnsmasq runs as.
     MAIA_DNS_RESOLVERS="192.0.2.53 2001:db8::53" maia-mx-dns --check; \

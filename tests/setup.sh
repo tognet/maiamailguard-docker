@@ -913,6 +913,72 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "the Linux host's question, stopping: $(cat "$host/log" 2>/dev/null); $(tail -n 20 "$host/out")"
     fi
 
+    note "[${shell[*]}] the web interface's path follows its address"
+    # path FOLDER ARGS...: maia-setup for the web interface and the
+    # maintenance jobs, with Maia's own database.
+    path() {
+        local host=$1
+        shift
+        setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,web,cron \
+            MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com \
+            MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS=127.0.0.1 "$@"
+    }
+    host=$(new_host path-mail)
+    if path "$host" MAIA_BASE_URL=https://secure.example.com/mail >"$host/out" 2>&1 \
+            && [ "$(grep -c '^MAIA_URL_PATH=' "$host/opt/.env")" = 1 ] && [ "$(value "$host/opt/.env" MAIA_URL_PATH)" = /mail ] \
+            && grep -q '^     https://secure.example.com:6141/mail/login.php?super=register$' "$host/out"; then
+        ok "an address ending in /mail serves the web interface at /mail: MAIA_URL_PATH is written, and the first login is there"
+    else
+        fail "MAIA_BASE_URL ending in /mail: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $(tail -n 20 "$host/out")"
+    fi
+    if path "$host" >"$host/out" 2>&1 && [ "$(grep -c '^MAIA_URL_PATH=' "$host/opt/.env")" = 1 ] \
+            && [ "$(value "$host/opt/.env" MAIA_URL_PATH)" = /mail ]; then
+        ok "run again, the line is kept once"
+    else
+        fail "MAIA_URL_PATH, run again: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1)"
+    fi
+    host=$(new_host path-top)
+    if path "$host" MAIA_BASE_URL=https://secure.example.com >"$host/out" 2>&1 && [ "$(value "$host/opt/.env" MAIA_URL_PATH)" = / ] \
+            && grep -q '^     https://secure.example.com:6141/login.php?super=register$' "$host/out"; then
+        ok "an address without a path serves it at the top level, and the first login names the host"
+    else
+        fail "MAIA_BASE_URL without a path: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $(grep -A1 'Become the administrator' "$host/out")"
+    fi
+    for given in MAIA_BASE_URL=secure.example.com MAIA_BASE_URL=https://secure.example.com/maia; do
+        host=$(new_host "path-default-${given##*/}")
+        if path "$host" "$given" >"$host/out" 2>&1 && ! grep -q '^MAIA_URL_PATH=' "$host/opt/.env" \
+                && ! grep -q "Check the web interface's path" "$host/out"; then
+            ok "$given: the usual /maia, and no line for it"
+        else
+            fail "$given: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1)"
+        fi
+    done
+    host=$(new_host path-yours)
+    path "$host" MAIA_BASE_URL=https://secure.example.com/mail MAIA_URL_PATH=/maia >"$host/out" 2>&1
+    next=$(sed -n '/^What comes next/,$p' "$host/out" | tr -s ' \n' '  ')
+    if [ "$(value "$host/opt/.env" MAIA_URL_PATH)" = /maia ] \
+            && grep -q "Check the web interface's path: MAIA_BASE_URL ends in /mail, but the web interface is served at /maia" <<<"$next"; then
+        ok "a MAIA_URL_PATH of your own is kept; when it differs from the address, the next steps say so"
+    else
+        fail "MAIA_URL_PATH of your own: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $next"
+    fi
+    host=$(new_host path-deep)
+    path "$host" MAIA_BASE_URL=https://secure.example.com/apps/maia >"$host/out" 2>&1
+    next=$(sed -n '/^What comes next/,$p' "$host/out" | tr -s ' \n' '  ')
+    if ! grep -q '^MAIA_URL_PATH=' "$host/opt/.env" && grep -q "MAIA_BASE_URL ends in /apps/maia, which the web interface cannot be served at" <<<"$next"; then
+        ok "a path of two levels is not written, and the next steps say why"
+    else
+        fail "MAIA_BASE_URL ending in /apps/maia: $next"
+    fi
+    host=$(new_host path-noweb)
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=database,cron \
+            MAIA_SMTP_HOST=mail.example.com MAIA_IMAP_HOST=ssl://mail.example.com MAIA_ADMIN_EMAIL=postmaster@example.com \
+            MAIA_INTERNAL_ADDRESS=127.0.0.1 MAIA_BASE_URL=https://secure.example.com/mail >"$host/out" 2>&1 && ! grep -q '^MAIA_URL_PATH=' "$host/opt/.env"; then
+        ok "without the web interface on this host, no MAIA_URL_PATH"
+    else
+        fail "MAIA_URL_PATH without the web interface: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $(tail -n 5 "$host/out")"
+    fi
+
     note "[${shell[*]}] the questions as plain text, answered through a pipe"
     host=$(new_host plain)
     # Enter takes what is offered. Answers, in order: layout; server name

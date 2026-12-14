@@ -3750,6 +3750,30 @@ if [ "$scan_up" = 1 ]; then
             fail "the message for routed.example did not reach its own destination"
         fi
 
+        # Each domain's Transport, as Postfix reads it (maia-mx-transports): at
+        # start, then with one that is a host name by itself, as an older Maia
+        # database may hold.
+        if grep -E -q 'maia: the Transports of [1-9][0-9]* domain\(s\) with a route of their own can be used' <<<"$(docker logs "$mx" 2>&1)"; then
+            ok "at start, maia-mx found the domains' Transports usable, and said so"
+        else
+            fail "maia-mx's start did not report the Transports: $(docker logs "$mx" 2>&1 | grep 'maia: .*Transport' | head -n 3)"
+        fi
+        echo "UPDATE maia_domains SET transport = 'smtp.test' WHERE domain = '@routed.example';" | sql
+        if transports=$(docker exec "$mx" maia-mx-transports 2>&1); then transports_status=0; else transports_status=$?; fi
+        if [ "$transports_status" = 1 ] && grep -q "the Transport of routed.example is 'smtp.test'" <<<"$transports" \
+                && grep -q "'smtp.test' is not one of its delivery services" <<<"$transports" \
+                && grep -q 'smtp:\[mail.routed.example\]:25' <<<"$transports"; then
+            ok "a Transport that is a host name by itself is named, with how to write it (status 1)"
+        else
+            fail "maia-mx-transports with an unusable Transport: status $transports_status: $transports"
+        fi
+        echo "UPDATE maia_domains SET transport = 'smtp:[smtp.test]:2526' WHERE domain = '@routed.example';" | sql
+        if transports=$(docker exec "$mx" maia-mx-transports 2>&1); then
+            ok "corrected, it can be used again (status 0)"
+        else
+            fail "maia-mx-transports after the correction: $transports"
+        fi
+
         expect 250 "a message with the EICAR test file is accepted for filtering" \
             --to "$admin" --subject "Maia MX EICAR test" --kind virus --retries 10
         in_virus_quarantine() { [ "$(quarantined 'Maia MX EICAR test' "'V'")" = 1 ]; }
