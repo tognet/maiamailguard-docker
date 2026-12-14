@@ -126,8 +126,10 @@ run_suite() {
     else
         fail "folders: $(ls "$host/opt" 2>&1 | tr '\n' ' ')"
     fi
-    if grep -q 'login.php?super=register' "$host/out" && grep -q 'MX record at mx.example.com' "$host/out"; then
-        ok "the next steps are named"
+    if grep -q 'login.php?super=register' "$host/out" && grep -q 'DNS: mx.example.com needs an A record' "$host/out" \
+            && grep -q "Then point your domain's MX record at it, if it isn't already." "$host/out" \
+            && ! grep -q -e 'Is Maia already using this database' -e 'Log in as before' "$host/out"; then
+        ok "the next steps are named, the name's A record before the MX record, and Maia's own database is not asked about"
     else
         fail "next steps:"; cat "$host/out"
     fi
@@ -413,12 +415,50 @@ run_suite() {
     else
         ok "no settings for the mail server, and none for IMAP with Maia's own passwords"
     fi
-    if grep -q 'maia-db-init' "$host/out" && grep -q 'maia-create-admin' "$host/out" && grep -q "give this host's address as" "$host/out" \
-            && ! grep -q -i 'postfix' "$host/out"; then
-        ok "the next steps name maia-db-init, maia-create-admin and the mail servers on other hosts, and no Postfix of your own"
+    # --yes takes a database elsewhere to be one Maia uses already: it has
+    # its administrators and domains, and needs no maia-db-init.
+    if ! grep -q -e 'maia-db-init' -e 'maia-create-admin' -e 'Check your domains' "$host/out" \
+            && grep -q '^  [0-9]\. Log in as before, at$' "$host/out" && grep -q '^     https://mailcp.example.com:6141/maia/$' "$host/out" \
+            && grep -q 'Your administrators, domains and their filtering are as that' "$host/out" \
+            && grep -q "give this host's address as" "$host/out" && ! grep -q -i 'postfix' "$host/out"; then
+        ok "a database in use (--yes): log in as before; no maia-db-init, administrator or domains to set up; the mail servers on other hosts"
     else
-        fail "next steps:"; cat "$host/out"
+        fail "next steps, a database in use:"; cat "$host/out"
     fi
+    host=$(new_host own-new)
+    setup --yes --no-up --database-new --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=cron,scan,web \
+        MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret \
+        MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia \
+        MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com \
+        MAIA_INTERNAL_ADDRESS=127.0.0.1 >"$host/out" 2>&1 || { fail "setup with --database-new"; cat "$host/out"; }
+    if grep -q 'maia-db-init' "$host/out" && grep -q 'maia-create-admin' "$host/out" && grep -q 'Check your domains' "$host/out" \
+            && ! grep -q 'Log in as before' "$host/out"; then
+        ok "a new database (--database-new): the next steps name maia-db-init, maia-create-admin and the domains"
+    else
+        fail "next steps, a new database:"; cat "$host/out"
+    fi
+    # Asked, as plain text: Enter takes "in use", 2 takes "new".
+    for answer in "" 2; do
+        host=$(new_host "own-ask$answer")
+        { printf '%s\n' "$answer"; yes "" 2>/dev/null | head -n 40; } | setup --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=cron,scan,web \
+            MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_NAME=maia MAIA_DB_USER=maia MAIA_DB_PASSWORD=secret \
+            MAIA_MAIL_DOMAIN=example.com MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141 \
+            MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com MAIA_SMTP_SECURITY=starttls MAIA_SMTP_PORT=587 \
+            MAIA_SMTP_USER= MAIA_SMTP_PASSWORD= MAIA_ADMIN_EMAIL=postmaster@example.com TZ=UTC \
+            MAIA_INTERNAL_ADDRESS=127.0.0.1 MAIA_TRUSTED_HOSTS=10.0.0.0/8 >"$host/out" 2>&1
+        if [ -z "$answer" ]; then
+            _use="already in use by Maia" _step='Log in as before'
+        else
+            _use="new" _step='maia-db-init'
+        fi
+        if grep -q '^Is Maia already using this database?$' "$host/out" && grep -q 'Number \[1\]' "$host/out" \
+                && grep -q "Database: pgsql, maia@db.example.com/maia, $_use\$" "$host/out" && grep -q "$_step" "$host/out" \
+                && [ -f "$host/opt/.env" ] && ! grep -q -i 'in.use\|DATABASE_NEW' "$host/opt/.env"; then
+            ok "asked, answered with '${answer:-Enter}': the summary says '$_use', the next steps follow, and .env does not keep it"
+        else
+            fail "the question about the database, answered with '${answer:-Enter}':"; tail -n 40 "$host/out"
+        fi
+    done
     if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron scan spamassassin templates web " ]; then ok "only the folders of the parts that run here"; else fail "folders: $(ls "$host/opt" | tr '\n' ' ')"; fi
 
     # The first question's middle answer: everything but the database. The

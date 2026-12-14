@@ -30,6 +30,12 @@
 # FreeBSD, when pf runs or ipfw is loaded, printing the commands is offered
 # first. --yes alone never changes the host.
 #
+# With the database on another server, it asks whether Maia already uses
+# that database, as when an existing Maia moves into these containers or a
+# host is added to one. The answer changes only what it says comes next:
+# setting up a new database and its administrator, or logging in as before.
+# With --yes, the database is taken to be in use, unless --database-new.
+#
 # Options:
 #   --plain          plain text questions, no menus
 #   --yes            no questions: command line, current .env and defaults decide
@@ -37,6 +43,9 @@
 #   --no-up          do not offer to build and start them
 #   --host-setup     as root: prepare the host without asking
 #   --no-host-setup  do not offer to prepare the host, nor look at it
+#   --database-in-use, --database-new
+#                    with the database on another server: whether Maia
+#                    already uses it, without asking
 #   --print          show the .env that would be written, and write nothing
 #   --dir DIR        where compose.yaml is (default: beside this script)
 #
@@ -575,7 +584,7 @@ settle() {
 # --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------
-want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask
+want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -587,6 +596,8 @@ while [ "$#" -gt 0 ]; do
         --no-up) want_up=no ;;
         --host-setup) want_host=yes ;;
         --no-host-setup) want_host=no ;;
+        --database-in-use) want_db=in-use ;;
+        --database-new) want_db=new ;;
         --print) want_print=1 ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a folder"
@@ -918,6 +929,7 @@ new_password() {
     head -c 1024 /dev/urandom 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 32
 }
 generated_password=0
+db_in_use=0
 if here database; then
     # Maia's own database container: nothing to ask. The password is made up
     # once and then kept.
@@ -940,6 +952,24 @@ else
     ask MAIA_DB_NAME ok_db_word maia "Database name" "The name of Maia's database on that server."
     ask MAIA_DB_USER ok_db_word maia "Database account" "The account Maia logs in to the database with."
     ask MAIA_DB_PASSWORD ok_secret_needed "" "Database password" "The password of that account. With Maia's own database container on another host, it is MAIA_DB_PASSWORD in that host's .env." secret
+    # Whether Maia uses that database already. It changes only what comes
+    # next (a new database is set up, and its administrator made; one in use
+    # has both), and is not written to .env.
+    case "$want_db" in
+        in-use) db_in_use=1 ;;
+        new) db_in_use=0 ;;
+        *)
+            if [ "$mode" = none ]; then
+                db_in_use=1
+            else
+                _answer=$(ui_menu "Is Maia already using this database?" "Does that database already hold a working Maia, with its administrators and domains? It does when you move an existing Maia into these containers, or add a host to one. Nothing is written to the database either way: the answer only changes what comes next." \
+                    in-use \
+                    in-use "Yes, Maia already uses it" \
+                    new "No, it is new or empty") || leave
+                if [ "$_answer" = in-use ]; then db_in_use=1; else db_in_use=0; fi
+            fi
+            ;;
+    esac
 fi
 
 # --------------------------------------------------------------------------
@@ -1568,7 +1598,8 @@ summary() {
             echo "Database: Maia's own, password kept"
         fi
     else
-        echo "Database: $(get MAIA_DB_TYPE), $(get MAIA_DB_USER)@$(get MAIA_DB_HOST)/$(get MAIA_DB_NAME)"
+        if [ "$db_in_use" = 1 ]; then _use="already in use by Maia"; else _use="new"; fi
+        echo "Database: $(get MAIA_DB_TYPE), $(get MAIA_DB_USER)@$(get MAIA_DB_HOST)/$(get MAIA_DB_NAME), $_use"
     fi
     here mx && echo "Mail server: $(get MAIA_MX_HOSTNAME), delivering to $(get MAIA_DELIVER_HOST) port $(get MAIA_DELIVER_PORT)"
     if here scan; then
@@ -1757,7 +1788,7 @@ if [ "$want_up" = ask ]; then
   $compose_cmd up -d --build
 
 The first time, building the images takes several minutes, and the mail filter then downloads ClamAV's signatures. Later it rebuilds only what changed in this checkout and restarts only what changed."
-        if ! here database; then
+        if ! here database && [ "$db_in_use" = 0 ]; then
             _text="$_text
 
 If your database is new and empty, answer No and run this first, once:
@@ -1975,7 +2006,7 @@ fi
             ;;
     esac
     if [ "$started" = 0 ]; then
-        if ! here database && here cron; then
+        if ! here database && here cron && [ "$db_in_use" = 0 ]; then
             echo "  $_n. If your database is new and empty, set it up once:"
             echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
             _n=$((_n + 1))
@@ -1990,7 +2021,28 @@ fi
         echo "     and restart maia-mx. Without them mail arrives unencrypted."
         _n=$((_n + 1))
     fi
-    if here web; then
+    if here web && [ "$db_in_use" = 1 ]; then
+        # A database Maia uses already has its administrators and domains.
+        echo "  $_n. Log in as before, at"
+        _host=$(get MAIA_BASE_URL | sed -n 's|^https*://\([^/:]*\)/.*$|\1|p')
+        if [ "$https_open" = 1 ]; then
+            echo "     https://${_host:-THIS-SERVER}:$https_port$url_path/"
+            if [ -n "$_host" ]; then
+                echo "     (this server's address does as well as the name). The browser warns"
+            else
+                echo "     with this server's name or address in it. The browser warns"
+            fi
+            echo "     about the certificate, which Maia signed itself: go on past the"
+            echo "     warning."
+        elif [ -n "$(get MAIA_BASE_URL)" ]; then
+            echo "     $(get MAIA_BASE_URL)/"
+        else
+            echo "     the web interface's address"
+        fi
+        echo "     Your administrators, domains and their filtering are as that"
+        echo "     database has them (Admin, Domains)."
+        _n=$((_n + 1))
+    elif here web; then
         if [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
             echo "  $_n. Create the administrator; the command prints the password:"
             echo "     cd $dir && $compose_cmd exec maia-web maia-create-admin you@example.com"
@@ -2041,7 +2093,9 @@ fi
         _n=$((_n + 1))
     fi
     if here mx; then
-        echo "  $_n. Point your domain's MX record at $(get MAIA_MX_HOSTNAME)."
+        echo "  $_n. DNS: $(get MAIA_MX_HOSTNAME) needs an A record (and AAAA, if you"
+        echo "     use IPv6) for this host's public address, if it has none yet."
+        echo "     Then point your domain's MX record at it, if it isn't already."
         _n=$((_n + 1))
     fi
     if here scan && ! here mx; then
