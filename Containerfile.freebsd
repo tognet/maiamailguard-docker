@@ -25,6 +25,11 @@
 # maia-setup builds and starts them with podman compose ("On FreeBSD" in the
 # README).
 
+# The FreeBSD release the images are of: a release FreeBSD publishes images
+# of (ghcr.io/freebsd/freebsd-notoolchain), 15.1 or 15.2. Through Compose it
+# is the host's own, MAIA_FREEBSD_RELEASE in .env. A container runs on the
+# host's kernel, which must be of this release or newer. 15.1, the default,
+# runs on either.
 ARG FREEBSD_RELEASE=15.1
 
 # Maia's source, pinned to a commit: the same two values as in the

@@ -36,6 +36,9 @@ export MAIA_SETUP_HOST_MEMORY_MB=8192
 # linux/host-setup.sh, and an account that is not root unless a test says so
 # (as root, maia-setup looks at the host and may ask about it).
 export MAIA_SETUP_HOST_SETUP=$stub/host-setup MAIA_SETUP_UID=1000
+# FreeBSD's release, for the runs as on FreeBSD (MAIA_SETUP_OS=FreeBSD): what
+# uname -r says there.
+export MAIA_SETUP_FREEBSD_RELEASE=15.2-RELEASE
 # Where the tool looks for and keeps .env when it is told no folder: never
 # this machine's real /opt/maia.
 export MAIA_SETUP_DEFAULT_DIR=$work/default-folder
@@ -850,6 +853,56 @@ host-setup (with .env)" ] && grep -q 'Number \[1\]' "$host/out" \
         fail "left at the host's question: $(tail -n 5 "$host/out")"
     fi
 
+    note "[${shell[*]}] FreeBSD: the release the images are of"
+    host=$(new_host rel-host)
+    if MAIA_SETUP_FREEBSD_RELEASE=15.2-RELEASE-p1 bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 \
+            && [ "$(value "$host/opt/.env" MAIA_FREEBSD_RELEASE)" = 15.2 ] && ! grep -q "FreeBSD's release:" "$host/out"; then
+        ok "a 15.2 host (15.2-RELEASE-p1): MAIA_FREEBSD_RELEASE=15.2"
+    else
+        fail "the release of a 15.2 host: $(grep '^MAIA_FREEBSD_RELEASE' "$host/opt/.env" 2>&1); $(tail -n 8 "$host/out")"
+    fi
+    if MAIA_SETUP_FREEBSD_RELEASE=15.1-RELEASE bsd "$host" --yes --no-up >"$host/out" 2>&1 \
+            && [ "$(value "$host/opt/.env" MAIA_FREEBSD_RELEASE)" = 15.1 ] \
+            && grep -q 'The images were of FreeBSD 15.2: the next build (podman compose up -d --build) makes them anew, of FreeBSD 15.1.' "$host/out" \
+            && MAIA_SETUP_FREEBSD_RELEASE=15.2-RELEASE bsd "$host" --yes --no-up >"$host/out" 2>&1 \
+            && [ "$(value "$host/opt/.env" MAIA_FREEBSD_RELEASE)" = 15.2 ] && grep -q 'The images were of FreeBSD 15.1' "$host/out"; then
+        ok "run again on the host at another release, it follows the host, and says the next build makes the images anew"
+    else
+        fail "the release, run again: $(grep '^MAIA_FREEBSD_RELEASE' "$host/opt/.env" 2>&1); $(tail -n 8 "$host/out")"
+    fi
+    host=$(new_host rel-given)
+    if bsd "$host" --yes --no-up "${bsd_all[@]}" MAIA_FREEBSD_RELEASE=15.1 >"$host/out" 2>&1 \
+            && [ "$(value "$host/opt/.env" MAIA_FREEBSD_RELEASE)" = 15.1 ]; then
+        ok "MAIA_FREEBSD_RELEASE=15.1 on the command line, on a 15.2 host: taken"
+    else
+        fail "MAIA_FREEBSD_RELEASE=15.1 given: $(tail -n 5 "$host/out")"
+    fi
+    for given in 15.3 14.3 15.0 fifteen; do
+        host=$(new_host "rel-refused-$given")
+        if bsd "$host" --yes --no-up "${bsd_all[@]}" MAIA_FREEBSD_RELEASE=$given >"$host/out" 2>&1; then
+            fail "MAIA_FREEBSD_RELEASE=$given on a 15.2 host was accepted"
+        elif grep -q "maia-setup: MAIA_FREEBSD_RELEASE=$given" "$host/out" && [ ! -e "$host/opt" ]; then
+            ok "MAIA_FREEBSD_RELEASE=$given on a 15.2 host is refused, before anything is written"
+        else
+            fail "MAIA_FREEBSD_RELEASE=$given: $(tail -n 3 "$host/out")"
+        fi
+    done
+    for running in 15.3-STABLE 16.0-CURRENT 15.2-RC2 14.3-RELEASE-p5; do
+        host=$(new_host "rel-${running}")
+        MAIA_SETUP_FREEBSD_RELEASE=$running bsd "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1
+        next=$(sed -n '/^What comes next/,$p' "$host/out" | tr -s ' \n' '  ')
+        case "$running" in
+            14.*) want="upgrade this host to FreeBSD 15.1 or newer first" ;;
+            *) want="which is not a release FreeBSD publishes images of: the images are of FreeBSD 15.1" ;;
+        esac
+        if [ -f "$host/opt/.env" ] && ! grep -q '^MAIA_FREEBSD_RELEASE=' "$host/opt/.env" \
+                && grep -q "1\. FreeBSD's release: This host runs FreeBSD $running" <<<"$next" && grep -q "$want" <<<"$next"; then
+            ok "a host running $running: no MAIA_FREEBSD_RELEASE, and the next steps begin with why"
+        else
+            fail "a host running $running: $(grep '^MAIA_FREEBSD_RELEASE' "$host/opt/.env" 2>&1); $next"
+        fi
+    done
+
     note "[${shell[*]}] Linux: preparing the host for Docker"
     # lnx FOLDER ARGS...: maia-setup on Linux, for that folder, as root
     # unless LNX_UID names another account.
@@ -861,6 +914,7 @@ host-setup (with .env)" ] && grep -q 'Number \[1\]' "$host/out" \
     }
     host=$(new_host lnx-yes)
     if lnx "$host" --yes --no-up "${bsd_all[@]}" >"$host/out" 2>&1 && [ "$(cat "$host/log")" = "$look" ] \
+            && ! grep -q 'MAIA_FREEBSD_RELEASE' "$host/opt/.env" \
             && grep -q '^  1\. Prepare this host for Docker, as root:$' "$host/out" \
             && grep -q -F "sh $stub/host-setup --show    (its commands; changes nothing)" "$host/out"; then
         ok "--yes alone only looks (linux/host-setup.sh --show), and the next steps begin with preparing the host for Docker"

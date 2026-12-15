@@ -9,6 +9,7 @@ if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
 fi
 
 . /usr/local/lib/maia/common.sh
+maia_kernel_check
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env

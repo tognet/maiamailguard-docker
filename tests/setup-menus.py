@@ -190,7 +190,8 @@ def main():
         if not os.environ.get("HOST_SETUP_STANDIN"):
             fail("MENU_PROGRAM=bsddialog needs HOST_SETUP_STANDIN")
             return
-        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_UID="0", HOST_STATE="prepared",
+        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_FREEBSD_RELEASE="15.2-RELEASE",
+                          MAIA_SETUP_UID="0", HOST_STATE="prepared",
                           MAIA_SETUP_HOST_SETUP=os.environ["HOST_SETUP_STANDIN"])
     command = [setup, "--dir", host, f"MAIA_DIR={host}/opt"]
     env_file = os.path.join(host, ".env")
@@ -410,6 +411,7 @@ def main():
                           HOST_ENV=os.path.join(path, "opt", ".env"), DOCKER_LOG=calls, **extra)
         if system == "FreeBSD":
             os.environ["MAIA_SETUP_OS"] = "FreeBSD"
+            os.environ.setdefault("MAIA_SETUP_FREEBSD_RELEASE", "15.2-RELEASE")
         else:
             os.environ.pop("MAIA_SETUP_OS", None)
         try:

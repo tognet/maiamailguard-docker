@@ -137,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1']
+        release: ['15.1', '15.2']
     steps:
       - uses: actions/checkout@v5
 
@@ -208,6 +208,12 @@ jobs:
             MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
             export MAIA_FREEBSD_PKG_MIRROR
             echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
+            # Every image is built for this machine's own release, as
+            # maia-setup has it on a host.
+            FREEBSD_RELEASE=$(uname -r | sed 's/-.*//')
+            export FREEBSD_RELEASE
+            echo "=== FreeBSD $(uname -r); the images are of $FREEBSD_RELEASE"
+            [ "$FREEBSD_RELEASE" = "${{ matrix.release }}" ] || { echo "this machine is not FreeBSD ${{ matrix.release }}"; exit 1; }
             failed=""
             for test in groundwork:20 menus:10 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
               name=${test%%:*}; minutes=${test#*:}
@@ -233,7 +239,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1']
+        release: ['15.1', '15.2']
         # Not postgres-text: a database of the PostgreSQL layout from many
         # years back is not worth most of an hour of a runner on every run
         # (build.yml leaves it out too). tests/freebsd/suite.sh postgres-text
@@ -322,4 +328,10 @@ jobs:
             MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
             export MAIA_FREEBSD_PKG_MIRROR
             echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
+            # Every image is built for this machine's own release, as
+            # maia-setup has it on a host.
+            FREEBSD_RELEASE=$(uname -r | sed 's/-.*//')
+            export FREEBSD_RELEASE
+            echo "=== FreeBSD $(uname -r); the images are of $FREEBSD_RELEASE"
+            [ "$FREEBSD_RELEASE" = "${{ matrix.release }}" ] || { echo "this machine is not FreeBSD ${{ matrix.release }}"; exit 1; }
             timeout --foreground -k 60 11400 sh tests/freebsd/suite.sh ${{ matrix.kind }}

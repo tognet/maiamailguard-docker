@@ -165,3 +165,22 @@ maia_container_log_pipe() {
     # when one writer is done; it runs as long as the container does.
     ( exec 3<>"$_maia_pipe"; exec cat <&3 ) &
 }
+
+# maia_kernel_check
+#   On FreeBSD, at a container's start: a warning when this image's base
+#   system is newer than the host's kernel, which the container runs on.
+#   FreeBSD runs a base system on a kernel of its own release or newer, not
+#   an older one (images of FreeBSD 15.1 run on a 15.2 host, those of 15.2 not
+#   on a 15.1 host). Images made on another host, or kept from before the
+#   host went back to an older kernel, can be such. Nothing is stopped: the
+#   warning says what to do.
+maia_kernel_check() {
+    [ "$MAIA_OS" = FreeBSD ] || return 0
+    _maia_userland=$(uname -U 2>/dev/null)
+    _maia_kernel=$(uname -K 2>/dev/null)
+    case "$_maia_userland:$_maia_kernel" in
+        *[!0-9:]* | :* | *:) return 0 ;;
+    esac
+    [ "$_maia_userland" -gt "$_maia_kernel" ] || return 0
+    echo "maia: warning: this image's base system is FreeBSD $(freebsd-version -u 2>/dev/null), newer than this host's kernel, $(uname -r). FreeBSD does not run a base system on an older kernel than its own, so programs here may fail. Build the images for this host: run ./maia-setup, which sets MAIA_FREEBSD_RELEASE in .env to the host's release, then podman compose up -d --build." >&2
+}

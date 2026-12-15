@@ -86,7 +86,7 @@ that each person can look through in the web interface.
 - **A Linux server** with `git` and 4 GB of memory or more: the virus
   scanner alone holds about 1 GB. It needs Docker with its Compose plugin,
   which `maia-setup` offers to install, or to show you how: see
-  [Docker on Linux](#docker-on-linux). Or a FreeBSD 15.1 server with Podman,
+  [Docker on Linux](#docker-on-linux). Or a FreeBSD 15.1 or 15.2 server with Podman,
   which `maia-setup` offers to set up the same way: see
   [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
@@ -1353,11 +1353,28 @@ runs, `systemctl enable --now docker`.
 
 ### On FreeBSD
 
-The same five images, built for FreeBSD 15.1 (amd64) from
+The same five images, built for FreeBSD 15.1 or 15.2 (amd64) from
 `Containerfile.freebsd`: FreeBSD's own base image (`freebsd-notoolchain`)
 and FreeBSD's packages, from the `latest` branch. Podman runs them, and
 Docker Compose works through Podman's API: every `docker compose` command in
 this README is `podman compose` there.
+
+**The images are of the host's own release.** A container runs on the
+host's kernel, and FreeBSD runs a base system on a kernel of its own release
+or newer, not an older one: images of 15.1 run on a 15.2 host, images of 15.2
+do not run on a 15.1 host. `maia-setup` writes the host's release to `.env`
+as `MAIA_FREEBSD_RELEASE`, and Compose builds the images of it. On a host
+that is not a release (a STABLE or CURRENT kernel, a release candidate), it
+sets none, and the images are of 15.1, which runs on any newer kernel;
+`MAIA_FREEBSD_RELEASE=15.2` on its command line names another, no newer than
+the host. Each container checks at start, and warns in its log when its base
+system is newer than the host's kernel.
+
+**Upgrading the host to a new release:** upgrade it first, then run
+`./maia-setup` again, which follows the host's release and says so, then
+`podman compose up -d --build`, which builds the images of it. 15.1 is
+supported until March 31, 2027; after that, these images are built for 15.2
+and newer only.
 
 **Set it up as on Linux,** as root:
 
@@ -1475,7 +1492,7 @@ What is different:
 - **The base system's fixes:** FreeBSD's image of a release stays as the
   release came out. The build brings its base system up to the newest patch
   level FreeBSD has published, from FreeBSD's packages of the base system
-  (pkgbase); the build's log names it (`maia: base system: 15.1-RELEASE-p…`).
+  (pkgbase); the build's log names it (`maia: base system: 15.2-RELEASE-p…`).
   A build from the cache keeps the patch level it had: build with
   `--no-cache` for the newest (see [Updating](#updating)).
 - **The package mirror:** the images' packages, and the base system's
@@ -1556,6 +1573,7 @@ Build arguments:
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
 | `MAIA_FREEBSD_PKG_MIRROR` | empty: `pkg.FreeBSD.org` | FreeBSD only: the package mirror, as a host name; see [On FreeBSD](#on-freebsd) |
+| `MAIA_FREEBSD_RELEASE` | `15.1`; `maia-setup` sets the host's | FreeBSD only: the release the images are of, no newer than the host's; see [On FreeBSD](#on-freebsd) |
 
 What a build of your own can change:
 
@@ -1902,11 +1920,14 @@ at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
 `tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
-GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` checks
+GitHub Actions (the `freebsd` workflow), with Podman, once on FreeBSD 15.1
+and once on 15.2, each with images of its own release. `groundwork.sh` checks
 `freebsd/host-setup.sh --show` and `maia-setup --yes` on the fresh machine,
 which must change nothing, prepares it with `maia-setup --host-setup`,
 checks that a pf of your own is never turned on or changed, and checks
-Podman, Compose, the health checks and a start at boot. `menus.sh` runs
+Podman, Compose, the health checks and a start at boot. It also checks that
+`maia-setup` writes the machine's release, and the start-up warning: none for
+an image of the machine's release or an older one, one for a newer one. `menus.sh` runs
 `tests/setup-menus.py` with `bsddialog`, and the plain-text questions
 through a pipe, with what they propose from the machine. Then each image is built from
 `Containerfile.freebsd` and tested, as its Linux tests do: `database.sh`,

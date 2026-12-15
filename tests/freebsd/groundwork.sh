@@ -100,6 +100,14 @@ else
 fi
 show <"$work/setup.log"
 timed "host-setup.sh, through maia-setup" "$t"
+# The images are of this host's release: maia-setup writes it to .env.
+host_release=$(uname -r | sed 's/-.*//')
+if [ "$(sed -n 's/^MAIA_FREEBSD_RELEASE=//p' "$work/setup-check/opt/.env")" = "$host_release" ]; then
+    ok "maia-setup writes this host's release to .env: MAIA_FREEBSD_RELEASE=$host_release"
+else
+    grep 'FREEBSD' "$work/setup-check/opt/.env" | show
+    fail "MAIA_FREEBSD_RELEASE in .env is not this host's release, $host_release"
+fi
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
@@ -229,7 +237,7 @@ done
 # --- 3 ------------------------------------------------------------------------------------
 note "3. Containerfile.freebsd, base stage"
 t=$(now)
-if (cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f Containerfile.freebsd --target base -t "$image" .) \
+if (cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
     grep -e '^bash ' -e '^perl ' -e '^locale ' -e '^maia: ' "$work/build.log" | show
@@ -240,6 +248,48 @@ else
     fail "the base stage does not build"
 fi
 timed "building the base stage" "$t"
+
+# maia_kernel_check, which each image runs at start: quiet for an image of
+# this host's release, and for an older one; a warning for a newer one, whose
+# base system FreeBSD does not run on this host's kernel. Run in the image of
+# this release, and in FreeBSD's own image of the other release.
+# The image is downloaded first, so that only the check's own words are
+# looked at.
+kernel_check() {
+    timeout -k 10 300 podman run --rm -v "$root/common:/maia-lib:ro" "$1" \
+        sh -c 'MAIA_LIB_DIR=/maia-lib; . /maia-lib/maia-platform.sh; maia_kernel_check' 2>&1
+}
+out=$(kernel_check "$image")
+if ! echo "$out" | grep -q '^maia: warning'; then
+    ok "an image of this host's release ($(uname -r)) starts without a warning about the kernel"
+else
+    echo "$out" | show
+    fail "an image of this host's release gets a warning about the kernel"
+fi
+case "$host_release" in
+    15.1) other=15.2 ;;
+    *) other=15.1 ;;
+esac
+timeout -k 10 600 podman pull -q "ghcr.io/freebsd/freebsd-notoolchain:$other" >/dev/null 2>&1 || true
+if out=$(kernel_check "ghcr.io/freebsd/freebsd-notoolchain:$other"); then
+    if [ "$other" = 15.2 ] && [ "$host_release" = 15.1 ]; then
+        if echo "$out" | grep -q "maia: warning: this image's base system is FreeBSD 15.2.*newer than this host's kernel"; then
+            ok "an image of FreeBSD 15.2 on this 15.1 host: the warning, with what to do"
+            echo "$out" | show
+        else
+            echo "$out" | show
+            fail "an image of FreeBSD 15.2 on this 15.1 host gets no warning"
+        fi
+    elif ! echo "$out" | grep -q '^maia: warning'; then
+        ok "an image of FreeBSD $other, older than this host's $host_release: no warning"
+    else
+        echo "$out" | show
+        fail "an image of FreeBSD $other, older than this host's $host_release, gets a warning"
+    fi
+else
+    echo "$out" | show
+    fail "FreeBSD's image of $other did not run"
+fi
 
 # The base system has the fixes FreeBSD has published since the release
 # (base-root): FreeBSD-base, which the image leaves off, has nothing newer.
@@ -289,7 +339,8 @@ fi
 # downloads anything (base-root's, which the build above has cached up to it).
 t=$(now)
 if out=$(cd "$root" && timeout -k 10 300 podman build --format docker \
-        --build-arg "MAIA_FREEBSD_PKG_MIRROR=not a host;name" -f Containerfile.freebsd --target base-root . 2>&1); then
+        --build-arg "MAIA_FREEBSD_PKG_MIRROR=not a host;name" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" \
+        -f Containerfile.freebsd --target base-root . 2>&1); then
     fail "a build with MAIA_FREEBSD_PKG_MIRROR='not a host;name' went through"
 elif echo "$out" | grep -q "MAIA_FREEBSD_PKG_MIRROR ('not a host;name') is not a host name"; then
     ok "MAIA_FREEBSD_PKG_MIRROR that is not a host name stops the build, and says so ($(($(now) - t)) s)"
