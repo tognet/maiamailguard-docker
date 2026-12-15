@@ -6,6 +6,7 @@
 set -e
 
 . /usr/local/lib/maia/common.sh
+maia_kernel_check
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env

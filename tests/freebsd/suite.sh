@@ -83,7 +83,7 @@ build() {
     _args=$source_args
     if [ "$2" = maia-mx ]; then _args="$_args $mx_args"; fi
     # shellcheck disable=SC2086  # the build arguments are meant to be split
-    if (cd "$root" && timeout -k 10 $(($3 * 60)) podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f "$1" \
+    if (cd "$root" && timeout -k 10 $(($3 * 60)) podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f "$1" \
             $_args --target "$2" -t "$2:ci" "${4:-.}") >"$work/build-$2.log" 2>&1; then
         echo "     $2: built in $(($(now) - _t)) s"
     else
@@ -115,7 +115,7 @@ if [ "$kind" = maia-database ]; then
     echo "     FreeBSD's packages named dcc*: $(pkg search -q -x '^dcc' 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
     _t=$(now)
     # shellcheck disable=SC2086  # the build arguments are meant to be split
-    if (cd "$root" && timeout -k 10 1800 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 1800 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             $source_args --build-arg MAIA_BUILD_DCC=1 --target maia-scan -t maia-scan-dcc:ci .) \
             >"$work/build-maia-scan-dcc.log" 2>&1; then
         echo "     maia-scan with DCC: built in $(($(now) - _t)) s"

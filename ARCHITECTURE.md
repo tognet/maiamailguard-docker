@@ -5,7 +5,7 @@ number of safeguards and chores that a classic amavisd or Maia installation
 leaves to you. This file describes them. Nothing in it has to be set up; the
 [README](README.md) has the steps.
 
-The containers run under Docker on Linux, and under Podman on FreeBSD 15.1.
+The containers run under Docker on Linux, and under Podman on FreeBSD 15.1 and 15.2.
 They do the same things on both. Where the two differ, this file says so in
 place, and [On FreeBSD: Podman and the host](#on-freebsd-podman-and-the-host)
 describes what only FreeBSD has. Commands are written as `docker compose`;
@@ -36,7 +36,7 @@ on FreeBSD that is `podman compose`.
 All five images are stages of one file and share a base layer:
 
 - **on Linux,** the `Dockerfile`, on Debian 13;
-- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD 15.1's own base image.
+- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD's own base image of the host's release (15.1 or 15.2: `FREEBSD_RELEASE`).
 
 Both build the same Maia source, pinned to one commit, and both use the same
 start-up scripts.
@@ -373,7 +373,7 @@ Two more things that differ from what one might expect:
 
 ## On FreeBSD: Podman and the host
 
-The same five containers run on FreeBSD 15.1 (amd64; arm64 not yet). The
+The same five containers run on FreeBSD 15.1 and 15.2 (amd64; arm64 not yet). The
 images are built from `Containerfile.freebsd` and run by Podman. Docker
 Compose is the same program as on Linux: it talks to Podman instead of
 Docker, and `compose.freebsd.yaml` holds what changes for it.

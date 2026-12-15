@@ -13,6 +13,7 @@
 set -euo pipefail
 
 . /usr/local/lib/maia/common.sh
+maia_kernel_check
 
 log() { echo "maia-database: $*" >&2; }
 

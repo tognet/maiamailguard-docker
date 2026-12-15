@@ -43,6 +43,9 @@
 #   --no-up          do not offer to build and start them
 #   --host-setup     as root: prepare the host without asking
 #   --no-host-setup  do not offer to prepare the host, nor look at it
+#   MAIA_FREEBSD_RELEASE=15.1
+#                    on FreeBSD: the release the images are of, when not the
+#                    host's own (it is never newer than the host's)
 #   --database-in-use, --database-new
 #                    with the database on another server: whether Maia
 #                    already uses it, without asking
@@ -85,7 +88,7 @@ MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METH
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
 MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR
-MAIA_DNS_RESOLVERS"
+MAIA_DNS_RESOLVERS MAIA_FREEBSD_RELEASE"
 is_managed() {
     for _m in $managed; do
         [ "$_m" = "$1" ] && return 0
@@ -1428,6 +1431,50 @@ case "$compose_files" in
     *) put COMPOSE_FILE "$compose_files" ;;
 esac
 
+# FreeBSD: the release the images are of, MAIA_FREEBSD_RELEASE, which
+# compose.freebsd.yaml hands to the build. A container runs on the host's
+# kernel, and FreeBSD runs a base system on a kernel of its own release or
+# newer, not an older one: so the images are of this host's release, found
+# again at each run, so that after the host is upgraded the next build
+# follows. Named on the command line, that release, if it is not newer than
+# this host's. On a host that is not a 15.x release (a STABLE or CURRENT
+# kernel, a release candidate, 16.0), none is set: the images are then of
+# 15.1, the oldest release they are built for, which runs on any newer
+# kernel. MAIA_SETUP_FREEBSD_RELEASE stands in for uname -r in the tests.
+release_note="" release_change=""
+put MAIA_FREEBSD_RELEASE ""
+# images_release: the release the images will be of.
+images_release() { _r=$(get MAIA_FREEBSD_RELEASE); printf '%s' "${_r:-15.1}"; }
+if [ "$freebsd" = 1 ]; then
+    _running=${MAIA_SETUP_FREEBSD_RELEASE:-$(uname -r)}
+    _host_release=$(printf '%s' "$_running" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\)-RELEASE\(-p[0-9][0-9]*\)\{0,1\}$/\1/p')
+    # release_number 15.2: 1502, for comparing two releases.
+    release_number() { printf '%s' "$1" | awk -F. '{ printf "%d", $1 * 100 + $2 }'; }
+    if has_cli MAIA_FREEBSD_RELEASE; then
+        _given=$(cli MAIA_FREEBSD_RELEASE)
+        case "$_given" in
+            15.[1-9] | 15.[1-9][0-9]) ;;
+            *) die "MAIA_FREEBSD_RELEASE=$_given: the images are of a FreeBSD 15 release from 15.1 on, such as 15.1 or 15.2" ;;
+        esac
+        if [ -n "$_host_release" ] && [ "$(release_number "$_given")" -gt "$(release_number "$_host_release")" ]; then
+            die "MAIA_FREEBSD_RELEASE=$_given is newer than this host's FreeBSD $_host_release: a container runs on the host's kernel, which must be of the images' release or newer"
+        fi
+        put MAIA_FREEBSD_RELEASE "$_given"
+    else
+        case "$_host_release" in
+            15.[1-9] | 15.[1-9][0-9]) put MAIA_FREEBSD_RELEASE "$_host_release" ;;
+            15.0 | 1[0-4].*)
+                release_note="This host runs FreeBSD $_running. Maia's images are of FreeBSD 15.1 or newer, and need a host of their release or newer: upgrade this host to FreeBSD 15.1 or newer first." ;;
+            *)
+                release_note="This host runs FreeBSD $_running, which is not a release FreeBSD publishes images of: the images are of FreeBSD 15.1, which runs on a newer kernel. Another, such as MAIA_FREEBSD_RELEASE=15.2 on the command line, if this host's kernel is of that release or newer." ;;
+        esac
+    fi
+    if has_old MAIA_FREEBSD_RELEASE && [ -n "$(old MAIA_FREEBSD_RELEASE)" ] \
+            && [ "$(old MAIA_FREEBSD_RELEASE)" != "$(get MAIA_FREEBSD_RELEASE)" ]; then
+        release_change="The images were of FreeBSD $(old MAIA_FREEBSD_RELEASE): the next build ($compose_cmd up -d --build) makes them anew, of FreeBSD $(images_release)."
+    fi
+fi
+
 if [ -n "$missing" ]; then
     say "maia-setup: these answers are needed and were not given:"
     for _name in $missing; do say "  $_name"; done
@@ -1460,6 +1507,11 @@ write_env() {
             echo "# compose.multihost.yaml publishes this host's ports for the other hosts."
         fi
         line COMPOSE_FILE
+    fi
+    if [ -n "$(get MAIA_FREEBSD_RELEASE)" ]; then
+        echo "# The FreeBSD release the images are of: this host's. A container runs on the"
+        echo "# host's kernel, which must be of the images' release or newer."
+        line MAIA_FREEBSD_RELEASE
     fi
     if [ "$trusted" = 1 ]; then
         echo "# This host's address for the other hosts, and who may connect to ports 10024"
@@ -1625,6 +1677,13 @@ part_names() {
 }
 summary() {
     echo "On this host: $(part_names)"
+    if [ "$freebsd" = 1 ]; then
+        if [ -n "$(get MAIA_FREEBSD_RELEASE)" ]; then
+            echo "Images: FreeBSD $(images_release), this host's release"
+        else
+            echo "Images: FreeBSD $(images_release)"
+        fi
+    fi
     if here database; then
         if [ "$generated_password" = 1 ]; then
             echo "Database: Maia's own, with a new password made up for it"
@@ -1910,6 +1969,7 @@ if [ "$changed" = 1 ]; then
     else
         say "Wrote $target"
     fi
+    [ -z "$release_change" ] || say "$release_change"
     if [ "$target" != "$env_link" ] && ! linked_already; then
         # The link takes the place of whatever .env was in the checkout; that
         # file's content is in the target or in a backup by now.
@@ -2022,6 +2082,11 @@ fi
     echo
     echo "What comes next:"
     _n=1
+    if [ -n "$release_note" ]; then
+        echo "  $_n. FreeBSD's release:"
+        printf '%s\n' "$release_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
+        _n=$((_n + 1))
+    fi
     case "$host_action" in
         show | skip)
             echo "  $_n. Prepare this host for $engine, as root:"
