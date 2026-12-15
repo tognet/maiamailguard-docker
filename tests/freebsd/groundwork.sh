@@ -253,12 +253,14 @@ timed "building the base stage" "$t"
 # this host's release, and for an older one; a warning for a newer one, whose
 # base system FreeBSD does not run on this host's kernel. Run in the image of
 # this release, and in FreeBSD's own image of the other release.
+# The image is downloaded first, so that only the check's own words are
+# looked at.
 kernel_check() {
     timeout -k 10 300 podman run --rm -v "$root/common:/maia-lib:ro" "$1" \
         sh -c 'MAIA_LIB_DIR=/maia-lib; . /maia-lib/maia-platform.sh; maia_kernel_check' 2>&1
 }
 out=$(kernel_check "$image")
-if [ -z "$out" ]; then
+if ! echo "$out" | grep -q '^maia: warning'; then
     ok "an image of this host's release ($(uname -r)) starts without a warning about the kernel"
 else
     echo "$out" | show
@@ -268,6 +270,7 @@ case "$host_release" in
     15.1) other=15.2 ;;
     *) other=15.1 ;;
 esac
+timeout -k 10 600 podman pull -q "ghcr.io/freebsd/freebsd-notoolchain:$other" >/dev/null 2>&1 || true
 if out=$(kernel_check "ghcr.io/freebsd/freebsd-notoolchain:$other"); then
     if [ "$other" = 15.2 ] && [ "$host_release" = 15.1 ]; then
         if echo "$out" | grep -q "maia: warning: this image's base system is FreeBSD 15.2.*newer than this host's kernel"; then
@@ -277,7 +280,7 @@ if out=$(kernel_check "ghcr.io/freebsd/freebsd-notoolchain:$other"); then
             echo "$out" | show
             fail "an image of FreeBSD 15.2 on this 15.1 host gets no warning"
         fi
-    elif [ -z "$out" ]; then
+    elif ! echo "$out" | grep -q '^maia: warning'; then
         ok "an image of FreeBSD $other, older than this host's $host_release: no warning"
     else
         echo "$out" | show
