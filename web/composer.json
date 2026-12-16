@@ -2,7 +2,7 @@
     "description": "The PEAR modules Maia Mailguard's web interface loads, for the maia-web image. composer.lock holds the exact version and Git commit of each; the image build installs from it.",
     "require": {
         "pear/auth_sasl": "1.2.0",
-        "pear/log": "1.13.3",
+        "pear/log": "1.14.6",
         "pear/net_pop3": "1.3.8",
         "pear/net_smtp": "1.12.2",
         "pear/net_socket": "1.2.2",

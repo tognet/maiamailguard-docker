@@ -9,7 +9,7 @@
  * /usr/share/maia/composer.lock, which names the exact version and Git commit
  * of each. This prints one line per module and one per file Maia loads:
  *
- *     module pear/log 1.13.3 21af0be11669
+ *     module pear/log 1.14.6 e136d31ff6d5
  *     file Log.php /usr/share/maia/vendor/pear/log/Log.php
  *
  * and checks that
