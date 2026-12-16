@@ -1,0 +1,87 @@
+#!/usr/bin/env php
+<?php
+/*
+ * maia-web-modules: which PEAR modules this image has, and are they the ones
+ * it was built to have?
+ *
+ * The modules Maia's web interface loads (Log, Pager, Net_SMTP, Net_Socket,
+ * Auth_SASL, Net_POP3 and PEAR.php itself) are installed by Composer from
+ * /usr/share/maia/composer.lock, which names the exact version and Git commit
+ * of each. This prints one line per module and one per file Maia loads:
+ *
+ *     module pear/log 1.13.3 21af0be11669
+ *     file Log.php /usr/share/maia/vendor/pear/log/Log.php
+ *
+ * and checks that
+ *   - PHP loaded Composer's loader before this script, as it must before
+ *     every page (auto_prepend_file, in the image's PHP settings);
+ *   - every module of the lock file is installed, at that version and commit;
+ *   - every file Maia loads is found on PHP's include path.
+ *
+ * Runs at image build, and on demand:
+ *     docker compose exec maia-web maia-web-modules
+ * Exit status 0 means all of that holds.
+ */
+
+$lock_file = '/usr/share/maia/composer.lock';
+$autoload = '/usr/share/maia/vendor/autoload.php';
+
+// The files Maia's pages, and the image's own tools, load from PHP's include
+// path. Net/IMAP.php and Mail/mimeDecode.php are the image's own (see the
+// Dockerfile); the rest come from the modules.
+$files = [
+    'PEAR.php', 'Log.php', 'Pager/Pager.php', 'Net/SMTP.php', 'Net/Socket.php',
+    'Auth/SASL.php', 'Net/POP3.php', 'Net/IMAP.php', 'Mail/mimeDecode.php',
+];
+
+$problems = [];
+
+if (!class_exists('Composer\InstalledVersions')) {
+    $setting = (string) ini_get('auto_prepend_file');
+    fwrite(STDERR, "maia-web-modules: PHP did not load $autoload before this script.\n"
+        . "  auto_prepend_file is " . ($setting === '' ? 'not set' : "'$setting'") . ".\n"
+        . "  The image sets it; a php.ini of your own that sets it too replaces the image's.\n");
+    exit(1);
+}
+
+$lock = json_decode((string) @file_get_contents($lock_file), true);
+if (!is_array($lock) || empty($lock['packages'])) {
+    fwrite(STDERR, "maia-web-modules: $lock_file cannot be read\n");
+    exit(1);
+}
+
+foreach ($lock['packages'] as $package) {
+    $name = $package['name'];
+    $want_version = ltrim($package['version'], 'v');
+    $want_commit = $package['source']['reference'] ?? '';
+    if (!\Composer\InstalledVersions::isInstalled($name)) {
+        $problems[] = "$name $want_version is in $lock_file and not installed";
+        continue;
+    }
+    $version = ltrim((string) \Composer\InstalledVersions::getPrettyVersion($name), 'v');
+    $commit = (string) \Composer\InstalledVersions::getReference($name);
+    echo "module $name $version " . substr($commit, 0, 12) . "\n";
+    if ($version !== $want_version) {
+        $problems[] = "$name is $version; $lock_file names $want_version";
+    }
+    if ($want_commit !== '' && $commit !== $want_commit) {
+        $problems[] = "$name is at commit $commit; $lock_file names $want_commit";
+    }
+}
+
+foreach ($files as $file) {
+    $path = stream_resolve_include_path($file);
+    if ($path === false) {
+        $problems[] = "$file, which Maia loads, is not on PHP's include path";
+        continue;
+    }
+    echo "file $file $path\n";
+}
+
+if ($problems) {
+    foreach ($problems as $problem) {
+        fwrite(STDERR, "maia-web-modules: $problem\n");
+    }
+    exit(1);
+}
+exit(0);

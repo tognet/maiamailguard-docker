@@ -370,6 +370,10 @@ Two more things that differ from what one might expect:
   `maia-mx`, which only receives. It goes through the outgoing mail server you
   name. Mail released from the quarantine does go back through `maia-mx`.
   [Outgoing mail](README.md#outgoing-mail)
+- **The PEAR modules Maia loads are installed by Composer,** from a lock file
+  that names each one's version and Git commit, and not by PEAR's installer,
+  which is discontinued. Both systems' images get the same files.
+  [The PEAR modules](README.md#the-pear-modules)
 
 ## On FreeBSD: Podman and the host
 

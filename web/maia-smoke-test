@@ -153,8 +153,9 @@ check('PEAR Log', function () {
 });
 check("Maia's logging (maia_log.php) on this PEAR Log", function () use ($root) {
     // Every page loads maia_log.php (through core.php). PEAR Log 1.14 types
-    // its parameters, and this file passes '' where 1.14 wants an array: a
-    // TypeError here is a TypeError on every page.
+    // its parameters, and a Maia source from before December 2026 passes ''
+    // where 1.14 wants an array: a TypeError here is a TypeError on every
+    // page. (web/composer.json says which Log the image has.)
     require_once 'Log.php';
     foreach (['logger', 'loglevel', 'debuglevel', 'debug_popup'] as $name) {
         unset($GLOBALS[$name]);
