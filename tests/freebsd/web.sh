@@ -349,6 +349,41 @@ else
     fail "admin/configtest.php could not be fetched"
 fi
 
+# The PEAR modules Maia loads: installed by Composer from web/composer.lock,
+# the same as in the Linux image, with no PEAR installer in the image.
+if modules=$(podman exec web maia-web-modules 2>&1); then
+    ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
+    echo "$modules" | grep '^module ' | show
+else
+    echo "$modules" | show
+    fail "maia-web-modules reports a problem with the PEAR modules (above)"
+fi
+if podman exec web cat /usr/share/maia/composer.lock | cmp -s - "$root/web/composer.lock"; then
+    ok "the image's lock file is this repository's web/composer.lock"
+else
+    fail "the image's /usr/share/maia/composer.lock is not this repository's web/composer.lock"
+fi
+if podman exec web sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
+    fail "the image has a PEAR installer: $(podman exec web sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
+else
+    ok "the image has no PEAR installer (pear, pecl)"
+fi
+if podman exec web sh -c 'pkg query %n | grep -i pear' >/dev/null 2>&1; then
+    fail "the image has PEAR packages of FreeBSD's: $(podman exec web sh -c 'pkg query %n | grep -i pear' | tr '\n' ' ')"
+else
+    ok "the image has none of FreeBSD's PEAR packages"
+fi
+# Under Apache: only Composer's loader, run before the page, knows the
+# versions, so a version in the page shows that it ran.
+rows=$(printf '%s\n' "${page:-}" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
+log_version=$(echo "$modules" | awk '$1 == "module" && $2 == "pear/log" { print $3 }')
+if [ -n "$log_version" ] && echo "$rows" | grep -q "^ *PEAR::Log OK : $log_version *\$"; then
+    ok "admin/configtest.php, run by Apache, names PEAR Log $log_version and the other modules' versions"
+else
+    fail "admin/configtest.php, run by Apache, does not name PEAR Log ${log_version:-(version unknown)}: Composer's loader did not run before the page"
+fi
+echo "$rows" | grep '^ *PEAR' | show
+
 # --- 6 ------------------------------------------------------------------------------------
 note "6. Logins"
 got=$(curl -s -o /dev/null -w '%{http_code}' \

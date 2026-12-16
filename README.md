@@ -1586,6 +1586,51 @@ What a build of your own can change:
 - **On FreeBSD, the package mirror** with `MAIA_FREEBSD_PKG_MIRROR`; see
   [On FreeBSD](#on-freebsd).
 
+#### The PEAR modules
+
+Maia's web interface loads a handful of PEAR modules: Log, Pager, Net_SMTP,
+Net_Socket, Auth_SASL, Net_POP3 and `PEAR.php` itself. PEAR's own installer
+and pear.php.net are no longer used to get them: PEAR is discontinued, and
+its site is an archive that is to close after 2027. The modules live on as
+Composer packages, in PEAR's repositories on GitHub, and the build installs
+them with [Composer](https://getcomposer.org/), the same way on Linux and on
+FreeBSD:
+
+- **`web/composer.json`** names the modules and their versions.
+- **`web/composer.lock`**, made from it, names the exact version and Git
+  commit of each module and of what the modules need in turn. The build
+  installs exactly that, and stops if the two files do not fit together.
+- **Composer itself** is one release, named in the `Dockerfile` and
+  `Containerfile.freebsd` with its checksum.
+
+The build fetches them from github.com only. Neither Composer nor a PEAR
+installer is in the finished image.
+
+To see what an image has:
+
+```sh
+docker compose exec maia-web maia-web-modules
+```
+
+It prints each module with its version and commit, and each file Maia loads
+with where PHP finds it, and says if anything differs from the lock file.
+Maia's own check of its installation, the page `admin/configtest.php` of the
+web interface, shows the versions too.
+
+To change a version, edit `web/composer.json`, then make the lock file anew
+on a machine that can reach packagist.org, with the Composer release the
+`Dockerfile` names, and commit both files:
+
+```sh
+cd web
+composer update --no-install --no-plugins --no-scripts
+```
+
+One thing to know when working in the container: PHP loads the modules
+through its `auto_prepend_file` setting, which `php -r '...'` does not read.
+Code given that way that needs a module starts with
+`require "/usr/share/maia/vendor/autoload.php";`.
+
 #### DCC
 
 DCC, the Distributed Checksum Clearinghouse, recognizes bulk mail much as
@@ -1878,6 +1923,10 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
+- the PEAR modules: the image has those of `web/composer.lock`, at the lock
+  file's versions and commits, every file Maia loads is found, no PEAR
+  installer is in the image, and the configuration test page, run by Apache,
+  names the modules' versions;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered

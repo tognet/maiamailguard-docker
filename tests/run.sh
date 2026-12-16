@@ -672,9 +672,24 @@ for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/sm
     esac
 done
 
+# The PEAR modules are Composer's (web/composer.lock), not in PEAR's registry.
+# A Maia source whose configtest.php still asks the registry calls them
+# missing, though every page works: its PEAR rows are left out then.
+configtest_knows_composer=1
+docker exec "$web" grep -q 'Composer.InstalledVersions' /var/www/maia/admin/configtest.php || configtest_knows_composer=0
+text="" rows=""
 if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     text=$(printf '%s\n' "$page" | sed -e 's/<\/tr>/\n/g' | sed -e 's/<[^>]*>/ /g' -e 's/[[:space:]]\+/ /g')
-    if grep 'FAILED' <<<"$text" | sed 's/^/       /' | grep .; then
+    # One line per row of the page's table: " NAME STATUS : what it found".
+    rows=$(printf '%s\n' "$page" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
+    if [ "$configtest_knows_composer" = 1 ]; then
+        failed_rows=$(grep 'FAILED' <<<"$rows" || true)
+    else
+        failed_rows=$(grep 'FAILED' <<<"$rows" | grep -v '^ *PEAR' || true)
+        skipped "this Maia source's admin/configtest.php looks for the PEAR modules in PEAR's registry, which the image does not have: its PEAR rows are not judged"
+    fi
+    if [ -n "$failed_rows" ]; then
+        sed 's/^/       /' <<<"$failed_rows"
         fail "admin/configtest.php reports failures (above)"
     else
         ok "admin/configtest.php reports no failures"
@@ -688,6 +703,40 @@ if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     fi
 else
     fail "admin/configtest.php could not be fetched"
+fi
+
+# The PEAR modules Maia loads: installed by Composer from web/composer.lock,
+# with no PEAR installer in the image.
+if modules=$(docker exec "$web" maia-web-modules 2>&1); then
+    ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
+    grep '^module ' <<<"$modules" | sed 's/^/       /'
+else
+    sed 's/^/       /' <<<"$modules"
+    fail "maia-web-modules reports a problem with the PEAR modules (above)"
+fi
+if docker exec "$web" cat /usr/share/maia/composer.lock | cmp -s - "$root/web/composer.lock"; then
+    ok "the image's lock file is this repository's web/composer.lock"
+else
+    fail "the image's /usr/share/maia/composer.lock is not this repository's web/composer.lock"
+fi
+if docker exec "$web" sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
+    fail "the image has a PEAR installer: $(docker exec "$web" sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
+else
+    ok "the image has no PEAR installer (pear, pecl)"
+fi
+# Under Apache: only Composer's loader, run before the page, knows the
+# versions, so a version in the page shows that it ran.
+log_version=$(awk '$1 == "module" && $2 == "pear/log" { print $3 }' <<<"$modules")
+if [ "$configtest_knows_composer" = 1 ]; then
+    if [ -n "$log_version" ] && grep -q "^ *PEAR::Log OK : $log_version *\$" <<<"$rows"; then
+        ok "admin/configtest.php, run by Apache, names PEAR Log $log_version and the other modules' versions"
+        grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
+    else
+        grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
+        fail "admin/configtest.php, run by Apache, does not name PEAR Log ${log_version:-(version unknown)}: Composer's loader did not run before the page"
+    fi
+else
+    skipped "this Maia source's admin/configtest.php does not read the modules' versions from Composer"
 fi
 
 # A login with a wrong password goes through the database code.

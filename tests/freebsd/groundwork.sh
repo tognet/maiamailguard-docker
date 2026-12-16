@@ -223,8 +223,8 @@ cp "$work/pf.conf.saved" /etc/pf.conf
 pfctl -f /etc/pf.conf >/dev/null 2>&1
 
 # --- 2 ------------------------------------------------------------------------------------
-note "2. The same Maia source as the Dockerfile"
-for arg in MAIA_REPO MAIA_REF MIMEDECODE_FIX_REF MIMEDECODE_FIX_SHA256; do
+note "2. The same Maia source, and the same Composer, as the Dockerfile"
+for arg in MAIA_REPO MAIA_REF MIMEDECODE_FIX_REF MIMEDECODE_FIX_SHA256 COMPOSER_VERSION COMPOSER_SHA256; do
     linux=$(grep "^ARG $arg=" "$root/Dockerfile")
     freebsd=$(grep "^ARG $arg=" "$root/Containerfile.freebsd")
     if [ -n "$linux" ] && [ "$linux" = "$freebsd" ]; then

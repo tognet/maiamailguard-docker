@@ -3,7 +3,8 @@
 #   base          Debian, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
 #   ├─ maia-mx       inbound mail server: Postfix, driven by Maia's domain list
-#   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
+#   ├─ maia-web      web interface: Apache + PHP (packages.sury.org), with the
+#   │                PEAR modules Maia loads installed by Composer
 #   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
 #      └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
@@ -29,7 +30,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=e0e6e73aff9ceb0d8ef198d3f09efa6b9448c8ed
+ARG MAIA_REF=29f05916506ecc32e7313d4299355a8095819f0d
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -53,6 +54,13 @@ ARG MAIA_CLAMAV_RAR=1
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
 
+# Composer, which installs the PEAR modules the web interface loads (the
+# web-modules stage): its release, and the SHA-256 of that release's
+# composer.phar. github.com/composer/composer/releases and getcomposer.org
+# publish the same file. Change the two together.
+ARG COMPOSER_VERSION=2.11.4
+ARG COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
+
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
 # ---------------------------------------------------------------------------
@@ -61,8 +69,10 @@ FROM debian:${DEBIAN_TAG} AS source
 ARG MAIA_REPO
 ARG MAIA_REF
 
-# PHP 8 replacement for PEAR Mail_mimeDecode, the same file upstream's
-# fixup-Mail_mimeDecode.sh installs, pinned to a commit and checksum.
+# Mail/mimeDecode.php as Maia needs it under PHP 8: the file upstream's
+# fixup-Mail_mimeDecode.sh puts in place of PEAR Mail_mimeDecode's, pinned to
+# a commit and checksum. It is the whole of that module, and needs PEAR.php
+# only.
 ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
 ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
 
@@ -80,6 +90,49 @@ RUN set -eux; \
     curl -fsSL -o /out/mimeDecode.php \
         "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
     echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
+
+# ---------------------------------------------------------------------------
+# web-modules: the PEAR modules the web interface loads, installed by Composer
+# (only /out leaves this stage, for maia-web)
+# ---------------------------------------------------------------------------
+# PEAR's own installer and pear.php.net are not used: PEAR is discontinued,
+# and its site is an archive that is to close after 2027. The modules live on
+# as Composer packages, in PEAR's repositories on GitHub.
+#
+# web/composer.json names the modules and their versions; web/composer.lock,
+# made from it, names the exact version and Git commit of each, and of what
+# they need in turn (PEAR.php comes with pear/pear-core-minimal). The build
+# installs what the lock file says, and stops if the two files do not fit
+# together. It contacts github.com only.
+#
+# To change a version: edit web/composer.json, then make the lock file anew
+# where Packagist can be reached, with the Composer release named above:
+#   cd web && composer update --no-install --no-plugins --no-scripts
+# and commit both files.
+#
+# PEAR's Net_IMAP is not among them: web/Net_IMAP.php is installed at the path
+# Maia loads (Net/IMAP.php) in its place. Nor is Mail_Mime, which Maia does
+# not load.
+FROM debian:${DEBIAN_TAG} AS web-modules
+
+ARG COMPOSER_VERSION
+ARG COMPOSER_SHA256
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Debian's own PHP runs Composer here. What it installs is plain PHP files,
+# the same for whichever PHP the web interface gets.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git php-cli \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY web/composer.json web/composer.lock web/install-modules.sh /build/
+
+RUN set -eux; \
+    curl -fsSL -o /tmp/composer.phar \
+        "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"; \
+    echo "${COMPOSER_SHA256}  /tmp/composer.phar" | sha256sum -c -; \
+    php /tmp/composer.phar --no-plugins --version; \
+    sh /build/install-modules.sh /tmp/composer.phar /build /out
 
 # ---------------------------------------------------------------------------
 # base: what every Maia image shares
@@ -258,32 +311,29 @@ RUN set -eux; \
         "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
         "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
         "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
-        php-pear smarty3 \
+        smarty3 \
         # PHP's mcrypt extension: the web interface decrypts mail that maiad
         # stored encrypted (MAIA_KEY_FILE) with it.
         "$mcrypt"; \
     rm -rf /var/lib/apt/lists/*; \
-    # php-pear and smarty3 may pull in another PHP version's command line; make
-    # "php" the chosen version, and prove it.
+    # smarty3 may pull in another PHP version's command line; make "php" the
+    # chosen version, and prove it.
     update-alternatives --set php "/usr/bin/php${PHP_VERSION}"; \
     test "$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')" = "${PHP_VERSION}"; \
     php -v; \
     [ -e /usr/share/php/Smarty ] || ln -s /usr/share/php/smarty3 /usr/share/php/Smarty; \
     test -f /usr/share/php/Smarty/Smarty.class.php
 
-# PEAR modules, as in the upstream installer. pear's exit status is not a reliable
-# success signal, so the result is checked by resolving the files Maia includes.
-# Log stays at 1.13.3: from 1.14 its parameters are typed, and Maia's
-# maia_log.php passes '' where 1.14 wants an array (maia-smoke-test checks it).
-# PEAR's Net_IMAP is deliberately not installed: web/Net_IMAP.php is installed at
-# the path Maia loads (Net/IMAP.php) in its place.
-RUN set -ux; \
-    pear channel-update pear.php.net; \
-    pear install Mail_Mime Mail_mimeDecode Pager Net_Socket Net_SMTP Net_POP3 Auth_SASL Log-1.13.3; \
-    rm -rf /tmp/pear; \
-    php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
-
-COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+# The PEAR modules Maia loads, from the web-modules stage, with the lock file
+# they were installed from. PHP loads Composer's loader before every page and
+# every script (web/php-maia-modules.ini, linked into PHP's settings below);
+# that puts them on the include path, and lets admin/configtest.php and
+# maia-web-modules name their versions.
+COPY --from=web-modules /out/ /usr/share/maia/
+COPY web/php-maia-modules.ini /etc/php/maia-modules.ini
+# Mail/mimeDecode.php (see the source stage), where PHP looks for its
+# libraries.
+COPY --from=source /out/mimeDecode.php /usr/share/php/Mail/mimeDecode.php
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
@@ -296,7 +346,8 @@ COPY web/apache-maia-site.conf /etc/apache2/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
-     web/maia-create-admin web/maia-mail-check web/maia-web-tls /usr/local/bin/
+     web/maia-create-admin web/maia-mail-check web/maia-web-tls web/maia-web-modules \
+     /usr/local/bin/
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
@@ -307,16 +358,18 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
-               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls; \
+               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls \
+               /usr/local/bin/maia-web-modules; \
     for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
     done; \
     php -l /usr/share/maia/local/web/config.local.php; \
     \
-    install -m 0644 /tmp/mimeDecode.php \
-        "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
-    rm /tmp/mimeDecode.php; \
+    chmod 0644 /etc/php/maia-modules.ini /usr/share/php/Mail/mimeDecode.php \
+               /usr/share/php/Net/IMAP.php; \
+    # No PEAR installer is in the image.
+    if command -v pear || command -v pecl; then exit 1; fi; \
     \
     rm -f /var/www/html/index.html; \
     cd /var/www/maia; \
@@ -337,6 +390,9 @@ RUN set -eux; \
     install -d -o www-data -g www-data -m 0750 /var/www/cache /var/lib/maia-sessions; \
     \
     ln -s /etc/php/maia.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/90-maia.ini"; \
+    # Composer's loader, for Apache's PHP and the command line alike.
+    ln -s /etc/php/maia-modules.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/80-maia-modules.ini"; \
+    ln -s /etc/php/maia-modules.ini "/etc/php/${PHP_VERSION}/cli/conf.d/80-maia-modules.ini"; \
     # Your own php.ini, if any, is copied here at container start; read last.
     : >/etc/php/maia-local.ini; \
     ln -s /etc/php/maia-local.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/99-maia-local.ini"; \
@@ -360,7 +416,10 @@ RUN set -eux; \
     \
     # Fail the build now rather than at run time if something is missing.
     php -l config.php; \
-    php -r 'require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
+    # The modules are the lock file's, and every file Maia loads is found.
+    maia-web-modules | sed 's/^/package: /'; \
+    maia-web-modules >/dev/null; \
+    php -r 'require "/usr/share/maia/vendor/autoload.php"; require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
     for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml; do \
         php -m | grep -qix "${mod}"; \
     done; \
