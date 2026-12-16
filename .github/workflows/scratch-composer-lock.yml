@@ -1,0 +1,70 @@
+# Temporary, for the composer-pear branch only: resolves web/composer.json
+# against Packagist and prints the lock file, which the development workspace
+# cannot reach. Removed before the pull request is ready.
+name: scratch-composer-lock
+
+on:
+  push:
+    branches: [composer-pear]
+    paths: ['web/composer.json', '.github/workflows/scratch-composer-lock.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      COMPOSER_VERSION: "2.11.4"
+      COMPOSER_NO_INTERACTION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Composer itself, from both places it is published
+        run: |
+          set -eux
+          curl -fsSL -o /tmp/composer-github.phar "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"
+          curl -fsSL -o /tmp/composer-site.phar "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar"
+          curl -fsSL "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar.sha256sum" || true
+          sha256sum /tmp/composer-github.phar /tmp/composer-site.phar
+          cmp /tmp/composer-github.phar /tmp/composer-site.phar
+          curl -fsSL https://getcomposer.org/versions | head -c 600 || true
+          php -v
+          php /tmp/composer-github.phar --version
+      - name: Is Net_POP3 on Packagist?
+        run: |
+          for p in pear/net_pop3 pear/log pear/pager; do
+            printf '%s: ' "$p"
+            curl -sS -o /tmp/p.json -w '%{http_code}\n' "https://repo.packagist.org/p2/$p.json"
+            python3 -c 'import json,sys; d=json.load(open("/tmp/p.json")); print("   versions:", [v["version"] for v in list(d["packages"].values())[0]][:12])' || true
+          done
+      - name: Lock with the pinned versions
+        working-directory: web
+        run: |
+          set -eux
+          php /tmp/composer-github.phar update --no-install --no-plugins --no-scripts --no-progress
+          php /tmp/composer-github.phar validate --no-check-publish || true
+          php /tmp/composer-github.phar show --locked
+          php /tmp/composer-github.phar audit --locked || true
+          echo "=====LOCK-BEGIN====="
+          base64 -w 76 composer.lock
+          echo "=====LOCK-END====="
+      - name: Install from that lock, by Git
+        working-directory: web
+        run: |
+          set -eux
+          php /tmp/composer-github.phar install --no-dev --prefer-source --no-plugins --no-scripts --no-progress
+          find vendor -name .git -prune -exec rm -rf {} +
+          du -sh vendor
+          cat vendor/composer/include_paths.php
+      - name: Lock with Log 1.14, for the later comparison
+        working-directory: web
+        run: |
+          set -eux
+          rm -rf vendor composer.lock
+          sed -i 's|"pear/log": "1.13.3"|"pear/log": "^1.14"|' composer.json
+          php /tmp/composer-github.phar update --no-install --no-plugins --no-scripts --no-progress
+          php /tmp/composer-github.phar show --locked
+          echo "=====LOCK114-BEGIN====="
+          base64 -w 76 composer.lock
+          echo "=====LOCK114-END====="
