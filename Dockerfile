@@ -113,6 +113,10 @@ RUN set -eux; \
 # PEAR's Net_IMAP is not among them: web/Net_IMAP.php is installed at the path
 # Maia loads (Net/IMAP.php) in its place. Nor is Mail_Mime, which Maia does
 # not load.
+#
+# Log is 1.14, the series that still gets fixes. It types its parameters, and
+# Maia's maia_log.php fits them since 16 December 2026: an older Maia source
+# stops the build at maia-smoke-test (the README says what to do then).
 FROM debian:${DEBIAN_TAG} AS web-modules
 
 ARG COMPOSER_VERSION

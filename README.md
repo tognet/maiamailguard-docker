@@ -1696,6 +1696,13 @@ only when they are in `.env`; without them nothing changes.
   ```
 
 - With plain `docker build`, pass the same two as `--build-arg`.
+- A Maia source from before 16 December 2026 does not build as it is. The
+  images have PEAR Log 1.14, and Maia's `maia_log.php` fits it only since
+  that day, in the tognet fork and in einheit's repository alike. The build
+  of `maia-web` stops at its smoke test, at "Maia's logging (maia_log.php) on
+  this PEAR Log". For such a source, set `pear/log` back to `1.13.3` in
+  `web/composer.json` and make the lock file anew; see
+  [The PEAR modules](#the-pear-modules).
 
 ## 4. Reference
 
