@@ -1140,6 +1140,16 @@ and Maia creates their account at that first login. The first account to log
 in at `login.php?super=register` becomes the administrator, as upstream
 describes.
 
+Over IMAP, the password goes to the mail server encrypted whenever the server
+offers that: with `MAIA_IMAP_HOST=ssl://host` from the first byte, and with a
+plain host name through STARTTLS, with the server's certificate checked. A
+server that offers no STARTTLS gets the password as it is, as Maia has always
+done with PEAR's Net_IMAP. That is meant for a mail server on the same host
+or a network of your own. Where the connection crosses a network you do not
+control, use `ssl://host`, or set `MAIA_IMAP_ALLOW_PLAINTEXT=0`, which
+refuses to log in at a server without STARTTLS: someone in the path could
+otherwise hide the server's offer of STARTTLS and read the password.
+
 Where Maia keeps passwords of its own (`MAIA_AUTH_METHOD=internal`),
 `maia-create-admin`, in the maia-web image, creates the first administrator
 and prints the password once:
@@ -1606,9 +1616,9 @@ list, in `files/composer`, and Maia's own installers use the same files:
 - **Maia's own packages** are in that folder too: `Mail/mimeDecode.php` as
   PHP 8 needs it, and the IMAP client that checks logins with a mail
   server, in place of PEAR's Net_IMAP. The client began in this repository.
-  Maia's copy would, by itself, send a password to a mail server that
-  offers no STARTTLS, as PEAR's did; the images tell it not to
-  (`MAIA_IMAP_ALLOW_PLAINTEXT`, in [Settings by container](#settings-by-container)).
+  Like PEAR's, it sends the password as it is to a mail server that offers
+  no STARTTLS; see
+  [Logging in, and the first administrator](#logging-in-and-the-first-administrator).
 
 Composer itself is one release, named in the `Dockerfile` and
 `Containerfile.freebsd` with its checksum, the release Maia's installers use
@@ -1804,7 +1814,7 @@ Also:
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
 | `MAIA_IMAP_TLS_VERIFY` | `1` | `0` accepts any certificate from the mail server. Otherwise it is checked, with its host name |
-| `MAIA_IMAP_ALLOW_PLAINTEXT` | `0` | `1` sends the password to a mail server that offers no STARTTLS, unencrypted. Otherwise such a login is refused and the password is not sent |
+| `MAIA_IMAP_ALLOW_PLAINTEXT` | `1` | A mail server that offers no STARTTLS gets the password unencrypted. `0` refuses such a login, and sends no password |
 | `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TIMEOUT` | | The CA to trust, the name expected in the certificate if it differs from the host, and how long to wait (30 seconds) |
 | `MAIA_POP3_HOST`, `MAIA_POP3_PORT` | | `ssl://host` for POP3S |
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
@@ -1936,7 +1946,8 @@ fresh database and exercises the images against it:
   settings and a `local.cf` holding one rule, which must fire;
 - logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
   the start, and over POP3; and a mail server that offers no STARTTLS,
-  which gets no password unless the setting allows it;
+  which logs the mailbox in, and gets no password once the setting
+  refuses it;
 - the PEAR modules: the image has those of Maia's lock file, at its versions
   and commits, every file Maia loads is found, no PEAR installer is in the
   image, and the configuration test page, run by Apache, finds them in

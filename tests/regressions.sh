@@ -2278,12 +2278,11 @@ DOCKERFILE
         else
             fail "a wrong password logs in over POP3"
         fi
-        # A mail server that offers no STARTTLS. The images send no password
-        # over a connection that is not encrypted: web/config.php sets
-        # $auth_imap_allow_plaintext to false (MAIA_IMAP_ALLOW_PLAINTEXT),
-        # whatever the IMAP client's own default is; Maia's client, by
-        # itself, sends it as PEAR's Net_IMAP did. So the login is refused
-        # and the server sees no attempt, until the setting allows it.
+        # A mail server that offers no STARTTLS gets the password as it is,
+        # as with PEAR's Net_IMAP, and the mailbox logs in. With
+        # $auth_imap_allow_plaintext false (MAIA_IMAP_ALLOW_PLAINTEXT=0, in
+        # web/config.php), the login is refused and the server sees no
+        # attempt at all.
         cat >"$imap_dir/dovecot-plain.conf" <<'CONF'
 protocols = imap
 listen = *
@@ -2304,32 +2303,57 @@ first_valid_gid = 1
 mail_location = maildir:/tmp/mail/%u
 CONF
         chmod a+r "$imap_dir/dovecot-plain.conf"
-        docker run -d --name "$imap_plain" --network "$net" --network-alias imap-plain.test \
-            -v "$imap_dir/dovecot-plain.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
-            "$dovecot_image" >/dev/null
+        # a fresh server each time, so that its log is one login's
+        plain_imap_start() {
+            docker rm -f -v "$imap_plain" >/dev/null 2>&1 || true
+            docker run -d --name "$imap_plain" --network "$net" --network-alias imap-plain.test \
+                -v "$imap_dir/dovecot-plain.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
+                "$dovecot_image" >/dev/null
+        }
+        # plain_imap_log PATTERN: the server's log, once it has PATTERN in it
+        # (or after five seconds)
+        plain_imap_log() {
+            local attempt log=""
+            for attempt in $(seq 1 10); do
+                log=$(docker logs "$imap_plain" 2>&1)
+                if grep -q -e "$1" <<<"$log"; then break; fi
+                sleep 0.5
+            done
+            printf '%s\n' "$log"
+        }
         plain_server="\$auth_method = 'imap'; \$auth_imap_host = 'imap-plain.test'; \$auth_imap_port = 143;"
+        plain_imap_start
         where=$(web_login_as mailbox@example.com mailbox-password "$plain_server")
-        plain_log=""
-        for attempt in $(seq 1 10); do
-            plain_log=$(docker logs "$imap_plain" 2>&1)
-            if grep -q 'no auth attempts' <<<"$plain_log"; then break; fi
-            sleep 0.5
-        done
-        if ! grep -q 'index\.php' <<<"$where" && grep -q 'no auth attempts' <<<"$plain_log" \
-                && ! grep -q -e 'Login: user=' -e 'auth failed' <<<"$plain_log"; then
-            ok "a mail server that offers no STARTTLS is not given the password: the login is refused, and the server saw no attempt"
+        plain_log=$(plain_imap_log 'Login: user=')
+        if grep -q 'index\.php' <<<"$where" && grep -q 'Login: user=<mailbox' <<<"$plain_log"; then
+            ok "a mail server that offers no STARTTLS gets the password as it is, and the mailbox logs in"
         else
-            fail "a mail server without STARTTLS, by default: sent to '${where:-nowhere}'; the server's log:"
+            fail "a mail server without STARTTLS: sent to '${where:-nowhere}'; the server's log:"
             tail -n 6 <<<"$plain_log"
             docker logs "$web_auth" 2>&1 | tail -n 5
         fi
-        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server \$auth_imap_allow_plaintext = true;")
-        if grep -q 'index\.php' <<<"$where"; then
-            ok "with \$auth_imap_allow_plaintext, the same server logs the mailbox in"
+        plain_imap_start
+        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server \$auth_imap_allow_plaintext = false;")
+        plain_log=$(plain_imap_log 'no auth attempts')
+        if ! grep -q 'index\.php' <<<"$where" && grep -q 'no auth attempts' <<<"$plain_log" \
+                && ! grep -q -e 'Login: user=' -e 'auth failed' <<<"$plain_log"; then
+            ok "with \$auth_imap_allow_plaintext false, that server is not given the password: the login is refused, and the server saw no attempt"
         else
-            fail "a mail server without STARTTLS, with \$auth_imap_allow_plaintext: sent to '${where:-nowhere}'"
+            fail "a mail server without STARTTLS, with \$auth_imap_allow_plaintext false: sent to '${where:-nowhere}'; the server's log:"
+            tail -n 6 <<<"$plain_log"
             docker logs "$web_auth" 2>&1 | tail -n 5
-            docker logs "$imap_plain" 2>&1 | tail -n 5
+        fi
+        # MAIA_IMAP_ALLOW_PLAINTEXT is that setting: on unless it says 0.
+        # (Asked of the suite's own maia-web, whose settings file sets nothing.)
+        plain_setting() {
+            docker exec "$@" -w /var/www/maia "$web" php -r \
+                'require "config.php"; echo $auth_imap_allow_plaintext ? "allowed" : "refused";' 2>&1 | tail -n 1
+        }
+        if [ "$(plain_setting)" = allowed ] && [ "$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=0)" = refused ] \
+                && [ "$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=1)" = allowed ]; then
+            ok "MAIA_IMAP_ALLOW_PLAINTEXT=0 refuses such a login; without it, and with 1, it is allowed"
+        else
+            fail "MAIA_IMAP_ALLOW_PLAINTEXT: '$(plain_setting)' without it (allowed expected), '$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=0)' with 0 (refused expected), '$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=1)' with 1 (allowed expected)"
         fi
         docker rm -f -v "$imap_plain" >/dev/null 2>&1 || true
         # An account made at its first login has no statistics row yet. The
