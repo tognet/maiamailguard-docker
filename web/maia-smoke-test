@@ -42,6 +42,11 @@ ini_set('log_errors', '0');
 
 $root     = rtrim(getenv('MAIA_ROOT') ?: '/var/www/maia', '/');
 $purifier = rtrim(getenv('MAIA_PURIFIER') ?: '/var/htmlpurifier', '/');
+// The PEAR modules, as Maia's own pages get them: core.php loads this before
+// anything else.
+if (is_file("$root/autoload.php")) {
+    require_once "$root/autoload.php";
+}
 $tmp      = sys_get_temp_dir() . '/maia-smoke-' . getmypid();
 @mkdir($tmp, 0700, true);
 
@@ -155,7 +160,7 @@ check("Maia's logging (maia_log.php) on this PEAR Log", function () use ($root) 
     // Every page loads maia_log.php (through core.php). PEAR Log 1.14 types
     // its parameters, and a Maia source from before December 2026 passes ''
     // where 1.14 wants an array: a TypeError here is a TypeError on every
-    // page. (web/composer.json says which Log the image has.)
+    // page. (maia-web-modules says which Log the image has.)
     require_once 'Log.php';
     foreach (['logger', 'loglevel', 'debuglevel', 'debug_popup'] as $name) {
         unset($GLOBALS[$name]);

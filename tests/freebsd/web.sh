@@ -349,8 +349,9 @@ else
     fail "admin/configtest.php could not be fetched"
 fi
 
-# The PEAR modules Maia loads: installed by Composer from web/composer.lock,
-# the same as in the Linux image, with no PEAR installer in the image.
+# The PEAR modules Maia loads: installed by Composer from the lock file in
+# Maia's source (files/composer), the same as in the Linux image, with no
+# PEAR installer in the image.
 if modules=$(podman exec web maia-web-modules 2>&1); then
     ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
     echo "$modules" | grep '^module ' | show
@@ -358,10 +359,12 @@ else
     echo "$modules" | show
     fail "maia-web-modules reports a problem with the PEAR modules (above)"
 fi
-if podman exec web cat /usr/share/maia/composer.lock | cmp -s - "$root/web/composer.lock"; then
-    ok "the image's lock file is this repository's web/composer.lock"
+# Nothing of PHP's settings loads them: Maia does, in core.php.
+prepend=$(podman exec web php -r 'echo ini_get("auto_prepend_file");' 2>&1)
+if [ -z "$prepend" ]; then
+    ok "PHP's auto_prepend_file is not set: Maia loads the modules itself"
 else
-    fail "the image's /usr/share/maia/composer.lock is not this repository's web/composer.lock"
+    fail "PHP's auto_prepend_file is set: $prepend"
 fi
 if podman exec web sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
     fail "the image has a PEAR installer: $(podman exec web sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
@@ -373,14 +376,15 @@ if podman exec web sh -c 'pkg query %n | grep -i pear' >/dev/null 2>&1; then
 else
     ok "the image has none of FreeBSD's PEAR packages"
 fi
-# Under Apache: only Composer's loader, run before the page, knows the
-# versions, so a version in the page shows that it ran.
+# Under Apache: the page says where it finds the modules, and names versions
+# that only Composer's loader knows.
 rows=$(printf '%s\n' "${page:-}" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
 log_version=$(echo "$modules" | awk '$1 == "module" && $2 == "pear/log" { print $3 }')
-if [ -n "$log_version" ] && echo "$rows" | grep -q "^ *PEAR::Log OK : $log_version *\$"; then
-    ok "admin/configtest.php, run by Apache, names PEAR Log $log_version and the other modules' versions"
+if echo "$rows" | grep -q '^ *PEAR modules from OK : Composer, in /usr/share/maia/vendor *$' \
+        && [ -n "$log_version" ] && echo "$rows" | grep -q "^ *PEAR::Log OK : $log_version *\$"; then
+    ok "admin/configtest.php, run by Apache, finds the modules in Composer's folder and names PEAR Log $log_version and the others' versions"
 else
-    fail "admin/configtest.php, run by Apache, does not name PEAR Log ${log_version:-(version unknown)}: Composer's loader did not run before the page"
+    fail "admin/configtest.php, run by Apache, does not find the modules in /usr/share/maia/vendor, or does not name PEAR Log ${log_version:-(version unknown)}"
 fi
 echo "$rows" | grep '^ *PEAR' | show
 

@@ -6,7 +6,8 @@
 # the image takes: vendor/, composer.json and composer.lock.
 #
 #   COMPOSER.PHAR  Composer, already checked against its checksum
-#   PROJECT        the folder holding composer.json and composer.lock
+#   PROJECT        a copy of files/composer from Maia's source: composer.json,
+#                  composer.lock, and the packages Maia holds itself
 #   OUT            where the result goes
 #
 # The same script builds the Linux and the FreeBSD image, so both get the
@@ -17,9 +18,7 @@ composer=$1
 project=$2
 out=$3
 
-# No questions, no plugins or scripts of the packages, and no call to
-# Packagist: with a lock file Composer needs none, and its report of what was
-# installed is switched off in composer.json (notify-on-install).
+# No questions, no plugins or scripts of the packages.
 export COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_NO_INTERACTION=1 COMPOSER_NO_AUDIT=1
 export COMPOSER_HOME=/tmp/maia-composer-home
 

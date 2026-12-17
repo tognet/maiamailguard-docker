@@ -50,11 +50,6 @@ if [ -n "$php_local" ] && maia_has_settings "$php_local"; then
     fi
     install -m 0644 "$php_local" "$php_copy"
     echo "maia: using your PHP settings, $(maia_host_path "$php_local")" >&2
-    # The image's own auto_prepend_file loads the PEAR modules Maia needs
-    # (web/php-maia-modules.ini); yours, read later, replaces it.
-    if php -n -r 'exit(array_key_exists("auto_prepend_file", (array) parse_ini_file($argv[1], false, INI_SCANNER_RAW)) ? 0 : 1);' "$php_local"; then
-        echo "maia: warning: $(maia_host_path "$php_local") sets auto_prepend_file, which the image uses to load the PEAR modules Maia needs. The file yours names must load /usr/share/maia/vendor/autoload.php itself, or no page of the web interface works." >&2
-    fi
 fi
 
 # Mail templates: Maia's own, with yours on top.

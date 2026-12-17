@@ -1589,22 +1589,27 @@ What a build of your own can change:
 #### The PEAR modules
 
 Maia's web interface loads a handful of PEAR modules: Log, Pager, Net_SMTP,
-Net_Socket, Auth_SASL, Net_POP3 and `PEAR.php` itself. PEAR's own installer
-and pear.php.net are no longer used to get them: PEAR is discontinued, and
-its site is an archive that is to close after 2027. The modules live on as
-Composer packages, in PEAR's repositories on GitHub, and the build installs
-them with [Composer](https://getcomposer.org/), the same way on Linux and on
-FreeBSD:
+Net_Socket, Auth_SASL, Net_POP3, Mail_mimeDecode and `PEAR.php` itself.
+PEAR's own installer and pear.php.net are no longer used to get them: PEAR
+is discontinued, and its site is an archive that is to close after 2027. The
+modules live on as Composer packages, in PEAR's repositories on GitHub, and
+the build installs them with [Composer](https://getcomposer.org/), the same
+way on Linux and on FreeBSD.
 
-- **`web/composer.json`** names the modules and their versions.
-- **`web/composer.lock`**, made from it, names the exact version and Git
-  commit of each module and of what the modules need in turn. The build
-  installs exactly that, and stops if the two files do not fit together.
-- **Composer itself** is one release, named in the `Dockerfile` and
-  `Containerfile.freebsd` with its checksum.
+Which modules, and at which versions, is Maia's to say. Its source holds the
+list, in `files/composer`, and Maia's own installers use the same files:
 
-The build fetches them from github.com only. Neither Composer nor a PEAR
-installer is in the finished image.
+- **`composer.json`** names the modules and their versions.
+- **`composer.lock`**, made from it, names the exact version and Git commit
+  of each module and of what the modules need in turn. The build installs
+  exactly that, and stops if the two files do not fit together.
+- **Maia's own packages** are in that folder too, for what PEAR's
+  repositories do not have in a form PHP 8 can use.
+
+Composer itself is one release, named in the `Dockerfile` and
+`Containerfile.freebsd` with its checksum, the release Maia's installers use
+as well. The build fetches the modules from github.com only. Neither
+Composer nor a PEAR installer is in the finished image.
 
 To see what an image has:
 
@@ -1615,21 +1620,16 @@ docker compose exec maia-web maia-web-modules
 It prints each module with its version and commit, and each file Maia loads
 with where PHP finds it, and says if anything differs from the lock file.
 Maia's own check of its installation, the page `admin/configtest.php` of the
-web interface, shows the versions too.
+web interface, shows the versions too, and where the modules come from.
 
-To change a version, edit `web/composer.json`, then make the lock file anew
-on a machine that can reach packagist.org, with the Composer release the
-`Dockerfile` names, and commit both files:
+A version is changed in Maia's source, where `files/composer/README.txt`
+says how, and reaches the images when they are
+[built from that commit](#building-from-a-fork-or-another-commit).
 
-```sh
-cd web
-composer update --no-install --no-plugins --no-scripts
-```
-
-One thing to know when working in the container: PHP loads the modules
-through its `auto_prepend_file` setting, which `php -r '...'` does not read.
-Code given that way that needs a module starts with
-`require "/usr/share/maia/vendor/autoload.php";`.
+Maia's pages load the modules themselves: `core.php` loads `autoload.php`
+before anything else. Code of your own that needs one without loading
+`core.php`, such as a `php -r '...'` in the container, starts with
+`require "/var/www/maia/autoload.php";`.
 
 #### DCC
 
@@ -1696,13 +1696,11 @@ only when they are in `.env`; without them nothing changes.
   ```
 
 - With plain `docker build`, pass the same two as `--build-arg`.
-- A Maia source from before 16 December 2026 does not build as it is. The
-  images have PEAR Log 1.14, and Maia's `maia_log.php` fits it only since
-  that day, in the tognet fork and in einheit's repository alike. The build
-  of `maia-web` stops at its smoke test, at "Maia's logging (maia_log.php) on
-  this PEAR Log". For such a source, set `pear/log` back to `1.13.3` in
-  `web/composer.json` and make the lock file anew; see
-  [The PEAR modules](#the-pear-modules).
+- A Maia source from before 16 December 2026 cannot be built. The images
+  install the PEAR modules from Maia's own Composer files (`files/composer`
+  in its source), and rely on Maia loading them itself (`php/autoload.php`);
+  Maia has both since that day. The build stops at its first step and says
+  so. See [The PEAR modules](#the-pear-modules).
 
 ## 4. Reference
 
@@ -1930,10 +1928,11 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
-- the PEAR modules: the image has those of `web/composer.lock`, at the lock
-  file's versions and commits, every file Maia loads is found, no PEAR
-  installer is in the image, and the configuration test page, run by Apache,
-  names the modules' versions;
+- the PEAR modules: the image has those of Maia's lock file, at its versions
+  and commits, every file Maia loads is found, no PEAR installer is in the
+  image, and the configuration test page, run by Apache, finds them in
+  Composer's folder and names their versions. The Linux run also installs
+  them with packagist.org unreachable;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered
