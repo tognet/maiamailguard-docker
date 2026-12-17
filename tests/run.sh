@@ -4178,17 +4178,19 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
     names_out=$(cron_extra=(-v "$names_backup:/backup" -e MAIA_BACKUP_HOST_DIR=/opt/maia/backups)
                 cron maia-db-check --backup /backup </dev/null 2>&1) || names_rc=$?
     names_file=$(ls "$names_backup"/maia-maia-*.sql.gz 2>/dev/null | head -n 1)
-    # Read in a container: the file is root's only. (Into a variable first:
-    # with pipefail, a grep -q that stops early fails the gzip before it.)
-    names_sql=$(docker run --rm --entrypoint sh -v "$names_backup:/backup:ro" "$CRON_IMAGE" \
-                    -c 'gzip -dc /backup/maia-maia-*.sql.gz' 2>/dev/null) || names_sql=""
+    # Looked into in a container, as the file is root's only, and there, so
+    # that only a few lines come back.
+    names_sql=$(docker run --rm --entrypoint sh -v "$names_backup:/backup:ro" "$CRON_IMAGE" -c '
+        f=$(ls /backup/maia-maia-*.sql.gz) && gzip -t "$f" \
+            && echo "bayes_token: $(gzip -dc "$f" | grep -c -i "CREATE TABLE.*bayes_token")" \
+            && gzip -dc "$f" | tail -n 8' 2>/dev/null) || names_sql=""
     if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && [ "$(ls -l "$names_file" | cut -c1-10)" = -rw------- ] \
-            && grep -q -i 'CREATE TABLE.*bayes_token' <<<"$names_sql" \
-            && tail -n 8 <<<"$names_sql" | grep -q -e '-- Dump completed' -e '-- PostgreSQL database dump complete' \
+            && grep -q '^bayes_token: 1$' <<<"$names_sql" \
+            && grep -q -e '^-- Dump completed' -e '^-- PostgreSQL database dump complete' <<<"$names_sql" \
             && grep -q 'backup complete: /opt/maia/backups/maia-maia-' <<<"$names_out"; then
         ok "maia-db-check --backup: the whole database, complete, compressed, for its owner only, named as the host sees it"
     else
-        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}' ($(ls -l "$names_file" 2>/dev/null | cut -c1-10)), $(wc -c <<<"$names_sql") bytes of SQL ending: $(tail -n 3 <<<"$names_sql")"
+        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}' ($(ls -l "$names_file" 2>/dev/null | cut -c1-10)); in it: $(head -c 300 <<<"$names_sql")"
         tail -n 4 <<<"$names_out"
     fi
     docker run --rm -v "$names_backup:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
