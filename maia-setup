@@ -2588,6 +2588,8 @@ fi
             echo "       (bayes_sql_override_username, user_awl_sql_override_username);"
         fi
         echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);"
+        echo "     - its SpamAssassin files: maia-sa-clean makes them ready (README,"
+        echo "       \"Files from an earlier installation\");"
         echo "     - then send a test message, and find it in the web interface."
         if [ -n "$db_backup_dir" ]; then
             echo "     The database as it was before the changes is in"
