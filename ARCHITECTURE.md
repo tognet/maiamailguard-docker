@@ -348,6 +348,15 @@ All jobs but the last are in the schedule you can edit
 that it runs whatever that file holds; `MAIA_TXREP_EXPIRE_DAYS` changes or
 stops it.
 
+**A database from before, looked at first.** The image also carries
+`maia-db-check`, which `maia-setup` runs in a container of its own before
+Maia starts on a database an earlier installation used: it reads whether
+the layout is the current one and which names SpamAssassin's data is filed
+under, and on request backs the database up, upgrades the layout
+(`maiadbtool.pl --upgrade-layout`) or moves that data to one name. The
+filter's image has it too, for a host without this container. See
+[Moving an existing Maia in](README.md#moving-an-existing-maia-in).
+
 ## The web interface: maia-web
 
 Apache and PHP (8.6 on Linux, 8.5 on FreeBSD), with two doors to the same

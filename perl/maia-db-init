@@ -50,15 +50,15 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value env_bool env_integer db_settings key_file_copy);
+use MaiaDocker qw(env_value env_bool env_integer db_settings key_file_copy
+                  schema_file schema_tables present_tables);
 use DBI;
 
 $| = 1;
 
-my $schema_dir = '/usr/share/maia/schema';
 my $db         = db_settings();
 my $is_mysql   = $db->{type} eq 'mysql';
-my $schema     = "$schema_dir/" . ($is_mysql ? 'maia-mysql.sql' : 'maia-pgsql.sql');
+my $schema     = schema_file($db->{type});
 
 sub say_log { print "maia-db-init: @_\n"; }
 
@@ -158,28 +158,8 @@ sub keep_key_file {
 }
 
 # --- what is there? ----------------------------------------------------------
-sub expected_tables {
-    open(my $fh, '<', $schema) or die "maia-db-init: cannot read $schema: $!\n";
-    my @tables;
-    while (my $line = <$fh>) {
-        push @tables, lc $1 if $line =~ /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"]?(\w+)/i;
-    }
-    close($fh);
-    die "maia-db-init: found no CREATE TABLE statements in $schema\n" unless @tables;
-    return @tables;
-}
-
-sub present_tables {
-    my $rows = $dbh->selectcol_arrayref(
-        $is_mysql
-            ? "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()"
-            : "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = ANY (current_schemas(false))"
-    );
-    return map { lc($_) => 1 } @$rows;
-}
-
-my @expected = expected_tables();
-my %present  = present_tables();
+my @expected = schema_tables($db->{type});
+my %present  = present_tables($dbh, $db->{type});
 my @missing  = grep { !$present{$_} } @expected;
 
 my $txrep_only = grep { $_ eq '--txrep' } @ARGV;
@@ -234,7 +214,7 @@ my $status;
 }
 die "maia-db-init: loading the schema failed; see the messages above\n" if $status != 0;
 
-%present = present_tables();
+%present = present_tables($dbh, $db->{type});
 @missing = grep { !$present{$_} } @expected;
 die "maia-db-init: the schema was loaded but these tables are missing: @missing\n" if @missing;
 ensure_txrep(%present);

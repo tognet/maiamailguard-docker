@@ -721,8 +721,10 @@ with nothing but the standard tools every Linux has.
   [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
   [On FreeBSD](#on-freebsd)).
 - **A database on another server.** It asks whether Maia already uses it,
-  which decides the next steps it prints; see
-  [A database server of your own](#a-database-server-of-your-own).
+  which decides the next steps it prints. One in use is looked at before
+  the start, and an upgrade of its layout or a move of SpamAssassin's data
+  to one name may be offered; see
+  [Moving an existing Maia in](#moving-an-existing-maia-in).
 - **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
@@ -1298,10 +1300,9 @@ Rules for several hosts:
 
 With the database on another server, `maia-setup` asks whether Maia already
 uses it, as when you move an existing Maia into these containers or add a
-host to one. Nothing is written to the database either way; the answer
-changes what it says comes next. **In use:** you log in as before, and the
-administrators, domains and their filtering are as the database has them.
-Check that `maia-mx` can use each domain's Transport (see
+host to one. The answer changes what it says comes next. **In use:** you log
+in as before, and the administrators, domains and their filtering are as the
+database has them. Check that `maia-mx` can use each domain's Transport (see
 [More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes)).
 **New:** prepare it with `maia-db-init` (below), then become the
 administrator as in [First steps](#first-steps). Without questions,
@@ -1336,6 +1337,59 @@ changed later under System Configuration in the web interface.
 | `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
 | `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
+#### Moving an existing Maia in
+
+A database in use is looked at before anything starts, on a host that runs
+the filter or `maia-cron`. When `maia-setup` builds and starts Maia, it
+builds the images first, then runs `maia-db-check` in `maia-cron` (or
+`maia-scan`), which reads the database and changes nothing. What it finds
+can lead to two questions:
+
+- **An older layout:** upgrade it now, after a backup, or leave it; see
+  [A database of an older Maia](#a-database-of-an-older-maia).
+- **SpamAssassin's data under other names.** An earlier installation may
+  have filed its Bayes data and sender reputation under another name than
+  `maia`, these images' own: `vscan` on FreeBSD installations, for instance,
+  or one name for each.
+  - **Keep the names:** they go to `.env` as `MAIA_BAYES_USER` and
+    `MAIA_TXREP_USER`, and the database is not changed.
+  - **Move it to `maia`:** after a backup, everything under the other names
+    is filed under `maia`, in one transaction; where two names hold the same
+    token or sender, their counts are added. Do this only once every old
+    filter is stopped or set to `maia`: one that still runs goes on filing
+    under its old name. Run again later, `maia-setup` offers it again.
+  - An account's own Bayes data (`maia-user-N`, see
+    [A Bayes database for each account](#a-bayes-database-for-each-account))
+    is never touched.
+
+Before a change, this host's containers are stopped, and the database is
+written to `/opt/maia/backups`, compressed, for root only. If no backup can
+be made from here (the image's `pg_dump` refuses a PostgreSQL server newer
+than itself), it says why, and offers to go on with a backup of your own or
+to leave the database as it is. With `--yes` nothing in the database changes
+unless `--db-layout upgrade` or `--db-names migrate` says so;
+`--db-own-backup` goes on where no backup can be made from here, and
+`--no-db-check` skips the check. The next steps it prints then say how to
+take over from the old installation: stop its `maiad` and its cron jobs once
+this host takes the mail, and give `MAIA_KEY_FILE` the key of mail it stored
+encrypted.
+
+The same by hand:
+
+```sh
+docker compose run --rm --no-deps maia-cron maia-db-check     # what is there
+docker compose stop
+docker compose run --rm --no-deps -v /opt/maia/backups:/backup \
+    maia-cron maia-db-check --backup /backup
+docker compose run --rm --no-deps maia-cron maia-db-check --migrate-names vscan --to maia
+docker compose up -d
+```
+
+`--migrate-names` takes several names, separated by commas. Without
+`--migrate-names`, keeping the old names is two lines in `.env`:
+`MAIA_BAYES_USER=vscan`, and `MAIA_TXREP_USER=...` where the sender
+reputation has a name of its own.
+
 ### A database of an older Maia
 
 A database made from an older Maia schema, back to Maia 1.0.2a, PostgreSQL
@@ -1344,7 +1398,10 @@ or keep the mail and the addresses as text where the current schema has
 binary columns. There, mail with raw 8-bit text is garbled in the viewer and
 when released, and mail stored encrypted can not be read. It includes a
 database the web upgrader of older Maia versions left part-way.
-`maiadbtool.pl` tells you what upgrading it takes, and changes nothing:
+`maia-setup` offers the upgrade itself, after a backup, when it starts Maia
+on such a database (see [Moving an existing Maia in](#moving-an-existing-maia-in)).
+By hand, `maiadbtool.pl` tells you what upgrading it takes, and changes
+nothing:
 
 ```sh
 docker compose exec maia-cron maia-cron-run maiadbtool.pl --check-layout
@@ -1932,7 +1989,8 @@ The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 |---|---|---|
 | `MAIA_BASE_URL` | | Public URL of the web interface without a trailing slash, used for links in digest mail |
 | `MAIA_BAYES_SQL` | `1` | Keep SpamAssassin's Bayes data in the Maia database |
-| `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one |
+| `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one. See [Moving an existing Maia in](#moving-an-existing-maia-in) |
+| `MAIA_TXREP_USER` | `MAIA_BAYES_USER`'s | Name the sender reputation is filed under, where an older installation keeps it under a name of its own |
 | `MAIA_TXREP_SQL` | `1` | Keep SpamAssassin's sender reputation (TxRep) in the Maia database; `0` switches TxRep off |
 | `MAIA_TXREP_EXPIRE_DAYS` | `120` | Senders not seen for this many days are removed from the reputation table, once a week; `0` for never |
 | `MAIA_PER_USER_BAYES` | `0` | `1` teaches confirmed mail to each account's own Bayes database too; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
@@ -1976,7 +2034,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_RESTART_AT` | a random minute between 02:00 and 05:00 | When maiad is started again each night, as `HH:MM`; `off` for never |
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
-| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
+| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL`, `MAIA_TXREP_USER` | `1`, `maia`, `1`, `MAIA_BAYES_USER`'s | As for maia-cron; both must agree |
 | `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_KEY_FILE` | | The key to store mail encrypted with, as a path in the container: `/etc/maia/keys/blowfish.key`; set it alike for maia-cron and maia-web. See [Storing mail encrypted](#storing-mail-encrypted) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
@@ -2023,6 +2081,11 @@ fresh database and exercises the images against it:
   files named in the log, the channels waiting while SpamAssassin's own
   rules are absent, a file of yours that would hide a channel's named, and
   a channel's rules removed with its file;
+- `maia-db-check` on a database with SpamAssassin's data under several
+  names: its report, a database that does not answer, a complete backup,
+  and the names moved to one, with the counts of shared tokens and senders
+  added and an account's own Bayes data untouched. For `mariadb` and
+  `postgres`, also the layout of Maia 1.0.2a found and upgraded through it;
 - logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
   the start, and over POP3; and a mail server that offers no STARTTLS,
   which logs the mailbox in, and gets no password once the setting
@@ -2049,7 +2112,12 @@ run again, and its plain-text questions answered through a pipe. With a
 stand-in for `host-setup.sh`, it also checks the offer to prepare the host,
 Docker on Linux and Podman on FreeBSD: when it is asked and with which
 choice first, what each choice does and in which order, and that `--yes`
-alone, `--no-host-setup` and a run that is not root's leave the host alone. `tests/setup-menus.py` then works the
+alone, `--no-host-setup` and a run that is not root's leave the host alone.
+With a stand-in for `maia-db-check`'s report, it checks what happens to a
+database in use before the start: the questions about an older layout and
+SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
+backup before a change and what follows when it fails, and a database that
+does not answer or is empty. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
 run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
 what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
