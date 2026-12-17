@@ -4178,9 +4178,10 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
     names_out=$(cron_extra=(-v "$names_backup:/backup" -e MAIA_BACKUP_HOST_DIR=/opt/maia/backups)
                 cron maia-db-check --backup /backup </dev/null 2>&1) || names_rc=$?
     names_file=$(ls "$names_backup"/maia-maia-*.sql.gz 2>/dev/null | head -n 1)
-    # (read into a variable first: with pipefail, a grep -q that stops
-    # early fails the gzip before it)
-    names_sql=$(gzip -dc "$names_file" 2>/dev/null) || names_sql=""
+    # Read in a container: the file is root's only. (Into a variable first:
+    # with pipefail, a grep -q that stops early fails the gzip before it.)
+    names_sql=$(docker run --rm --entrypoint sh -v "$names_backup:/backup:ro" "$CRON_IMAGE" \
+                    -c 'gzip -dc /backup/maia-maia-*.sql.gz' 2>/dev/null) || names_sql=""
     if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && [ "$(ls -l "$names_file" | cut -c1-10)" = -rw------- ] \
             && grep -q -i 'CREATE TABLE.*bayes_token' <<<"$names_sql" \
             && tail -n 8 <<<"$names_sql" | grep -q -e '-- Dump completed' -e '-- PostgreSQL database dump complete' \
