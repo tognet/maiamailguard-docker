@@ -4039,6 +4039,14 @@ if [ "$kind" = maia-database ]; then
             else
                 fail "KAM's example channel file did not arrive, or is in use"
             fi
+            # The first filter's folder had no channel.d: the filter made it.
+            own_owner=$(ls -ldn "$own/spamassassin" | awk '{print $3":"$4}')
+            channel_owner=$(ls -ldn "$own/spamassassin/channel.d" 2>/dev/null | awk '{print $3":"$4}')
+            if [ -f "$own/spamassassin/channel.d/KAM_channel.conf.example" ] && [ "$channel_owner" = "$own_owner" ]; then
+                ok "channel.d, made by the filter, belongs to whoever owns the folder it is in ($own_owner)"
+            else
+                fail "channel.d belongs to ${channel_owner:-nobody}, the folder it is in to $own_owner"
+            fi
 
             # 3. Again: nothing new.
             status=0
