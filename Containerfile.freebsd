@@ -961,6 +961,17 @@ RUN set -eux; \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /usr/local/etc/clamd.conf /usr/local/etc/freshclam.conf \
                "$sa_etc/clamav.cf" "$sa_etc/sanesecurity.cf" "$sa_etc/10_maia_pyzor.cf"; \
+    # SpamAssassin asks Pyzor and Razor about every message, as on Linux.
+    # FreeBSD's package leaves their plugins out of v310.pre unless it was
+    # built with them (its PYZOR and RAZOR options, off by default).
+    for plugin in Pyzor Razor2; do \
+        line="loadplugin Mail::SpamAssassin::Plugin::$plugin"; \
+        sed -i '' -e "s/^#[[:space:]]*$line\$/$line/" "$sa_etc/v310.pre"; \
+        grep -q "^$line\$" "$sa_etc/v310.pre" || echo "$line" >>"$sa_etc/v310.pre"; \
+    done; \
+    plugins=$(spamassassin --lint -D plugin 2>&1 || true); \
+    echo "$plugins" | grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Pyzor '; \
+    echo "$plugins" | grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Razor2 '; \
     chmod 0755 /usr/share/maia/selftest; chmod 0644 /usr/share/maia/selftest/*; \
     # freshclam tells clamd to reload through clamd.conf, which is here.
     sed -i '' 's|^NotifyClamd .*|NotifyClamd /usr/local/etc/clamd.conf|' /usr/local/etc/freshclam.conf; \

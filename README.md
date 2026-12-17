@@ -376,9 +376,10 @@ there and restart `maia-scan` and `maia-cron`.
   Mailspike or DNSWL rules, is left out. Scores of yours in it that differ
   from SpamAssassin's go to `local.cf`. A copy of KAM's rules comes with
   advice to use KAM's channel instead.
-- **Changed:** settings SpamAssassin calls deprecated (`pyzor_max` to
-  `pyzor_count_min`), and rules SpamAssassin 4 renamed (`USER_IN_WHITELIST`
-  to `USER_IN_WELCOMELIST`).
+- **Changed:** settings SpamAssassin calls deprecated that keep their value
+  under the new name (`pyzor_max` to `pyzor_count_min`), and rules
+  SpamAssassin 4 renamed (`USER_IN_WHITELIST` to `USER_IN_WELCOMELIST`).
+  Other deprecations are listed, for you to change.
 - **Left out after a lint with the filter's own plugins:** lines SpamAssassin
   cannot read, and scores and descriptions of rules that do not exist,
   except inside `if` and `ifplugin`.

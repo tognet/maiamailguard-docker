@@ -417,6 +417,7 @@ if (@carried) {
     push @{ $files{'local.cf'} }, @carried;
 }
 
+my %rename_ok = map { $_ => 1 } ('pyzor_max pyzor_count_min', 'country_db_type geodb_module');
 my %base_noise = map { $_ => 1 } lint($base);
 my @left;
 for my $round (1 .. 4) {
@@ -442,7 +443,10 @@ for my $round (1 .. 4) {
                 next;
             }
         }
-        if ($message =~ /^deprecated setting used, change (\S+) to (\S+)/) {
+        # A deprecated name is changed where the new one takes the same value;
+        # SpamAssassin's other deprecations are left to you, in the report.
+        if ($message =~ /^(?:config: )?deprecated setting used, change (\S+) to (\S+)/
+                && ($rename_ok{"$1 $2"} || 0)) {
             my ($old, $new) = ($1, $2);
             for my $name (@order) {
                 my $lines = $files{$name} or next;

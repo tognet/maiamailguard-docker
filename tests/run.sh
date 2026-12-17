@@ -1773,6 +1773,15 @@ if [ "$scan_up" = 1 ]; then
     else
         skipped "this Maia source's configtest.pl does not check where maiad is installed"
     fi
+    # SpamAssassin asks Pyzor and Razor about every message: their plugins are
+    # loaded, on FreeBSD as on Linux.
+    plugins=$(docker exec "$scan" maia-as-maia spamassassin --lint -D plugin 2>&1 || true)
+    if grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Pyzor ' <<<"$plugins" \
+            && grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Razor2 ' <<<"$plugins"; then
+        ok "SpamAssassin in the filter loads its Pyzor and Razor plugins"
+    else
+        fail "SpamAssassin in the filter does not load Pyzor and Razor: $(grep -i -e pyzor -e razor <<<"$plugins" | head -n 4 | tr '\n' '|')"
+    fi
     # Its Message size limit row, with MySQL and MariaDB: maiad's limit
     # against the server's max_allowed_packet (64M in both test servers).
     if [ "$db_type" = mysql ] && docker exec "$scan" grep -q 'Message size limit' /var/lib/maia/scripts/configtest.pl; then
@@ -4211,7 +4220,7 @@ if [ "$kind" = maia-database ]; then
             && grep -q 'left out: SpamAssassin has its rules itself now (RCVD_IN_DNSWL_HI)' <<<"$clean_report"; then
         ok "a deprecated setting and a renamed rule take their new names, a score inside ifplugin stays, and a rule file SpamAssassin has itself is left out with its own score carried to local.cf"
     else
-        fail "renames, ifplugin and the carried score: $(grep -e pyzor -e WELCOMELIST -e PLUGIN_RULE -e DNSWL <<<"$clean_local" | tr '\n' '|')"
+        fail "renames, ifplugin and the carried score: $(grep -e pyzor -e WELCOMELIST -e PLUGIN_RULE -e DNSWL <<<"$clean_local" | tr '\n' '|'); the report: $(grep -i -e pyzor -e WHITELIST <<<"$clean_report" | tr '\n' '|')"
     fi
     if grep -q -x "loadplugin MaiaOldTest $sa_etc/MaiaOldTest.pm" "$cleaned/oldplugin.pre" \
             && grep -q 'v310.pre' <<<"$clean_report" && grep -q 'Mail::SpamAssassin::Plugin::AWL' <<<"$clean_report" \
