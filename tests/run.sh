@@ -4222,7 +4222,9 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
     else
         fail "the sender reputation after --migrate-names: $names_txrep; last seen: $names_kept"
     fi
-    if cron maia-db-check --report </dev/null 2>/dev/null | grep -q -e '^report bayes_name=vscan' -e '^report bayes_name=old2' -e '^report txrep_name=vscan'; then
+    names_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+    if ! grep -q '^report status=ok$' <<<"$names_report" \
+            || grep -q -e '^report bayes_name=vscan' -e '^report bayes_name=old2' -e '^report txrep_name=vscan' <<<"$names_report"; then
         fail "the report still names vscan or old2"
     else
         ok "the report no longer names the old names"
@@ -4370,8 +4372,9 @@ if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
         fi
         old_rc=0
         old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
+        old_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
         if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out" \
-                && cron maia-db-check --report </dev/null 2>/dev/null | grep -q '^report layout=current$'; then
+                && grep -q '^report layout=current$' <<<"$old_report"; then
             ok "afterwards --check-layout reports the current layout (exit 0), and so does maia-db-check"
         else
             fail "afterwards --check-layout: exit $old_rc"
