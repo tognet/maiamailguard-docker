@@ -36,7 +36,7 @@ ARG FREEBSD_RELEASE=15.1
 # Maia's source, pinned to a commit: the same two values as in the
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=29f05916506ecc32e7313d4299355a8095819f0d
+ARG MAIA_REF=9fc1056372435ef06b0d820cd56ec60548340ec0
 
 # MariaDB's package series: 12.3, the current long-term release. The Linux
 # image has Debian's MariaDB, 11.8.
@@ -100,10 +100,6 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS source
 ARG MAIA_REPO
 ARG MAIA_REF
 
-# Mail/mimeDecode.php as Maia needs it under PHP 8, as in the Dockerfile.
-ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
-ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
-
 # fetch(1) and tar(1) are part of FreeBSD's base system.
 RUN set -eux; \
     mkdir -p /src /out; \
@@ -112,9 +108,12 @@ RUN set -eux; \
     rm /tmp/maia.tar.gz; \
     tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
-    fetch -q -o /out/mimeDecode.php \
-        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    [ "$(sha256 -q /out/mimeDecode.php)" = "${MIMEDECODE_FIX_SHA256}" ]
+    # Maia's list of the PEAR modules it loads, for the web-modules stage.
+    if [ ! -s /src/files/composer/composer.lock ] || [ ! -s /src/php/autoload.php ]; then \
+        echo "maia: this Maia source (${MAIA_REPO} at ${MAIA_REF}) has no files/composer/composer.lock or no php/autoload.php. The images install the PEAR modules from Maia's own Composer files, which Maia has since 16 December 2026: build from a newer commit." >&2; \
+        exit 1; \
+    fi; \
+    cp -R /src/files/composer /out/composer
 
 # ---------------------------------------------------------------------------
 # freebsd: FreeBSD's own image of the release, as FreeBSD publishes it
@@ -294,10 +293,10 @@ RUN set -eux; \
 # (only /out leaves this stage, for maia-web)
 # ---------------------------------------------------------------------------
 # As in the Dockerfile, which says why and how: the modules and their
-# versions are web/composer.json's, the exact version and Git commit of each
-# are web/composer.lock's, and web/install-modules.sh installs them here as
-# it does there, so both systems get the same files. PEAR's installer,
-# pear.php.net and FreeBSD's packages of the modules are not used.
+# versions are Maia's to say, in files/composer of its source, and
+# web/install-modules.sh installs them here from Maia's lock file as it does
+# there, so both systems get the same files. PEAR's installer, pear.php.net
+# and FreeBSD's packages of the modules are not used.
 #
 # FreeBSD's package of Composer is installed for what it brings with it: PHP
 # and the PHP extensions Composer needs. The Composer that runs is the
@@ -309,7 +308,8 @@ ARG PHP_PKG
 ARG COMPOSER_VERSION
 ARG COMPOSER_SHA256
 
-COPY web/composer.json web/composer.lock web/install-modules.sh /build/
+COPY --from=source /out/composer/ /build/
+COPY web/install-modules.sh /usr/local/bin/install-modules.sh
 
 RUN set -eux; \
     pkg install -y "${PHP_PKG}-composer" git-tiny ca_root_nss; \
@@ -317,7 +317,7 @@ RUN set -eux; \
         "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"; \
     [ "$(sha256 -q /tmp/composer.phar)" = "${COMPOSER_SHA256}" ]; \
     php /tmp/composer.phar --no-plugins --version; \
-    timeout -k 10 900 sh /build/install-modules.sh /tmp/composer.phar /build /out
+    timeout -k 10 900 sh /usr/local/bin/install-modules.sh /tmp/composer.phar /build /out
 
 # ---------------------------------------------------------------------------
 # dbd-mysql: Perl's DBD::mysql, built against MariaDB's client library
@@ -606,8 +606,7 @@ RUN set -eux; \
     cp /usr/local/etc/php.ini-production /usr/local/etc/php.ini; \
     # Maia loads Smarty as Smarty/Smarty.class.php from PHP's include path:
     # /usr/local/share/pear is the folder FreeBSD's PHP looks in, with or
-    # without PEAR's own package. The image's Net/IMAP.php and
-    # Mail/mimeDecode.php go there too.
+    # without PEAR's own package.
     lib_dir=/usr/local/share/pear; \
     mkdir -p "$lib_dir"; \
     php -r 'exit(in_array($argv[1], explode(PATH_SEPARATOR, get_include_path()), true) ? 0 : 1);' "$lib_dir"; \
@@ -616,20 +615,14 @@ RUN set -eux; \
     php -r 'exit(stream_resolve_include_path("Smarty/Smarty.class.php") ? 0 : 1);'
 
 # The PEAR modules Maia loads, from the web-modules stage, with the lock file
-# they were installed from. PHP loads Composer's loader before every page and
-# every script (web/php-maia-modules.ini, linked into PHP's settings below).
+# they were installed from. /usr/share/maia/vendor is the first place Maia's
+# autoload.php looks for Composer's loader, as in the Dockerfile.
 COPY --from=web-modules /out/ /usr/share/maia/
-COPY web/php-maia-modules.ini /etc/php/maia-modules.ini
-# Mail/mimeDecode.php (see the source stage), where PHP looks for its
-# libraries.
-COPY --from=source /out/mimeDecode.php /usr/local/share/pear/Mail/mimeDecode.php
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap", in the same folder.
-COPY web/Net_IMAP.php /usr/local/share/pear/Net/IMAP.php
 COPY freebsd/web/httpd.conf /usr/local/etc/apache24/httpd.conf
 COPY freebsd/web/maia.env /usr/local/etc/apache24/envvars.d/maia.env
 COPY web/apache-maia.conf /usr/local/etc/apache24/maia.conf
@@ -648,8 +641,7 @@ COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
 RUN set -eux; \
     chmod 0644 /usr/local/etc/apache24/httpd.conf /usr/local/etc/apache24/envvars.d/maia.env \
                /usr/local/etc/apache24/maia.conf /usr/local/etc/apache24/maia-site.conf \
-               /etc/php/maia.ini /etc/php/maia-modules.ini \
-               /usr/local/share/pear/Net/IMAP.php /usr/local/share/pear/Mail/mimeDecode.php; \
+               /etc/php/maia.ini; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
@@ -683,8 +675,6 @@ RUN set -eux; \
     # Apache's PHP and the command line alike.
     : >/etc/php/maia-local.ini; \
     ln -s /etc/php/maia.ini /usr/local/etc/php/maia-90.ini; \
-    # Composer's loader (the PEAR modules), likewise.
-    ln -s /etc/php/maia-modules.ini /usr/local/etc/php/maia-80-modules.ini; \
     ln -s /etc/php/maia-local.ini /usr/local/etc/php/maia-99-local.ini; \
     php --ini; \
     [ "$(php -r 'echo ini_get("session.save_path");')" = /var/lib/maia-sessions ]; \

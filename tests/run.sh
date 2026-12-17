@@ -65,6 +65,7 @@ scan_bayes=maia-test-$kind-scan-bayes
 scan_crypt=maia-test-$kind-scan-crypt
 scan_reg=maia-test-$kind-scan-reg
 imap=maia-test-$kind-imap
+imap_plain=maia-test-$kind-imap-plain
 web_auth=maia-test-$kind-web-auth
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
@@ -96,7 +97,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$web_auth" \
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
         "$dns_a" "$dns_b" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" >/dev/null 2>&1 || true
@@ -672,22 +673,12 @@ for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/sm
     esac
 done
 
-# The PEAR modules are Composer's (web/composer.lock), not in PEAR's registry.
-# A Maia source whose configtest.php still asks the registry calls them
-# missing, though every page works: its PEAR rows are left out then.
-configtest_knows_composer=1
-docker exec "$web" grep -q 'Composer.InstalledVersions' /var/www/maia/admin/configtest.php || configtest_knows_composer=0
 text="" rows=""
 if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     text=$(printf '%s\n' "$page" | sed -e 's/<\/tr>/\n/g' | sed -e 's/<[^>]*>/ /g' -e 's/[[:space:]]\+/ /g')
     # One line per row of the page's table: " NAME STATUS : what it found".
     rows=$(printf '%s\n' "$page" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
-    if [ "$configtest_knows_composer" = 1 ]; then
-        failed_rows=$(grep 'FAILED' <<<"$rows" || true)
-    else
-        failed_rows=$(grep 'FAILED' <<<"$rows" | grep -v '^ *PEAR' || true)
-        skipped "this Maia source's admin/configtest.php looks for the PEAR modules in PEAR's registry, which the image does not have: its PEAR rows are not judged"
-    fi
+    failed_rows=$(grep 'FAILED' <<<"$rows" || true)
     if [ -n "$failed_rows" ]; then
         sed 's/^/       /' <<<"$failed_rows"
         fail "admin/configtest.php reports failures (above)"
@@ -705,8 +696,8 @@ else
     fail "admin/configtest.php could not be fetched"
 fi
 
-# The PEAR modules Maia loads: installed by Composer from web/composer.lock,
-# with no PEAR installer in the image.
+# The PEAR modules Maia loads: installed by Composer from the lock file in
+# Maia's source (files/composer), with no PEAR installer in the image.
 if modules=$(docker exec "$web" maia-web-modules 2>&1); then
     ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
     grep '^module ' <<<"$modules" | sed 's/^/       /'
@@ -714,29 +705,28 @@ else
     sed 's/^/       /' <<<"$modules"
     fail "maia-web-modules reports a problem with the PEAR modules (above)"
 fi
-if docker exec "$web" cat /usr/share/maia/composer.lock | cmp -s - "$root/web/composer.lock"; then
-    ok "the image's lock file is this repository's web/composer.lock"
+# Nothing of PHP's settings loads them: Maia does, in core.php.
+prepend=$(docker exec "$web" php -r 'echo ini_get("auto_prepend_file");' 2>&1)
+if [ -z "$prepend" ]; then
+    ok "PHP's auto_prepend_file is not set: Maia loads the modules itself"
 else
-    fail "the image's /usr/share/maia/composer.lock is not this repository's web/composer.lock"
+    fail "PHP's auto_prepend_file is set: $prepend"
 fi
 if docker exec "$web" sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
     fail "the image has a PEAR installer: $(docker exec "$web" sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
 else
     ok "the image has no PEAR installer (pear, pecl)"
 fi
-# Under Apache: only Composer's loader, run before the page, knows the
-# versions, so a version in the page shows that it ran.
+# Under Apache: the page says where it finds the modules, and names versions
+# that only Composer's loader knows.
 log_version=$(awk '$1 == "module" && $2 == "pear/log" { print $3 }' <<<"$modules")
-if [ "$configtest_knows_composer" = 1 ]; then
-    if [ -n "$log_version" ] && grep -q "^ *PEAR::Log OK : $log_version *\$" <<<"$rows"; then
-        ok "admin/configtest.php, run by Apache, names PEAR Log $log_version and the other modules' versions"
-        grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
-    else
-        grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
-        fail "admin/configtest.php, run by Apache, does not name PEAR Log ${log_version:-(version unknown)}: Composer's loader did not run before the page"
-    fi
+if grep -q '^ *PEAR modules from OK : Composer, in /usr/share/maia/vendor *$' <<<"$rows" \
+        && [ -n "$log_version" ] && grep -q "^ *PEAR::Log OK : $log_version *\$" <<<"$rows"; then
+    ok "admin/configtest.php, run by Apache, finds the modules in Composer's folder and names PEAR Log $log_version and the others' versions"
+    grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
 else
-    skipped "this Maia source's admin/configtest.php does not read the modules' versions from Composer"
+    grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
+    fail "admin/configtest.php, run by Apache, does not find the modules in /usr/share/maia/vendor, or does not name PEAR Log ${log_version:-(version unknown)}"
 fi
 
 # A login with a wrong password goes through the database code.

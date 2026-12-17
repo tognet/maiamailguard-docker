@@ -1140,6 +1140,16 @@ and Maia creates their account at that first login. The first account to log
 in at `login.php?super=register` becomes the administrator, as upstream
 describes.
 
+Over IMAP, the password goes to the mail server encrypted whenever the server
+offers that: with `MAIA_IMAP_HOST=ssl://host` from the first byte, and with a
+plain host name through STARTTLS, with the server's certificate checked. A
+server that offers no STARTTLS gets the password as it is, as Maia has always
+done with PEAR's Net_IMAP. That is meant for a mail server on the same host
+or a network of your own. Where the connection crosses a network you do not
+control, use `ssl://host`, or set `MAIA_IMAP_ALLOW_PLAINTEXT=0`, which
+refuses to log in at a server without STARTTLS: someone in the path could
+otherwise hide the server's offer of STARTTLS and read the password.
+
 Where Maia keeps passwords of its own (`MAIA_AUTH_METHOD=internal`),
 `maia-create-admin`, in the maia-web image, creates the first administrator
 and prints the password once:
@@ -1589,22 +1599,31 @@ What a build of your own can change:
 #### The PEAR modules
 
 Maia's web interface loads a handful of PEAR modules: Log, Pager, Net_SMTP,
-Net_Socket, Auth_SASL, Net_POP3 and `PEAR.php` itself. PEAR's own installer
-and pear.php.net are no longer used to get them: PEAR is discontinued, and
-its site is an archive that is to close after 2027. The modules live on as
-Composer packages, in PEAR's repositories on GitHub, and the build installs
-them with [Composer](https://getcomposer.org/), the same way on Linux and on
-FreeBSD:
+Net_Socket, Auth_SASL, Net_POP3, Mail_mimeDecode and `PEAR.php` itself.
+PEAR's own installer and pear.php.net are no longer used to get them: PEAR
+is discontinued, and its site is an archive that is to close after 2027. The
+modules live on as Composer packages, in PEAR's repositories on GitHub, and
+the build installs them with [Composer](https://getcomposer.org/), the same
+way on Linux and on FreeBSD.
 
-- **`web/composer.json`** names the modules and their versions.
-- **`web/composer.lock`**, made from it, names the exact version and Git
-  commit of each module and of what the modules need in turn. The build
-  installs exactly that, and stops if the two files do not fit together.
-- **Composer itself** is one release, named in the `Dockerfile` and
-  `Containerfile.freebsd` with its checksum.
+Which modules, and at which versions, is Maia's to say. Its source holds the
+list, in `files/composer`, and Maia's own installers use the same files:
 
-The build fetches them from github.com only. Neither Composer nor a PEAR
-installer is in the finished image.
+- **`composer.json`** names the modules and their versions.
+- **`composer.lock`**, made from it, names the exact version and Git commit
+  of each module and of what the modules need in turn. The build installs
+  exactly that, and stops if the two files do not fit together.
+- **Maia's own packages** are in that folder too: `Mail/mimeDecode.php` as
+  PHP 8 needs it, and the IMAP client that checks logins with a mail
+  server, in place of PEAR's Net_IMAP. The client began in this repository.
+  Like PEAR's, it sends the password as it is to a mail server that offers
+  no STARTTLS; see
+  [Logging in, and the first administrator](#logging-in-and-the-first-administrator).
+
+Composer itself is one release, named in the `Dockerfile` and
+`Containerfile.freebsd` with its checksum, the release Maia's installers use
+as well. The build fetches the modules from github.com only. Neither
+Composer nor a PEAR installer is in the finished image.
 
 To see what an image has:
 
@@ -1615,21 +1634,16 @@ docker compose exec maia-web maia-web-modules
 It prints each module with its version and commit, and each file Maia loads
 with where PHP finds it, and says if anything differs from the lock file.
 Maia's own check of its installation, the page `admin/configtest.php` of the
-web interface, shows the versions too.
+web interface, shows the versions too, and where the modules come from.
 
-To change a version, edit `web/composer.json`, then make the lock file anew
-on a machine that can reach packagist.org, with the Composer release the
-`Dockerfile` names, and commit both files:
+A version is changed in Maia's source, where `files/composer/README.txt`
+says how, and reaches the images when they are
+[built from that commit](#building-from-a-fork-or-another-commit).
 
-```sh
-cd web
-composer update --no-install --no-plugins --no-scripts
-```
-
-One thing to know when working in the container: PHP loads the modules
-through its `auto_prepend_file` setting, which `php -r '...'` does not read.
-Code given that way that needs a module starts with
-`require "/usr/share/maia/vendor/autoload.php";`.
+Maia's pages load the modules themselves: `core.php` loads `autoload.php`
+before anything else. Code of your own that needs one without loading
+`core.php`, such as a `php -r '...'` in the container, starts with
+`require "/var/www/maia/autoload.php";`.
 
 #### DCC
 
@@ -1696,13 +1710,11 @@ only when they are in `.env`; without them nothing changes.
   ```
 
 - With plain `docker build`, pass the same two as `--build-arg`.
-- A Maia source from before 16 December 2026 does not build as it is. The
-  images have PEAR Log 1.14, and Maia's `maia_log.php` fits it only since
-  that day, in the tognet fork and in einheit's repository alike. The build
-  of `maia-web` stops at its smoke test, at "Maia's logging (maia_log.php) on
-  this PEAR Log". For such a source, set `pear/log` back to `1.13.3` in
-  `web/composer.json` and make the lock file anew; see
-  [The PEAR modules](#the-pear-modules).
+- A Maia source from before 16 December 2026 cannot be built. The images
+  install the PEAR modules from Maia's own Composer files (`files/composer`
+  in its source), and rely on Maia loading them itself (`php/autoload.php`);
+  Maia has both since that day. The build stops at its first step and says
+  so. See [The PEAR modules](#the-pear-modules).
 
 ## 4. Reference
 
@@ -1801,7 +1813,9 @@ Also:
 | `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
-| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TLS_VERIFY`, `MAIA_IMAP_ALLOW_PLAINTEXT`, `MAIA_IMAP_TIMEOUT` | | Details of the IMAP connection |
+| `MAIA_IMAP_TLS_VERIFY` | `1` | `0` accepts any certificate from the mail server. Otherwise it is checked, with its host name |
+| `MAIA_IMAP_ALLOW_PLAINTEXT` | `1` | A mail server that offers no STARTTLS gets the password unencrypted. `0` refuses such a login, and sends no password |
+| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TIMEOUT` | | The CA to trust, the name expected in the certificate if it differs from the host, and how long to wait (30 seconds) |
 | `MAIA_POP3_HOST`, `MAIA_POP3_PORT` | | `ssl://host` for POP3S |
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
@@ -1930,10 +1944,15 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
-- the PEAR modules: the image has those of `web/composer.lock`, at the lock
-  file's versions and commits, every file Maia loads is found, no PEAR
-  installer is in the image, and the configuration test page, run by Apache,
-  names the modules' versions;
+- logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
+  the start, and over POP3; and a mail server that offers no STARTTLS,
+  which logs the mailbox in, and gets no password once the setting
+  refuses it;
+- the PEAR modules: the image has those of Maia's lock file, at its versions
+  and commits, every file Maia loads is found, no PEAR installer is in the
+  image, and the configuration test page, run by Apache, finds them in
+  Composer's folder and names their versions. The Linux run also installs
+  them with packagist.org unreachable;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered

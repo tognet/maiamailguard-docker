@@ -30,7 +30,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=29f05916506ecc32e7313d4299355a8095819f0d
+ARG MAIA_REF=9fc1056372435ef06b0d820cd56ec60548340ec0
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -57,7 +57,8 @@ ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
 # Composer, which installs the PEAR modules the web interface loads (the
 # web-modules stage): its release, and the SHA-256 of that release's
 # composer.phar. github.com/composer/composer/releases and getcomposer.org
-# publish the same file. Change the two together.
+# publish the same file. Change the two together. Maia's installers use the
+# same release (files/composer/README.txt in Maia's source).
 ARG COMPOSER_VERSION=2.11.4
 ARG COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
 
@@ -68,13 +69,6 @@ FROM debian:${DEBIAN_TAG} AS source
 
 ARG MAIA_REPO
 ARG MAIA_REF
-
-# Mail/mimeDecode.php as Maia needs it under PHP 8: the file upstream's
-# fixup-Mail_mimeDecode.sh puts in place of PEAR Mail_mimeDecode's, pinned to
-# a commit and checksum. It is the whole of that module, and needs PEAR.php
-# only.
-ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
-ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -87,9 +81,12 @@ RUN set -eux; \
     rm /tmp/maia.tar.gz; \
     tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
-    curl -fsSL -o /out/mimeDecode.php \
-        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
+    # Maia's list of the PEAR modules it loads, for the web-modules stage.
+    if [ ! -s /src/files/composer/composer.lock ] || [ ! -s /src/php/autoload.php ]; then \
+        echo "maia: this Maia source (${MAIA_REPO} at ${MAIA_REF}) has no files/composer/composer.lock or no php/autoload.php. The images install the PEAR modules from Maia's own Composer files, which Maia has since 16 December 2026: build from a newer commit." >&2; \
+        exit 1; \
+    fi; \
+    cp -R /src/files/composer /out/composer
 
 # ---------------------------------------------------------------------------
 # web-modules: the PEAR modules the web interface loads, installed by Composer
@@ -99,24 +96,20 @@ RUN set -eux; \
 # and its site is an archive that is to close after 2027. The modules live on
 # as Composer packages, in PEAR's repositories on GitHub.
 #
-# web/composer.json names the modules and their versions; web/composer.lock,
-# made from it, names the exact version and Git commit of each, and of what
-# they need in turn (PEAR.php comes with pear/pear-core-minimal). The build
-# installs what the lock file says, and stops if the two files do not fit
-# together. It contacts github.com only.
+# Which modules, and at which versions, is Maia's to say: files/composer in
+# its source, at the commit pinned above. composer.json there names them;
+# composer.lock, made from it, names the exact version and Git commit of each
+# and of what they need in turn (PEAR.php comes with pear/pear-core-minimal).
+# Maia's installers install from the same two files. The build installs what
+# the lock file says, stops if the two files do not fit together, and
+# contacts github.com only (web/install-modules.sh).
 #
-# To change a version: edit web/composer.json, then make the lock file anew
-# where Packagist can be reached, with the Composer release named above:
-#   cd web && composer update --no-install --no-plugins --no-scripts
-# and commit both files.
+# Two of the modules are Maia's own packages, held in that folder:
+# Mail/mimeDecode.php as PHP 8 needs it, and the IMAP client that checks
+# logins with a mail server (Net/IMAP.php), which began in this repository.
 #
-# PEAR's Net_IMAP is not among them: web/Net_IMAP.php is installed at the path
-# Maia loads (Net/IMAP.php) in its place. Nor is Mail_Mime, which Maia does
-# not load.
-#
-# Log is 1.14, the series that still gets fixes. It types its parameters, and
-# Maia's maia_log.php fits them since 16 December 2026: an older Maia source
-# stops the build at maia-smoke-test (the README says what to do then).
+# A version is changed there, in Maia's source (files/composer/README.txt
+# says how), and reaches the images with the next pin.
 FROM debian:${DEBIAN_TAG} AS web-modules
 
 ARG COMPOSER_VERSION
@@ -129,14 +122,15 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git php-cli \
  && rm -rf /var/lib/apt/lists/*
 
-COPY web/composer.json web/composer.lock web/install-modules.sh /build/
+COPY --from=source /out/composer/ /build/
+COPY web/install-modules.sh /usr/local/bin/install-modules.sh
 
 RUN set -eux; \
     curl -fsSL -o /tmp/composer.phar \
         "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"; \
     echo "${COMPOSER_SHA256}  /tmp/composer.phar" | sha256sum -c -; \
     php /tmp/composer.phar --no-plugins --version; \
-    sh /build/install-modules.sh /tmp/composer.phar /build /out
+    sh /usr/local/bin/install-modules.sh /tmp/composer.phar /build /out
 
 # ---------------------------------------------------------------------------
 # base: what every Maia image shares
@@ -329,22 +323,16 @@ RUN set -eux; \
     test -f /usr/share/php/Smarty/Smarty.class.php
 
 # The PEAR modules Maia loads, from the web-modules stage, with the lock file
-# they were installed from. PHP loads Composer's loader before every page and
-# every script (web/php-maia-modules.ini, linked into PHP's settings below);
-# that puts them on the include path, and lets admin/configtest.php and
-# maia-web-modules name their versions.
+# they were installed from. /usr/share/maia/vendor is the first place Maia's
+# autoload.php looks for Composer's loader, which core.php loads before
+# anything else: that puts the modules on PHP's include path, and lets
+# admin/configtest.php and maia-web-modules name their versions.
 COPY --from=web-modules /out/ /usr/share/maia/
-COPY web/php-maia-modules.ini /etc/php/maia-modules.ini
-# Mail/mimeDecode.php (see the source stage), where PHP looks for its
-# libraries.
-COPY --from=source /out/mimeDecode.php /usr/share/php/Mail/mimeDecode.php
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap" (see the header of the file).
-COPY web/Net_IMAP.php /usr/share/php/Net/IMAP.php
 COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
 COPY web/apache-maia-site.conf /etc/apache2/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
@@ -370,8 +358,6 @@ RUN set -eux; \
     done; \
     php -l /usr/share/maia/local/web/config.local.php; \
     \
-    chmod 0644 /etc/php/maia-modules.ini /usr/share/php/Mail/mimeDecode.php \
-               /usr/share/php/Net/IMAP.php; \
     # No PEAR installer is in the image.
     if command -v pear || command -v pecl; then exit 1; fi; \
     \
@@ -394,9 +380,6 @@ RUN set -eux; \
     install -d -o www-data -g www-data -m 0750 /var/www/cache /var/lib/maia-sessions; \
     \
     ln -s /etc/php/maia.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/90-maia.ini"; \
-    # Composer's loader, for Apache's PHP and the command line alike.
-    ln -s /etc/php/maia-modules.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/80-maia-modules.ini"; \
-    ln -s /etc/php/maia-modules.ini "/etc/php/${PHP_VERSION}/cli/conf.d/80-maia-modules.ini"; \
     # Your own php.ini, if any, is copied here at container start; read last.
     : >/etc/php/maia-local.ini; \
     ln -s /etc/php/maia-local.ini "/etc/php/${PHP_VERSION}/apache2/conf.d/99-maia-local.ini"; \
