@@ -75,6 +75,7 @@ ch_scan=maia-test-$kind-ch-scan
 ch_web=maia-test-$kind-ch-web
 ch_dns=maia-test-$kind-ch-dns
 ch_volume=maia-test-$kind-ch-rules
+clean_scan=maia-test-$kind-clean-scan
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
 # hosts would be.
@@ -102,7 +103,7 @@ own=""
 web_own=""
 cleanup() {
     docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
-        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
+        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" "$ch_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -116,6 +117,11 @@ cleanup() {
     if [ -n "$own" ]; then
         docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$own" 2>/dev/null || true
+    fi
+    # The cleaner's folder: it wrote its copies there as root.
+    if [ -n "${clean_dir:-}" ]; then
+        docker run --rm -v "$clean_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$clean_dir" 2>/dev/null || true
     fi
     # The channel test's folder: the filter and the fixtures wrote in it as root.
     if [ -n "${ch_dir:-}" ]; then
@@ -4164,6 +4170,99 @@ if [ "$kind" = maia-database ]; then
     fi
     docker rm -f -v "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
     docker volume rm "$ch_volume" >/dev/null 2>&1 || true
+fi
+
+# --- maia-sa-clean: SpamAssassin files from an earlier installation ----------------
+# A folder as an older installation leaves it (tests/sa-old-fixture.sh), made
+# ready by maia-sa-clean in the filter's image: what it leaves out, changes and
+# carries over, what it says for .env, that it changes nothing of the old
+# folder and refuses the filter's own, and that a filter given the result
+# reads it without a complaint and runs its rule.
+if [ "$kind" = maia-database ]; then
+    note "maia-sa-clean: SpamAssassin files from an earlier installation"
+    clean_dir=$(mktemp -d)
+    chmod 0777 "$clean_dir"
+    sh "$root/tests/sa-old-fixture.sh" "$clean_dir/old"
+    clean_before=$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)
+    clean_rc=0
+    clean_out=$(docker run --rm --network "$net" "${scan_env[@]}" -v "$clean_dir/old:/old" \
+                    "$SCAN_IMAGE" maia-sa-clean /old 2>&1) || clean_rc=$?
+    cleaned=$clean_dir/old/cleaned
+    clean_local=$(cat "$cleaned/local.cf" 2>/dev/null) || clean_local=""
+    clean_report=$(cat "$cleaned/REPORT.txt" 2>/dev/null) || clean_report=""
+    if [ "$clean_rc" = 0 ] && grep -q 'reads the result without a complaint' <<<"$clean_report" \
+            && [ "$(cd "$cleaned" && LC_ALL=C ls | tr '\n' ' ')" = "KAM.cf MaiaOldTest.pm REPORT.txt local.cf oldplugin.pre " ]; then
+        ok "maia-sa-clean writes cleaned copies beside the old files, with a report, and SpamAssassin reads them without a complaint"
+    else
+        fail "maia-sa-clean: status $clean_rc; written: $(ls "$cleaned" 2>/dev/null | tr '\n' ' ')"
+        tail -n 30 <<<"$clean_out"
+    fi
+    if ! grep -q -e '^bayes_' -e '^user_awl' -e '^dcc_path' -e '^pyzor_path' -e '^dns_server' -e '^auto_whitelist' \
+                -e 'MAIA_OLD_GONE_RULE' -e '^pyzor_max' <<<"$clean_local" \
+            && grep -q -x 'required_score 4.5' <<<"$clean_local"; then
+        ok "the old host's database, tool and resolver settings are left out, and an unreadable line and a score of a rule that is gone; the rest stays"
+    else
+        fail "the cleaned local.cf:"
+        sed 's/^/     /' <<<"$clean_local"
+    fi
+    if grep -q -x 'pyzor_count_min 1' <<<"$clean_local" && grep -q -x 'score USER_IN_WELCOMELIST -6.0' <<<"$clean_local" \
+            && grep -q -x 'score MAIA_OLD_PLUGIN_RULE 1.0' <<<"$clean_local" \
+            && grep -q -x 'score RCVD_IN_DNSWL_HI -42' <<<"$clean_local" \
+            && grep -q 'left out: SpamAssassin has its rules itself now (RCVD_IN_DNSWL_HI)' <<<"$clean_report"; then
+        ok "a deprecated setting and a renamed rule take their new names, a score inside ifplugin stays, and a rule file SpamAssassin has itself is left out with its own score carried to local.cf"
+    else
+        fail "renames, ifplugin and the carried score: $(grep -e pyzor -e WELCOMELIST -e PLUGIN_RULE -e DNSWL <<<"$clean_local" | tr '\n' '|')"
+    fi
+    if grep -q -x "loadplugin MaiaOldTest $sa_etc/MaiaOldTest.pm" "$cleaned/oldplugin.pre" \
+            && grep -q 'v310.pre' <<<"$clean_report" && grep -q 'Mail::SpamAssassin::Plugin::AWL' <<<"$clean_report" \
+            && grep -q "KAM.cf (written)" <<<"$clean_report" && grep -q "Turn on KAM's update channel instead" <<<"$clean_report" \
+            && grep -q 'Not read by SpamAssassin, so left out: FuzzyOcr.words, local.cf.sample' <<<"$clean_report" \
+            && grep -q 'Folders, which SpamAssassin does not read, left out: archived/' <<<"$clean_report"; then
+        ok "a plugin of the old host's comes along with its path made the image's; SpamAssassin's own .pre files stay behind, with the plugins they loaded named; KAM.cf comes with advice; what SpamAssassin does not read is named"
+    else
+        fail "plugins, .pre files, KAM.cf and the rest: $(cat "$cleaned/oldplugin.pre" 2>/dev/null)"
+        sed 's/^/     /' <<<"$clean_report"
+    fi
+    if grep -q '^  MAIA_BAYES_USER=vscan ' <<<"$clean_report" && grep -q '^  MAIA_DNS_RESOLVERS=192.0.2.53 ' <<<"$clean_report" \
+            && ! grep -q 'MAIA_TXREP_USER=' <<<"$clean_report"; then
+        ok "the report gives the lines for .env that do what the left-out settings did (MAIA_BAYES_USER, MAIA_DNS_RESOLVERS)"
+    else
+        fail "the settings for .env: $(grep 'MAIA_' <<<"$clean_report" | tr '\n' '|')"
+    fi
+    if [ "$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)" = "$clean_before" ]; then
+        ok "the old files are as they were"
+    else
+        fail "maia-sa-clean changed the old files"
+    fi
+    clean_rc=0
+    clean_out=$(docker run --rm --network "$net" "${scan_env[@]}" -v "$clean_dir/old:/etc/maia/spamassassin" \
+                    "$SCAN_IMAGE" maia-sa-clean /etc/maia/spamassassin 2>&1) || clean_rc=$?
+    if [ "$clean_rc" = 1 ] && grep -q 'is the folder the filter reads your SpamAssassin files from' <<<"$clean_out"; then
+        ok "it refuses the folder the filter reads its files from"
+    else
+        fail "maia-sa-clean on the filter's own folder: status $clean_rc; $(tail -n 2 <<<"$clean_out")"
+    fi
+    # A filter with the cleaned copies as its own files.
+    mkdir "$clean_dir/own" "$clean_dir/own/spamassassin"
+    cp "$cleaned/local.cf" "$cleaned/oldplugin.pre" "$cleaned/MaiaOldTest.pm" "$cleaned/KAM.cf" "$clean_dir/own/spamassassin/"
+    chmod -R a+rX "$clean_dir/own"
+    docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
+    docker run -d --name "$clean_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
+        -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" "$SCAN_IMAGE" >/dev/null
+    if wait_for_scan "$clean_scan"; then
+        clean_log=$(docker logs "$clean_scan" 2>&1)
+        clean_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia old rule test\nMessage-ID: <maia-old-rule@example.net>\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n\nOld rules.\n'
+        clean_hits=$(printf '%s' "$clean_message" | docker exec -i "$clean_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null) || true
+        if ! grep -q 'spamassassin --lint' <<<"$clean_log" && grep -q 'MAIA_OLD_OWN_RULE' <<<"$clean_hits"; then
+            ok "a filter given the cleaned files starts without a complaint from SpamAssassin, and the old host's rule fires"
+        else
+            fail "the filter with the cleaned files: $(grep 'spamassassin --lint' <<<"$clean_log" | head -n 5 | tr '\n' '|')"
+        fi
+    else
+        fail "the filter with the cleaned files did not come up"
+        docker logs "$clean_scan" 2>&1 | tail -n 15
+    fi
+    docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
 fi
 
 # --- maia-db-check: what a database in use holds, a backup, the names moved --------

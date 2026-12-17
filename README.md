@@ -339,7 +339,54 @@ docker compose restart maia-scan maia-cron
   `maia-setup` asks for one; see
   [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists).
 - **More rule updates,** such as KAM's, from update channels besides
-  SpamAssassin's own; see the next section.
+  SpamAssassin's own; see
+  [Update channels: KAM and others](#update-channels-kam-and-others).
+- **Files from an earlier installation** are made ready by `maia-sa-clean`;
+  see [Files from an earlier installation](#files-from-an-earlier-installation).
+
+#### Files from an earlier installation
+
+SpamAssassin files from an older installation can rarely be copied in as
+they are: they name the old host's database and tool paths, load
+SpamAssassin's own `.pre` files in old versions, and score rules that no
+longer exist. `maia-sa-clean`, in the `maia-scan` image, makes copies ready
+for these images. Put the old files in a folder of their own on the host,
+then:
+
+```sh
+docker compose run --rm --no-deps -v /root/old-spamassassin:/old \
+    maia-scan maia-sa-clean /old
+```
+
+It writes cleaned copies to `/root/old-spamassassin/cleaned`, with
+`REPORT.txt`, which says line by line what it changed or left out and why.
+It changes nothing in the old folder, and never writes to
+`/opt/maia/spamassassin`: look the copies over, then put the ones you want
+there and restart `maia-scan` and `maia-cron`.
+
+- **Left out:** where Bayes data and sender reputation were kept (the
+  images keep both in the Maia database), the paths of DCC, Pyzor and
+  Razor, and SpamAssassin's own `.pre` files (`init.pre`, `v310.pre` and so
+  on; the image has their current versions). Plugins those loaded that the
+  filter does not are named.
+- **Turned into settings for `.env`:** the names the data was kept under
+  (`MAIA_BAYES_USER`, `MAIA_TXREP_USER`) and `dns_server` lines
+  (`MAIA_DNS_RESOLVERS`).
+- **A rule file SpamAssassin has itself now,** such as an old copy of the
+  Mailspike or DNSWL rules, is left out. Scores of yours in it that differ
+  from SpamAssassin's go to `local.cf`. A copy of KAM's rules comes with
+  advice to use KAM's channel instead.
+- **Changed:** settings SpamAssassin calls deprecated (`pyzor_max` to
+  `pyzor_count_min`), and rules SpamAssassin 4 renamed (`USER_IN_WHITELIST`
+  to `USER_IN_WELCOMELIST`).
+- **Left out after a lint with the filter's own plugins:** lines SpamAssassin
+  cannot read, and scores and descriptions of rules that do not exist,
+  except inside `if` and `ifplugin`.
+- A plugin of your own (`.pm`) comes along, with its path in `loadplugin`
+  made the image's.
+
+It ends with 0 when SpamAssassin reads the result without a complaint, and
+2 when it still has some; the report lists them.
 
 #### Update channels: KAM and others
 
@@ -1412,8 +1459,9 @@ unless `--db-layout upgrade` or `--db-names migrate` says so;
 `--db-own-backup` goes on where no backup can be made from here, and
 `--no-db-check` skips the check. The next steps it prints then say how to
 take over from the old installation: stop its `maiad` and its cron jobs once
-this host takes the mail, and give `MAIA_KEY_FILE` the key of mail it stored
-encrypted.
+this host takes the mail, give `MAIA_KEY_FILE` the key of mail it stored
+encrypted, and bring its SpamAssassin files over with `maia-sa-clean` (see
+[Files from an earlier installation](#files-from-an-earlier-installation)).
 
 The same by hand:
 
@@ -2122,6 +2170,12 @@ fresh database and exercises the images against it:
   files named in the log, the channels waiting while SpamAssassin's own
   rules are absent, a file of yours that would hide a channel's named, and
   a channel's rules removed with its file;
+- `maia-sa-clean` on a SpamAssassin folder as an older installation leaves
+  it: the old host's settings left out, deprecated settings and renamed
+  rules changed, a rule file SpamAssassin has itself left out with its
+  score carried over, a plugin of the old host's brought along, the lines
+  for `.env`, the old files unchanged, and a filter that reads the result
+  without a complaint and runs its rule;
 - `maia-db-check` on a database with SpamAssassin's data under several
   names: its report, a database that does not answer, a complete backup,
   and the names moved to one, with the counts of shared tokens and senders

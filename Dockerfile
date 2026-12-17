@@ -700,7 +700,7 @@ COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch \
-     scan/maia-scan-dns-check scan/maia-sa-update /usr/local/bin/
+     scan/maia-scan-dns-check scan/maia-sa-update scan/maia-sa-clean /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
@@ -708,7 +708,7 @@ RUN set -eux; \
     chmod 0755 /usr/local/sbin/maiad /usr/local/sbin/maia-write-maiad-conf \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
                /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
-               /usr/local/bin/maia-scan-dns-check /usr/local/bin/maia-sa-update \
+               /usr/local/bin/maia-scan-dns-check /usr/local/bin/maia-sa-update /usr/local/bin/maia-sa-clean \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
                /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
@@ -768,6 +768,7 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-scan-logwatch; \
     perl -c /usr/local/bin/maia-scan-dns-check; \
     bash -n /usr/local/bin/maia-sa-update; \
+    perl -c /usr/local/bin/maia-sa-clean; \
     # The example channel file is KAM's, and its key the one KAM publishes.
     maia-sa-update --check /usr/share/maia/local/spamassassin/channel.d/KAM_channel.conf.example \
         | grep -q 'kam.sa-channels.mcgrail.com, whose updates must be signed with key 21D97142272C9066FCAA792B4A156DA524C063D8$'; \
