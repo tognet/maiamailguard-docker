@@ -46,6 +46,9 @@ maia-write-conf --filter
 maia-write-maiad-conf
 
 maia_spamassassin_files
+# SpamAssassin update channels of your own (maia-sa-update): KAM's, ready to
+# be turned on by taking .example off its name.
+maia_populate spamassassin channel.d/KAM_channel.conf.example
 
 if [ "${1:-scan}" != "scan" ]; then
     exec "$@"

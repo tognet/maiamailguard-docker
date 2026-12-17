@@ -338,6 +338,76 @@ docker compose restart maia-scan maia-cron
   when asked through the big public resolvers, and then quietly add nothing.
   `maia-setup` asks for one; see
   [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists).
+- **More rule updates,** such as KAM's, from update channels besides
+  SpamAssassin's own; see the next section.
+
+#### Update channels: KAM and others
+
+`maia-scan` fetches SpamAssassin's rule updates at its start and every
+`MAIA_SA_UPDATE_HOURS` (24). Besides SpamAssassin's own channel it fetches
+every channel with a file in `/opt/maia/spamassassin/channel.d`. Rule
+publishers give these files out for Red Hat's `channel.d`; each names the
+channel and holds the key its updates are signed with. A new channel takes
+effect at the next start (`docker compose restart maia-scan`) or update check.
+
+**KAM's channel** is there already, switched off:
+`channel.d/KAM_channel.conf.example` is the file KAM publishes at
+<https://mcgrail.com/downloads/KAM_channel.conf>, unchanged. To turn it on,
+take `.example` off its name:
+
+```sh
+mv /opt/maia/spamassassin/channel.d/KAM_channel.conf.example \
+   /opt/maia/spamassassin/channel.d/KAM_channel.conf
+docker compose restart maia-scan
+docker compose logs maia-scan | grep -i 'channel'
+```
+
+The log says `new rules from channel kam.sa-channels.mcgrail.com`. Its key
+is the one KAM publishes on
+<https://mcgrail.com/template/kam.cf_channel>, fingerprint
+`21D9 7142 272C 9066 FCAA 792B 4A15 6DA5 24C0 63D8`; the image's build
+checks that.
+
+If you copied `KAM.cf` into `/opt/maia/spamassassin` by hand before, take it
+out. Your files there are read after the channel's, so an old copy would
+win over the current rules wherever both define one. The log warns about
+any file of yours with the name of one a channel brings.
+
+**Another channel:** put its file in `channel.d`, under a name ending in
+`.conf`. To see what a file holds before turning it on:
+
+```sh
+docker compose exec maia-scan maia-sa-update --check /etc/maia/spamassassin/channel.d/NAME.conf
+```
+
+How the channels are handled:
+
+- **The file is read, never run.** Only `CHANNELURL=`, `KEYID=` and the key
+  block are taken from it. The key must be the one `KEYID` names; it goes
+  into a keyring of the channel's own, and only that key may sign the
+  channel's updates. Nothing is downloaded to get it.
+- **Each channel is fetched separately.** One that fails stops neither the
+  others nor the filter; the log names it and says why, and its rules stay
+  as they were. `sa-update` checks every update's signature, and has
+  SpamAssassin read it, before installing it.
+- **They wait for SpamAssassin's own rules.** Once
+  `/var/lib/spamassassin/VERSION` exists, SpamAssassin reads its rules from
+  there and nowhere else. So the channels are fetched only after
+  SpamAssassin's own update has arrived there; otherwise a channel's rules
+  would replace all of SpamAssassin's.
+- **Taking a channel's file away removes its rules** at the next check.
+- **When rules change**, maiad starts again to load them, as it does for
+  SpamAssassin's own updates.
+- **`MAIA_SA_UPDATE=0` turns off every update,** the channels' included.
+
+To run the updates now, without waiting for the next check:
+
+```sh
+docker compose exec maia-scan maia-sa-update
+```
+
+maiad loads rules that arrive this way at its next start
+(`docker compose restart maia-scan`).
 
 ### Updating
 
@@ -689,7 +759,9 @@ too. Each container is given its own part of the folder:
 │   └── newuser.tpl            the mail a new account receives
 ├── spamassassin/            maia-scan and maia-cron
 │   ├── local.cf               SpamAssassin settings of your own, with examples
-│   └── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
+│   ├── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
+│   └── channel.d/             SpamAssassin update channels besides its own;
+│       └── KAM_channel.conf.example   KAM's, switched off
 ├── keys/                    maia-scan, maia-cron and maia-web, read-only
 │   └── blowfish.key           the key for mail stored encrypted, if you want that
 ├── web/                     maia-web
@@ -1910,7 +1982,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests, and the check of the DNS blocklists at the start |
 | `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. On Linux `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
-| `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
+| `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24): SpamAssassin's own channel and [those in `channel.d`](#update-channels-kam-and-others) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
 | `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |
 
@@ -1919,10 +1991,10 @@ Files and volumes:
 | Path in the container | Purpose |
 |---|---|
 | `/var/lib/clamav` | Volume: virus signatures |
-| `/var/lib/spamassassin` | Volume: SpamAssassin rule updates |
+| `/var/lib/spamassassin` | Volume: SpamAssassin rule updates, SpamAssassin's own and your channels' |
 | `/var/lib/maia/.razor` | Volume: the Razor identity |
 | `/etc/maia/scan/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold; `/opt/maia/scan` on the host |
-| `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
+| `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron`. Update channels in `channel.d`; see [Update channels: KAM and others](#update-channels-kam-and-others) |
 | `/etc/maia/keys/` | The key for mail stored encrypted (`MAIA_KEY_FILE`), read-only; `/opt/maia/keys` on the host, shared with the others |
 
 How the filter is fenced in and watched is described under
@@ -1944,6 +2016,13 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
+- SpamAssassin update channels of your own, served by the test itself with
+  throwaway keys: a channel's update installed and its rule firing, an
+  update signed with another key refused, a channel that cannot be reached
+  failing by name without stopping the others or the filter, broken channel
+  files named in the log, the channels waiting while SpamAssassin's own
+  rules are absent, a file of yours that would hide a channel's named, and
+  a channel's rules removed with its file;
 - logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
   the start, and over POP3; and a mail server that offers no STARTTLS,
   which logs the mailbox in, and gets no password once the setting

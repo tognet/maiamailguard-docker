@@ -105,7 +105,9 @@ container.
   `clamd` answers and `maiad` gets through the check described below.
 - **Signatures and rules keep themselves current.** `freshclam` looks for new
   virus signatures twelve times a day, and SpamAssassin's rule updates are
-  fetched at every start and every 24 hours.
+  fetched at every start and every 24 hours: SpamAssassin's own, and those
+  of any update channel you add, such as KAM's.
+  [Update channels: KAM and others](README.md#update-channels-kam-and-others)
 - **Chinese text in GB18030 is decoded in full.** SpamAssassin decodes a
   message's text to UTF-8 before its rules look at it (`normalize_charset`,
   on by default since 4.0). For GB18030 Perl needs `Encode::HanExtra`, which
