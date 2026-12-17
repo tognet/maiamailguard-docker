@@ -873,6 +873,39 @@ run_suite() {
     else
         fail "the web interface alone: $(calls); $(tail -n 6 "$host/out")"
     fi
+    # The largest message: the mail server here against maiad's in the database.
+    printf '%s\n' "report status=ok" "report version=MariaDB 11.8.3" "report size_mb=40" "report tables=all" \
+        "report layout=current" "report size_limit=1048576" "report max_allowed_packet=16777216" \
+        "report bayes_user=maia" "report txrep_user=maia" "report bayes_sql=1" "report txrep_sql=1" "report backup=yes" >"$work/report-size.txt"
+    if DB_REPORT=$work/report-size.txt dbsetup db-size --yes --up --database-in-use COMPOSE_PROFILES=mx,cron,scan,web MAIA_MX_HOSTNAME=mx.example.com \
+            && [ "$(value "$host/opt/.env" MAIA_MESSAGE_SIZE_LIMIT)" = 1M ] \
+            && grep -q 'maiad takes 1 MB (System Configuration), and so does the mail server now (MAIA_MESSAGE_SIZE_LIMIT=1M)' "$host/out"; then
+        ok "with the size limit left at its default, the mail server takes what maiad in the database does"
+    else
+        fail "the size limit from the database: $(grep 'SIZE_LIMIT' "$host/opt/.env"); $(grep -i 'largest' "$host/out")"
+    fi
+    if DB_REPORT=$work/report-size.txt dbsetup db-size-own --yes --up --database-in-use COMPOSE_PROFILES=mx,cron,scan,web \
+            MAIA_MX_HOSTNAME=mx.example.com MAIA_MESSAGE_SIZE_LIMIT=50M \
+            && [ "$(value "$host/opt/.env" MAIA_MESSAGE_SIZE_LIMIT)" = 50M ] \
+            && grep -q 'largest message: the mail server 50 MB, maiad 1 MB; MAIA_MESSAGE_SIZE_LIMIT=1M makes them agree' "$host/out"; then
+        ok "one given on the command line is kept, and the difference named"
+    else
+        fail "a size limit given: $(grep 'SIZE_LIMIT' "$host/opt/.env"); $(grep -i 'largest' "$host/out")"
+    fi
+    sed -e 's/^report size_limit=.*/report size_limit=26214400/' "$work/report-size.txt" >"$work/report-packet.txt"
+    if DB_REPORT=$work/report-packet.txt dbsetup db-packet --yes --up --database-in-use \
+            && grep -q "max_allowed_packet: 16 MB, below maiad's 25 MB" "$host/out" \
+            && grep -q "max_allowed_packet is 16 MB, below maiad's" "$host/out" \
+            && grep -q 'max_allowed_packet = 64M under \[mysqld\] on that server' "$host/out"; then
+        ok "a database server whose max_allowed_packet is below maiad's limit: the next steps say what to set"
+    else
+        fail "max_allowed_packet below maiad's limit: $(sed -n '/What comes next/,$p' "$host/out" | head -n 20)"
+    fi
+    if grep -q 'largest message' "$work/db-plain/out"; then
+        fail "a report without the size limit still spoke of it"
+    else
+        ok "without the size limit in the report, nothing is said of it"
+    fi
     refused "--db-names takes keep or migrate" "takes keep or migrate" --yes --db-names other --dir "$host"
     refused "--db-layout needs its value apart" "write --db-layout and its value apart" --yes --db-layout=upgrade --dir "$host"
     unset -f dbrun dbsetup calls

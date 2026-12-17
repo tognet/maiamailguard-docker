@@ -355,6 +355,19 @@ case "$row" in
     "Y Y" | "N N") ok "its default account keeps or discards clean mail as the system default does" ;;
     *) fail "discard_ham of the first domain and of the system default: '$row'" ;;
 esac
+# The largest message maiad takes, as the Maia source's schema sets it, and
+# what the mail server here takes unless told otherwise (MAIA_MESSAGE_SIZE_LIMIT).
+row=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+if [ "$db_type" = mysql ]; then size_schema=maia-mysql.sql; else size_schema=maia-pgsql.sql; fi
+if docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F '26214400' "/usr/share/maia/schema/$size_schema"; then
+    if [ "$row" = 26214400 ]; then
+        ok "a new database's maiad takes messages of up to 25 MB (maia_config.size_limit)"
+    else
+        fail "a new database's maia_config.size_limit is '$row', not 26214400"
+    fi
+else
+    skipped "this Maia source's schema does not set the 25 MB message size limit"
+fi
 
 if [ "$kind" = maia-database ]; then
     # MAIA_START_FILTERING=0: a second, throw-away database that must start
@@ -1753,6 +1766,19 @@ if [ "$scan_up" = 1 ]; then
         fi
     else
         skipped "this Maia source's configtest.pl does not check where maiad is installed"
+    fi
+    # Its Message size limit row, with MySQL and MariaDB: maiad's limit
+    # against the server's max_allowed_packet (64M in both test servers).
+    if [ "$db_type" = mysql ] && docker exec "$scan" grep -q 'Message size limit' /var/lib/maia/scripts/configtest.pl; then
+        configtest=$(docker exec -u maia "$scan" /var/lib/maia/scripts/configtest.pl 2>&1 || true)
+        size_now=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        if grep -q "^Message size limit *: OK ($size_now bytes; max_allowed_packet 67108864)\$" <<<"$configtest"; then
+            ok "configtest.pl's Message size limit row: OK, maiad's limit under max_allowed_packet (64 MB)"
+        else
+            fail "configtest.pl's Message size limit row: $(grep 'Message size limit' <<<"$configtest" | tr '\n' ' ')"
+        fi
+    elif [ "$db_type" = mysql ]; then
+        skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
@@ -3565,6 +3591,17 @@ if [ "$scan_up" = 1 ]; then
             -c 'maia-mx-configure 2>/tmp/said; status=$?; postconf -h smtpd_client_restrictions; cat /tmp/said; exit $status' 2>&1
     }
     if [ "$kind" = maia-database ]; then
+        # The largest message, unless MAIA_MESSAGE_SIZE_LIMIT says otherwise:
+        # 25 MB, what a new database's maiad takes.
+        out=$(docker run --rm --network none --entrypoint sh \
+            -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+            -e MAIA_DELIVER_HOST=mail.example.com "$MX_IMAGE" \
+            -c 'maia-mx-configure 2>/dev/null; postconf -h message_size_limit' 2>&1) || true
+        if [ "$out" = 26214400 ]; then
+            ok "maia-mx takes messages of up to 25 MB unless told otherwise, as a new database's maiad does"
+        else
+            fail "maia-mx's message_size_limit without MAIA_MESSAGE_SIZE_LIMIT: $out"
+        fi
         out=$(mx_rbls "zen.spamhaus.org bl.example.net") || true
         if grep -q -x 'permit_mynetworks, reject_rbl_client zen.spamhaus.org=127.0.0.\[2..11\], reject_rbl_client bl.example.net' <<<"$out" \
                 && grep -q 'zen.spamhaus.org is asked as zen.spamhaus.org=127.0.0.\[2..11\]' <<<"$out"; then
@@ -4150,8 +4187,11 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
             && grep -q '^report bayes_name=vscan 3$' <<<"$names_report" && grep -q '^report bayes_name=maia 2$' <<<"$names_report" \
             && grep -q '^report bayes_name=old2 1$' <<<"$names_report" && grep -q '^report txrep_name=vscan 2$' <<<"$names_report" \
             && grep -q "^report bayes_user=$bayes_user\$" <<<"$names_report" && grep -q '^report backup=yes$' <<<"$names_report" \
-            && ! grep -q 'maia-user-' <<<"$names_report"; then
-        ok "maia-db-check --report: Maia's tables and the current layout, each name SpamAssassin's data is under, with counts, and no account's own"
+            && ! grep -q 'maia-user-' <<<"$names_report" \
+            && grep -q "^report size_limit=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')\$" <<<"$names_report" \
+            && if [ "$db_type" = mysql ]; then grep -q '^report max_allowed_packet=67108864$' <<<"$names_report"
+               else ! grep -q '^report max_allowed_packet=' <<<"$names_report"; fi; then
+        ok "maia-db-check --report: Maia's tables and the current layout, each name SpamAssassin's data is under, with counts, and no account's own, maiad's size limit and the server's max_allowed_packet"
     else
         fail "maia-db-check --report:"
         sed 's/^/     /' <<<"$names_report"

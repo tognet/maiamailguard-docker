@@ -5,9 +5,11 @@
 #   maia-db-check
 #       Says what the database holds, and changes nothing: whether Maia's
 #       tables are there, whether its layout is the current one (maiadbtool.pl
-#       --check-layout), and the names SpamAssassin's Bayes data and sender
+#       --check-layout), the names SpamAssassin's Bayes data and sender
 #       reputation (TxRep) are filed under, against the names these containers
-#       use (MAIA_BAYES_USER, MAIA_TXREP_USER).
+#       use (MAIA_BAYES_USER, MAIA_TXREP_USER), and the largest message maiad
+#       takes (maia_config.size_limit; with MySQL or MariaDB, also the
+#       server's max_allowed_packet, which caps it).
 #   maia-db-check --report
 #       The same, as "report NAME=VALUE" lines for maia-setup.
 #   maia-db-check --backup DIR
@@ -133,6 +135,29 @@ sub database_bytes {
     return $bytes || 0;
 }
 
+# The largest message maiad takes, in bytes (Maia's System Configuration),
+# and the database server's max_allowed_packet, which caps it with MySQL and
+# MariaDB: maiad keeps a quarantined message in one row. undef where unknown.
+sub size_limits {
+    my ($limit, $packet);
+    eval {
+        local $dbh->{PrintError} = 0;
+        ($limit) = $dbh->selectrow_array("SELECT size_limit FROM maia_config WHERE id = 0");
+        ($packet) = $dbh->selectrow_array('SELECT @@max_allowed_packet') if $is_mysql;
+    };
+    $limit  = undef unless defined $limit && $limit =~ /^[0-9]+\z/;
+    $packet = undef unless defined $packet && $packet =~ /^[0-9]+\z/;
+    return ($limit, $packet);
+}
+
+# "25 MB", "1.5 MB", "900 KB"
+sub size_text {
+    my ($bytes) = @_;
+    return sprintf('%d KB', $bytes / 1024 + 0.5) if $bytes < 1048576;
+    my $mb = $bytes / 1048576;
+    return $mb == int($mb) ? sprintf('%d MB', $mb) : sprintf('%.1f MB', $mb);
+}
+
 # name => [tokens, spam, ham], and the number of accounts with their own.
 sub bayes_names {
     my (%names, $accounts);
@@ -218,7 +243,7 @@ sub report {
     $r{bytes}   = database_bytes();
     $r{tables}  = !@missing ? 'all' : @missing == @expected ? 'none' : 'some';
 
-    my (@layout_lines, $bayes, $accounts, $txrep);
+    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet);
     if ($r{tables} eq 'all') {
         my $option = layout_option('check');
         if (!defined $option) {
@@ -236,6 +261,7 @@ sub report {
                        :                                                              'error';
         }
         ($bayes, $accounts) = bayes_names();
+        ($limit, $packet) = size_limits();
         $txrep = $present{txrep} ? txrep_names() : {};
     }
     my ($bayes_user, $txrep_user) = sa_user_names();
@@ -254,6 +280,8 @@ sub report {
                 print "report bayes_name=$name $bayes->{$name}[0]\n";
             }
             print "report bayes_accounts=$accounts\n";
+            print "report size_limit=$limit\n" if defined $limit;
+            print "report max_allowed_packet=$packet\n" if defined $packet;
             for my $name (sort { $txrep->{$b} <=> $txrep->{$a} || $a cmp $b } keys %$txrep) {
                 print "report txrep_name=$name $txrep->{$name}\n";
             }
@@ -291,6 +319,16 @@ sub report {
     print "Bayes data, by name (tokens): " . $names->($bayes, sub { $bayes->{$_[0]}[0] }) . "\n";
     print "  and $accounts account(s) with Bayes data of their own (maia-user-N)\n" if $accounts;
     print "Sender reputation, by name (senders): " . $names->($txrep, sub { $txrep->{$_[0]} }) . "\n";
+    if (defined $limit) {
+        my $line = "Largest message maiad takes: " . size_text($limit) . " (Message size limit, System Configuration)";
+        if (defined $packet) {
+            $line .= $limit > $packet
+                ? "; but the server's max_allowed_packet is " . size_text($packet)
+                  . ", so none above that less 1 KB: set max_allowed_packet = 64M under [mysqld]"
+                : "; max_allowed_packet " . size_text($packet);
+        }
+        print "$line\n";
+    }
     print "These containers use: $bayes_user for Bayes (MAIA_BAYES_USER), "
         . "$txrep_user for the sender reputation (MAIA_TXREP_USER)\n";
     print "Backup before a change: " . ($tool ? "$tool, with --backup DIR" : "not from here: $why_not") . "\n";

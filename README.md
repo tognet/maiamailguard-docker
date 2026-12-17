@@ -914,6 +914,44 @@ that a new installation filters without a visit to the settings:
 - **To start as upstream does,** with no domain and nothing filtered until you
   say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
 
+### Message size
+
+Three limits decide the largest message Maia takes, and they should agree:
+
+- **The mail server**, `maia-mx`: `MAIA_MESSAGE_SIZE_LIMIT` in `.env`,
+  `25M` unless set. It refuses a larger message at the door.
+- **maiad**: Message size limit in Maia's System Configuration
+  (`maia_config.size_limit`), 25 MB in a new database. A database from an
+  earlier installation keeps its own value. Oversize policy, on the same
+  page, says what becomes of a larger message: bounced, or passed on
+  unscanned.
+- **MariaDB or MySQL**: maiad keeps a quarantined message whole, in one row,
+  and takes none larger than the server's `max_allowed_packet` less 1024
+  bytes. `maia-database` has it at 64 MB (`MAIA_DB_MAX_PACKET`); MariaDB's
+  own default is 16 MB. On a server of your own, set it under `[mysqld]`:
+
+  ```ini
+  [mysqld]
+  max_allowed_packet = 64M
+  ```
+
+  PostgreSQL has no such limit.
+
+On a database Maia uses already, `maia-setup` compares them before it starts
+Maia: a mail server whose limit was left at its default takes what maiad
+takes, one you set is kept with the difference named, and a
+`max_allowed_packet` below maiad's limit is named in the next steps (see
+[Moving an existing Maia in](#moving-an-existing-maia-in)). Maia's own check
+says the same about the database server:
+
+```sh
+docker compose exec -u maia maia-scan /var/lib/maia/scripts/configtest.pl
+```
+
+Its Message size limit row says OK, or what to set. While maiad scans a large
+message, its process takes many times the message's size in memory, some
+225 MB for 16 MB; count that in `MAIA_SCAN_MEMORY` before raising the limits.
+
 ### DNS resolvers for the blocklists
 
 The mail filter's SpamAssassin, and the mail server when `MAIA_MX_RBLS` is
@@ -1343,7 +1381,7 @@ A database in use is looked at before anything starts, on a host that runs
 the filter or `maia-cron`. When `maia-setup` builds and starts Maia, it
 builds the images first, then runs `maia-db-check` in `maia-cron` (or
 `maia-scan`), which reads the database and changes nothing. What it finds
-can lead to two questions:
+can lead to a few questions:
 
 - **An older layout:** upgrade it now, after a backup, or leave it; see
   [A database of an older Maia](#a-database-of-an-older-maia).
@@ -1361,6 +1399,9 @@ can lead to two questions:
   - An account's own Bayes data (`maia-user-N`, see
     [A Bayes database for each account](#a-bayes-database-for-each-account))
     is never touched.
+- **The largest message,** where this host runs the mail server: maiad's
+  limit in the database against `MAIA_MESSAGE_SIZE_LIMIT`; see
+  [Message size](#message-size).
 
 Before a change, this host's containers are stopped, and the database is
 written to `/opt/maia/backups`, compressed, for root only. If no backup can
@@ -1899,7 +1940,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_MX_HOSTNAME` | | The name your MX record points to |
 | `MAIA_MAIL_DOMAIN` | from the host name | The domain part of your e-mail addresses |
 | `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
-| `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
+| `MAIA_MESSAGE_SIZE_LIMIT` | `25M` | Largest message accepted: bytes, or a number with `K`, `M` or `G`. Keep it at maiad's own limit, Maia's Message size limit under System Configuration (25 MB in a new database); see [Message size](#message-size) |
 | `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
 | `MAIA_DNS_RESOLVERS` | | On Linux read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`. On FreeBSD the image asks them through dnsmasq of its own. See [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
@@ -2086,6 +2127,9 @@ fresh database and exercises the images against it:
   and the names moved to one, with the counts of shared tokens and senders
   added and an account's own Bayes data untouched. For `mariadb` and
   `postgres`, also the layout of Maia 1.0.2a found and upgraded through it;
+- the largest message: a new database's maiad takes 25 MB, and so does
+  `maia-mx` unless told otherwise; with MariaDB, `configtest.pl`'s Message
+  size limit row finds `max_allowed_packet` above maiad's limit;
 - logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
   the start, and over POP3; and a mail server that offers no STARTTLS,
   which logs the mailbox in, and gets no password once the setting
@@ -2117,7 +2161,8 @@ With a stand-in for `maia-db-check`'s report, it checks what happens to a
 database in use before the start: the questions about an older layout and
 SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
 backup before a change and what follows when it fails, and a database that
-does not answer or is empty. `tests/setup-menus.py` then works the
+does not answer or is empty, and the mail server's size limit against
+maiad's. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
 run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
 what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
