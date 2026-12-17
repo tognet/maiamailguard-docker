@@ -1227,6 +1227,193 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "MAIA_URL_PATH without the web interface: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $(tail -n 5 "$host/out")"
     fi
 
+    note "[${shell[*]}] --from: an earlier installation's files"
+    # tests/from-earlier-fixture.sh: Maia 1.0.4 from FreeBSD's package, with
+    # PostgreSQL elsewhere, IMAP logins, mail stored encrypted, and settings
+    # of the site's own among Maia's defaults and the old host's paths.
+    old=$work/old-1.0.4
+    [ -d "$old" ] || sh "$root/tests/from-earlier-fixture.sh" "$old" freebsd-1.0.4
+    old_sum=$(cd "$old" && cat maiad.conf maia.conf config.php blowfish.key | cksum)
+    from() { local host=$1; shift; setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --from "$old" "$@"; }
+    host=$(new_host from)
+    if from "$host" COMPOSE_PROFILES=mx,scan,web,cron MAIA_DELIVER_HOST=mail.example.net \
+            MAIA_SMTP_HOST=mail.example.net >"$host/out" 2>&1; then
+        ok "maia-setup --from an installation of Maia 1.0.4"
+    else
+        fail "maia-setup --from"; tail -n 20 "$host/out"
+    fi
+    env=$host/opt/.env
+    expect "the database's kind, from maia.conf" "$env" MAIA_DB_TYPE pgsql
+    expect "its server" "$env" MAIA_DB_HOST sql1.example.net
+    expect "its account" "$env" MAIA_DB_USER maia
+    expect "its password" "$env" MAIA_DB_PASSWORD 'S3cret!pw'
+    if grep -q '^MAIA_DB_PORT=' "$env"; then fail "PostgreSQL's own port written: $(grep '^MAIA_DB_PORT=' "$env")"; else ok "PostgreSQL's own port is not written"; fi
+    expect "the mail server's name, from maiad.conf" "$env" MAIA_MX_HOSTNAME mx2.example.net
+    expect "the mail domain" "$env" MAIA_MAIL_DOMAIN example.net
+    expect "the filter's process count" "$env" MAIA_SCAN_PROCESSES 6
+    expect "the web interface's address, without its last slash" "$env" MAIA_BASE_URL https://maia.example.net/maia
+    expect "logins" "$env" MAIA_AUTH_METHOD imap
+    expect "the IMAP server, on its TLS port, from config.php" "$env" MAIA_IMAP_HOST ssl://mail.example.net
+    expect "the login name" "$env" MAIA_ADDRESS_REWRITING_TYPE 4
+    expect "the time zone, from config.php" "$env" TZ America/New_York
+    expect "the domains maiad counted as local, as a line of yours" "$env" MAIA_LOCAL_DOMAINS ".example.net .example.org"
+    expect "the language" "$env" MAIA_DEFAULT_LANGUAGE de
+    expect "the session timeout" "$env" MAIA_SESSION_TIMEOUT 30
+    expect "the key of the mail stored encrypted" "$env" MAIA_KEY_FILE /etc/maia/keys/blowfish.key
+    if cmp -s "$old/blowfish.key" "$host/opt/keys/blowfish.key" && [ "$(stat -c %a "$host/opt/keys/blowfish.key")" = 600 ]; then
+        ok "the key is copied beside the others' keys, for its owner only"
+    else
+        fail "the key: $(ls -l "$host/opt/keys" 2>&1 | tr '\n' ' ')"
+    fi
+    scan_local=$host/opt/scan/maiad.local.conf
+    if [ "$(head -n 1 "$scan_local")" = "$(head -n 1 "$root/opt-maia/scan/maiad.local.conf")" ] \
+            && grep -q '^\$MAXFILES = 3000;' "$scan_local" && grep -q "^\$sa_spam_subject_tag = '\[SPAM\] ';" "$scan_local" \
+            && grep -q "this site's own list" "$scan_local" && [ "$(stat -c %a "$scan_local")" = 600 ]; then
+        ok "maiad.local.conf: the starter file, then the filter's settings the site changed"
+    else
+        fail "maiad.local.conf:"; cat "$scan_local"
+    fi
+    if grep -q -e daemon_user -e MYHOME -e max_servers -e lookup_sql_dsn -e this_site_only -e sa_auto_whitelist \
+            -e read_hash -e av_scanners -e '^\$MAXLEVELS' -e inet_acl -e LOGFILE "$scan_local"; then
+        fail "maiad.local.conf has what it should not: $(grep -e daemon_user -e MYHOME -e max_servers -e lookup_sql_dsn -e this_site_only -e sa_auto_whitelist -e read_hash -e av_scanners -e '^\$MAXLEVELS' -e inet_acl -e LOGFILE "$scan_local" | tr '\n' '|')"
+    else
+        ok "but not the old host's paths, account, logging and virus scanner, nor .env's settings, Maia's defaults, or what the new maiad does not know"
+    fi
+    cron_local=$host/opt/cron/maia.local.conf
+    if grep -q '^\$workers = 4;' "$cron_local" && grep -q '^\$autolearn_spam_threshold = 10;' "$cron_local" \
+            && grep -q '^\$report_options = 0;' "$cron_local" \
+            && ! grep -v '^#' "$cron_local" | grep -q -e '\$dsn' -e '\$password' -e base_url -e script_dir -e '\$mail_types'; then
+        ok "maia.local.conf: the scripts' settings the site changed, and nothing else"
+    else
+        fail "maia.local.conf:"; cat "$cron_local"
+    fi
+    web_local=$host/opt/web/config.local.php
+    if [ "$(head -n 1 "$web_local")" = "<?php" ] && grep -q '^\$chart_font = "/usr/local/share/fonts/site.ttf";' "$web_local" \
+            && ! grep -q -e maia_sql_dsn -e loglevel -e enable_stats_tracking -e ini_set -e banner_title -e auth_imap "$web_local"; then
+        ok "config.local.php: the web interface's settings the site changed, and nothing else"
+    else
+        fail "config.local.php:"; cat "$web_local"
+    fi
+    list=$host/opt/from-earlier-installation.txt
+    if [ -f "$list" ] && [ "$(stat -c %a "$list")" = 600 ] && grep -q 'line 7 .*\$daemon_user .*the account maiad ran as' "$list" \
+            && grep -q 'line 63 .*\$this_site_only .*the new maiad has no such setting' "$list" \
+            && grep -q 'maiad ran as vscan' "$list" && grep -q 'Maia 1.0.4' "$list" \
+            && grep -q 'with the database string of Maia before 1.05 (PEAR DB)' "$list"; then
+        ok "the list of what was taken and left out, line by line, is kept with your own files"
+    else
+        fail "the list:"; cat "$list" 2>&1 | head -n 40
+    fi
+    if grep -q -e 'S3cret' -e 'S3cret%21pw' "$list" "$host/out"; then
+        fail "the database password is in the list or on the screen"
+    else
+        ok "the database password is in neither the list nor what is shown"
+    fi
+    if grep -q '^Taken as answers' "$host/out" && grep -q 'This list, with every setting left out' "$host/out" \
+            && grep -q 'mail it stored encrypted: its key is in' "$host/out"; then
+        ok "the list is shown at the end, and the next steps say the key is in place"
+    else
+        fail "what --from shows:"; tail -n 40 "$host/out"
+    fi
+    if [ "$(cd "$old" && cat maiad.conf maia.conf config.php blowfish.key | cksum)" = "$old_sum" ]; then
+        ok "the old files are not changed"
+    else
+        fail "the old files were changed"
+    fi
+
+    # The command line comes first, the old files next, then the current .env;
+    # a file of yours with settings in it stays as it is.
+    host=$(new_host from-again)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=mx,scan,web,cron MAIA_DB_HOST=db.example.net \
+        MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.net MAIA_SCAN_PROCESSES=3 MAIA_BASE_URL=https://maia.example.net/maia \
+        MAIA_SMTP_HOST=mail.example.net >/dev/null 2>&1
+    mkdir -p "$host/opt/scan"
+    printf '$sa_timeout = 30;\n' >"$host/opt/scan/maiad.local.conf"
+    if from "$host" MAIA_DB_HOST=db2.example.net >"$host/out" 2>&1; then
+        expect "the command line's database server, not the old files'" "$host/opt/.env" MAIA_DB_HOST db2.example.net
+        expect "the old files' process count, not the current .env's" "$host/opt/.env" MAIA_SCAN_PROCESSES 6
+        if [ "$(cat "$host/opt/scan/maiad.local.conf")" = '$sa_timeout = 30;' ] \
+                && grep -q '^\$MAXFILES = 3000;' "$host/opt/scan/maiad.local.conf.from-earlier" \
+                && grep -q 'maiad.local.conf.from-earlier (beside your own file' "$host/out" \
+                && grep -q 'MAIA_DB_HOST=sql1.example.net (maia.conf \$dsn): the command line gives MAIA_DB_HOST' "$host/out"; then
+            ok "a maiad.local.conf with settings in it stays as it is; the old settings go beside it, and the list says so"
+        else
+            fail "your own file with settings:"; ls -l "$host/opt/scan"; tail -n 30 "$host/out"
+        fi
+    else
+        fail "--from on a host set up before"; tail -n 20 "$host/out"
+    fi
+
+    # Maia's own database: the old one's settings are not taken.
+    host=$(new_host from-own-db)
+    if from "$host" COMPOSE_PROFILES=database,mx,scan,web,cron MAIA_DELIVER_HOST=mail.example.net \
+            MAIA_SMTP_HOST=mail.example.net >"$host/out" 2>&1 \
+            && ! grep -q -e '^MAIA_DB_HOST=' -e '^MAIA_DB_TYPE=pgsql' -e "S3cret" "$host/opt/.env" \
+            && [[ "$(value "$host/opt/.env" MAIA_DB_PASSWORD)" =~ ^[A-Za-z0-9]{32}$ ]] \
+            && grep -q "this host runs Maia's own database" "$host/out"; then
+        ok "with Maia's own database on this host, the old database's settings are not taken, and the list says why"
+    else
+        fail "--from with Maia's own database:"; grep '^MAIA_DB' "$host/opt/.env"; tail -n 30 "$host/out"
+    fi
+
+    # Maia 1.05 on Linux, taken over by a host with the web interface and the
+    # scripts: the database was on the old host itself, the filter's
+    # settings are for another host.
+    old5=$work/old-1.05
+    [ -d "$old5" ] || sh "$root/tests/from-earlier-fixture.sh" "$old5" linux-1.05
+    host=$(new_host from-1.05)
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --from "$old5" COMPOSE_PROFILES=web,cron \
+            MAIA_DB_HOST=db.example.com MAIA_BASE_URL=https://maia.example.com/maia MAIA_SMTP_HOST=mail.example.com \
+            MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS=10.0.0.2 >"$host/out" 2>&1; then
+        expect "the database's kind, from the PDO string's file" "$host/opt/.env" MAIA_DB_TYPE mysql
+        expect "Maia's own logins" "$host/opt/.env" MAIA_AUTH_METHOD internal
+        expect "a Bayes database for each account" "$host/opt/.env" MAIA_PER_USER_BAYES 1
+        if grep -q 'MAIA_DB_HOST=localhost (maia.conf \$dsn): the old host itself' "$host/out" \
+                && grep -q "TZ=America/Los_Angeles (config.php date_default_timezone_set()): the example in Maia's config.php.dist" "$host/out" \
+                && grep -q '^\$bayes_min_spam_num = 100;' "$host/opt/web/config.local.php" \
+                && [ ! -e "$host/opt/scan" ] && grep -q 'For a host that runs the mail filter (maiad.local.conf): run maia-setup --from there too' "$host/out" \
+                && grep -q 'from maiad.conf: \$sa_mail_body_size_limit (line 12), \$sa_tag_level_deflt (line 14)' "$host/out"; then
+            ok "an old database on localhost and the template's time zone are not taken; the filter's settings are listed for its own host"
+        else
+            fail "--from Maia 1.05:"; tail -n 40 "$host/out"
+        fi
+    else
+        fail "--from Maia 1.05"; tail -n 20 "$host/out"
+    fi
+
+    # Files that disagree: config.php decides how people log in, maia.conf the
+    # database; the list says which file's value was taken.
+    mix=$work/old-mix
+    if [ ! -d "$mix" ]; then
+        sh "$root/tests/from-earlier-fixture.sh" "$mix" freebsd-1.0.4
+        sed -i -e 's/\$auth_method = "imap";/$auth_method = "internal";/' -e 's/tcp(sql1\.example\.net:5432)/tcp(db2.example.net:5432)/' "$mix/config.php"
+    fi
+    host=$(new_host from-mix)
+    if setup --yes --print --dir "$host" MAIA_DIR="$host/opt" --from "$mix" COMPOSE_PROFILES=mx,scan,web,cron \
+            MAIA_DELIVER_HOST=mail.example.net MAIA_SMTP_HOST=mail.example.net >"$host/out" 2>"$host/err" \
+            && grep -q '^MAIA_AUTH_METHOD=internal$' "$host/out" && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$host/out" \
+            && grep -q 'MAIA_AUTH_METHOD: maia.conf \$auth_method says imap; config.php \$auth_method was taken' "$host/err" \
+            && grep -q "the database's host: config.php \$maia_sql_dsn says db2.example.net; maia.conf \$dsn was taken" "$host/err"; then
+        ok "where the files disagree, config.php decides the logins and maia.conf the database, and the list says so"
+    else
+        fail "files that disagree:"; grep -e '^MAIA_AUTH' -e '^MAIA_DB_HOST' "$host/out"; sed -n '/disagree/,/^$/p' "$host/err"
+    fi
+
+    # --print: what would be written, and nothing is
+    host=$(new_host from-print)
+    if from "$host" COMPOSE_PROFILES=mx,scan,web,cron MAIA_DELIVER_HOST=mail.example.net MAIA_SMTP_HOST=mail.example.net \
+            --print >"$host/out" 2>"$host/err" && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$host/out" \
+            && grep -q "^# --- For $host/opt/scan/maiad.local.conf ---\$" "$host/out" && grep -q '^\$MAXFILES = 3000;' "$host/out" \
+            && grep -q '^Taken as answers' "$host/err" && [ ! -e "$host/opt" ] && [ ! -e "$host/.env" ]; then
+        ok "--print shows the .env, your own files' new settings and the list, and writes nothing"
+    else
+        fail "--from with --print:"; cat "$host/out" "$host/err" | tail -n 30
+    fi
+
+    refused "--from a folder that does not exist" "there is no folder" --yes --dir "$(new_host from-none)" --from "$work/no-such-folder"
+    mkdir -p "$work/from-empty"
+    refused "--from a folder without Maia's files" "has none of maiad.conf, amavisd.conf, maia.conf or config.php" \
+        --yes --dir "$(new_host from-empty)" --from "$work/from-empty"
+
     note "[${shell[*]}] the questions as plain text, answered through a pipe"
     host=$(new_host plain)
     # Enter takes what is offered. Answers, in order: layout; server name
@@ -1301,6 +1488,51 @@ for candidate in "dash" "bash" "busybox sh"; do
     if "${shell[@]}" -n "$root/maia-setup"; then ok "[$candidate] reads the script"; else fail "[$candidate] does not read the script"; fi
     run_suite
 done
+
+# The reader of an earlier installation's files is awk: it has to read the
+# same under every awk maia-setup may meet. The one-true-awk is FreeBSD's.
+note "setup/from-earlier.awk, under every awk on this machine"
+awks=()
+for candidate in gawk mawk "busybox awk" original-awk nawk; do
+    read -r -a a <<<"$candidate"
+    command -v "${a[0]}" >/dev/null 2>&1 || continue
+    [ "${a[0]}" = busybox ] && ! busybox awk 'BEGIN { exit 0 }' 2>/dev/null && continue
+    awks+=("$candidate")
+done
+for kind in freebsd-1.0.4 linux-1.05 syntax; do
+    sh "$root/tests/from-earlier-fixture.sh" "$work/awk-$kind" "$kind"
+    first=""
+    for candidate in "${awks[@]}"; do
+        read -r -a a <<<"$candidate"
+        out=$work/awk-out-$kind-${a[0]}-${a[1]:-}
+        mkdir -p "$out"
+        # shellcheck disable=SC2046 # the files there: fixed names, without spaces
+        (cd "$work/awk-$kind" && LC_ALL=C "${a[@]}" -f "$root/setup/from-earlier.awk" -v out="$out" \
+            -v defaults="$root/setup/maia-defaults.txt" $(ls maia.conf maiad.conf config.php 2>/dev/null)) >"$out.err" 2>&1
+        if [ -s "$out.err" ]; then
+            fail "$candidate, $kind: $(head -n 3 "$out.err" | tr '\n' '|')"
+        elif [ -z "$first" ]; then
+            first=$out
+        elif diff -r "$first" "$out" >/dev/null; then
+            ok "$candidate reads the $kind files as ${awks[0]} does"
+        else
+            fail "$candidate reads the $kind files differently from ${awks[0]}: $(diff -r "$first" "$out" | head -n 6 | tr '\n' '|')"
+        fi
+    done
+done
+read -r -a a <<<"${awks[0]}"
+syn=$work/awk-out-syntax-${a[0]}-${a[1]:-}
+if [ "$(cut -f4 "$syn/carried" | tr '\n' ' ')" = '$chart_font $auth_ldap_query $auth_ldap_version $auth_ldap_server $sa_spam_subject_tag @viruses_that_fake_sender_maps $notify_virus_admin_templ $MAXFILES $MAXLEVELS $sa_kill_level_deflt ' ] \
+        && grep -q "^\$sa_spam_subject_tag = 'a;b # not a comment';\$" "$syn/scan" \
+        && grep -q '^\$not_a_variable = 2;$' "$syn/scan" && grep -q '^  \[ qr/\.\*;x/ => 1 \],$' "$syn/scan" \
+        && ! grep -q -e sa_timeout -e "'no'" "$syn/scan" "$syn/web" \
+        && grep -q "^\$auth_ldap_server = 'ldap.example';\$" "$syn/web" && grep -q '^(mail=%%USER%%);$' "$syn/web" \
+        && [ "$(cut -f3,4 "$syn/left" | tr '\t\n' ' |')" = '(if) code|$x_count unknown|(if) code|' ] \
+        && grep -q $'^MAIA_LOCAL_DOMAINS\t.a.example .b.example\t' "$syn/extras"; then
+    ok "statements are read whole: strings and comments with ; and #, POD, here-documents, lists over lines, \$#, if and else, __END__, ?>"
+else
+    fail "the syntax case: carried $(cut -f4 "$syn/carried" | tr '\n' ' '); left $(cut -f3,4 "$syn/left" | tr '\t\n' ' |')"
+fi
 
 note "the menus, driven through a pseudo-terminal"
 if command -v whiptail >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then

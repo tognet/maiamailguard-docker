@@ -76,6 +76,7 @@ ch_web=maia-test-$kind-ch-web
 ch_dns=maia-test-$kind-ch-dns
 ch_volume=maia-test-$kind-ch-rules
 clean_scan=maia-test-$kind-clean-scan
+from_scan=maia-test-$kind-from-scan
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
 # hosts would be.
@@ -103,7 +104,7 @@ own=""
 web_own=""
 cleanup() {
     docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
-        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" >/dev/null 2>&1 || true
+        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" "$from_scan" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" "$ch_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -117,6 +118,11 @@ cleanup() {
     if [ -n "$own" ]; then
         docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$own" 2>/dev/null || true
+    fi
+    # maia-setup --from's folder: the containers wrote in it as root.
+    if [ -n "${from_work:-}" ]; then
+        docker run --rm -v "$from_work:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$from_work" 2>/dev/null || true
     fi
     # The cleaner's folder: it wrote its copies there as root.
     if [ -n "${clean_dir:-}" ]; then
@@ -4275,6 +4281,88 @@ if [ "$kind" = maia-database ]; then
         fail "the cleaned copies were not there to start a filter with"
     fi
     docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
+fi
+
+# --- maia-setup --from: an earlier installation's settings, in these images --------
+# maia-setup --from reads an earlier installation's files on the host
+# (setup/from-earlier.awk, tests/setup.sh), and its choices rest on a table of
+# what Maia's templates ship with and of the settings maiad and the web
+# interface know (setup/maia-defaults.txt). Here: that table against the Maia
+# source these images are built from, and the settings it takes over from a
+# Maia 1.0.4 installation in the images themselves: the filter starts with
+# them (maiad.conf runs under "use strict"), and the scripts and the web
+# interface read theirs.
+if [ "$kind" = maia-database ]; then
+    note "maia-setup --from: an earlier installation's settings, in these images"
+    from_work=$(mktemp -d)
+    chmod 0777 "$from_work"
+    awk_from() { LC_ALL=C awk -f "$root/setup/from-earlier.awk" "$@"; }
+    docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/local/sbin/maiad >"$from_work/maiad"
+    docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/share/maia/maiad.conf.tmpl >"$from_work/maiad.conf.tmpl"
+    docker run --rm --entrypoint cat "$CRON_IMAGE" /usr/share/maia/maia.conf.tmpl >"$from_work/maia.conf.tmpl"
+    docker run --rm --entrypoint cat "$WEB_IMAGE" /var/www/maia/config.php.dist >"$from_work/config.php.dist"
+    from_table=$(grep -v '^#' "$root/setup/maia-defaults.txt" | LC_ALL=C sort -u)
+    from_known=$( { awk_from -v mode=maiad-vars "$from_work/maiad"
+                    awk_from -v mode=defaults -v with_knows=1 role=web "$from_work/config.php.dist" | grep '^K'; } | LC_ALL=C sort -u)
+    from_defaults=$(awk_from -v mode=defaults role=maiad "$from_work/maiad.conf.tmpl" role=maia "$from_work/maia.conf.tmpl" \
+                        role=web "$from_work/config.php.dist" | LC_ALL=C sort -u)
+    from_missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$from_defaults") <(printf '%s\n' "$from_table"))
+    from_known_diff=$(diff <(printf '%s\n' "$from_known") <(grep '^K' <<<"$from_table") || true)
+    if [ -n "$from_known" ] && [ -z "$from_known_diff" ] && [ -z "$from_missing" ]; then
+        ok "setup/maia-defaults.txt has this source's template values, and the settings its maiad and web interface know"
+    else
+        # A Maia source other than the pinned one may differ; the pinned one
+        # may not (MAIA_TESTS_STRICT=1). After a repin, make the K lines again
+        # and add the D lines, as the table's head says.
+        skipped "setup/maia-defaults.txt does not match this Maia source: settings known $(head -n 6 <<<"$from_known_diff" | tr '\t\n' ' |'); template values missing $(head -n 4 <<<"$from_missing" | cut -c1-80 | tr '\t\n' ' |')"
+    fi
+
+    sh "$root/tests/from-earlier-fixture.sh" "$from_work/old" freebsd-1.0.4
+    mkdir -p "$from_work/out" "$from_work/own/scan" "$from_work/own/cron" "$from_work/own/web"
+    (cd "$from_work/old" && awk_from -v out="$from_work/out" -v defaults="$root/setup/maia-defaults.txt" maia.conf maiad.conf config.php)
+    for part in scan:maiad.local.conf cron:maia.local.conf web:config.local.php; do
+        { cat "$root/opt-maia/${part%%:*}/${part#*:}"; echo; cat "$from_work/out/${part%%:*}"; } >"$from_work/own/${part%%:*}/${part#*:}"
+    done
+    chmod -R a+rX "$from_work/own"
+    docker rm -f -v "$from_scan" >/dev/null 2>&1 || true
+    docker run -d --name "$from_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
+        -v "$from_work/own/scan:/etc/maia/scan" "$SCAN_IMAGE" >/dev/null
+    if wait_for_scan "$from_scan"; then
+        from_conf=$(docker exec "$from_scan" cat /etc/maia/maiad.conf 2>/dev/null)
+        if grep -q '^\$MAXFILES = 3000;' <<<"$from_conf" && grep -q "^\$sa_spam_subject_tag = '\[SPAM\] ';" <<<"$from_conf" \
+                && grep -q "this site's own list" <<<"$from_conf"; then
+            ok "a filter given the maiad.local.conf that --from writes for Maia 1.0.4's settings starts, with them in its maiad.conf"
+        else
+            fail "the filter with --from's maiad.local.conf: $(grep -e MAXFILES -e sa_spam_subject_tag <<<"$from_conf" | tr '\n' '|')"
+        fi
+    else
+        fail "a filter given the maiad.local.conf that --from writes did not come up"
+        docker logs "$from_scan" 2>&1 | tail -n 15
+    fi
+    docker rm -f -v "$from_scan" >/dev/null 2>&1 || true
+    # shellcheck disable=SC2016 # Perl's variables
+    from_cron=$(cron_extra=(-v "$from_work/own/cron:/etc/maia/cron")
+        cron perl -e 'do "/etc/maia/maia.conf" or die "maia.conf: $@ $!\n"; print "$workers $autolearn_ham_threshold $autolearn_spam_threshold $report_options\n"' 2>&1 | tail -n 1)
+    if [ "$from_cron" = "4 -5 10 0" ]; then
+        ok "the scripts read the maia.local.conf that --from writes"
+    else
+        fail "maia.conf with --from's maia.local.conf: $from_cron"
+    fi
+    cat >"$from_work/web-check.php" <<'PHP'
+<?php
+chdir('/var/www/maia');
+require 'config.php';
+echo $chart_font, "\n";
+PHP
+    chmod a+r "$from_work/web-check.php"
+    from_web=$(docker run --rm --entrypoint sh -e MAIA_DB_HOST=db.example.net -v "$from_work/own/web:/etc/maia/web:ro" \
+        -v "$from_work/web-check.php:/tmp/web-check.php:ro" "$WEB_IMAGE" \
+        -c 'php -l /etc/maia/web/config.local.php >/dev/null && php /tmp/web-check.php' 2>&1 | tail -n 1)
+    if [ "$from_web" = /usr/local/share/fonts/site.ttf ]; then
+        ok "the web interface reads the config.local.php that --from writes"
+    else
+        fail "config.php with --from's config.local.php: $from_web"
+    fi
 fi
 
 # --- maia-db-check: what a database in use holds, a backup, the names moved --------

@@ -108,6 +108,29 @@ else
     grep 'FREEBSD' "$work/setup-check/opt/.env" | show
     fail "MAIA_FREEBSD_RELEASE in .env is not this host's release, $host_release"
 fi
+# maia-setup --from reads an earlier installation's files with this system's
+# sh and awk (the one-true-awk): the answers and your own files' settings are
+# those tests/setup.sh finds on Linux.
+sh "$root/tests/from-earlier-fixture.sh" "$work/old-maia" freebsd-1.0.4
+mkdir -p "$work/from-check"
+cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$work/from-check/"
+if MAIA_SETUP_DEFAULT_DIR="$work/from-check/default" "$root/maia-setup" --yes --print --no-host-setup \
+        --dir "$work/from-check" MAIA_DIR="$work/from-check/opt" COMPOSE_PROFILES=mx,scan,web,cron \
+        MAIA_DELIVER_HOST=mail.example.net MAIA_SMTP_HOST=mail.example.net --from "$work/old-maia" \
+        >"$work/from.out" 2>"$work/from.err" \
+        && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$work/from.out" \
+        && grep -q '^MAIA_IMAP_HOST=ssl://mail.example.net$' "$work/from.out" \
+        && grep -q '^MAIA_SCAN_PROCESSES=6$' "$work/from.out" \
+        && grep -q '^MAIA_KEY_FILE=/etc/maia/keys/blowfish.key$' "$work/from.out" \
+        && grep -q '^\$MAXFILES = 3000;' "$work/from.out" && grep -q '^\$report_options = 0;' "$work/from.out" \
+        && grep -q '^\$chart_font = ' "$work/from.out" && grep -q '^Taken as answers' "$work/from.err" \
+        && grep -q '\$this_site_only: the new maiad has no such setting' "$work/from.err" && [ ! -e "$work/from-check/opt" ]; then
+    ok "maia-setup --from reads a Maia 1.0.4 installation's files with FreeBSD's sh and awk"
+else
+    show <"$work/from.out"
+    show <"$work/from.err"
+    fail "maia-setup --from with FreeBSD's sh and awk"
+fi
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
