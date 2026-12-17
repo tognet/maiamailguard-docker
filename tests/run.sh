@@ -1451,6 +1451,15 @@ if grep -q '^loadplugin Mail::SpamAssassin::Plugin::TxRep$' <<<"$txrep_conf" && 
 else
     fail "the generated TxRep settings:"; echo "$txrep_conf"
 fi
+cron_extra=(-e MAIA_TXREP_USER=vscan)
+names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>/dev/null)
+cron_extra=()
+if [ "$names_conf" = "bayes_sql_override_username $bayes_user
+user_awl_sql_override_username vscan" ]; then
+    ok "MAIA_TXREP_USER gives the sender reputation a name of its own, as an older installation may have it"
+else
+    fail "with MAIA_TXREP_USER=vscan: $names_conf"
+fi
 cron_extra=(-e MAIA_TXREP_SQL=0)
 off=$(cron ls "$sa_etc" </dev/null 2>&1)
 cron_extra=()
@@ -4120,6 +4129,122 @@ if [ "$kind" = maia-database ]; then
     docker volume rm "$ch_volume" >/dev/null 2>&1 || true
 fi
 
+# --- maia-db-check: what a database in use holds, a backup, the names moved --------
+# What maia-setup runs before it starts the containers on a database Maia
+# uses already. SpamAssassin's data is filed under several names here
+# (tests/sa-names-seed.sh), as an older installation can leave it: the report
+# names them, a backup holds the whole database, and --migrate-names moves
+# them to one, adding the counts where two hold the same token or sender. An
+# account's own Bayes data stays where it is, and so does testscan, the name
+# the filter of these tests uses.
+note "maia-db-check: a database in use, looked at before the start"
+if [ "$db_type" = mysql ]; then
+    names_hex="LOWER(HEX(t.token))" names_day="DATE_FORMAT(last_hit, '%Y-%m-%d')"
+else
+    names_hex="encode(t.token, 'hex')" names_day="to_char(last_hit, 'YYYY-MM-DD')"
+fi
+if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
+    names_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+    if grep -q '^report status=ok$' <<<"$names_report" && grep -q '^report tables=all$' <<<"$names_report" \
+            && grep -q '^report layout=current$' <<<"$names_report" \
+            && grep -q '^report bayes_name=vscan 3$' <<<"$names_report" && grep -q '^report bayes_name=maia 2$' <<<"$names_report" \
+            && grep -q '^report bayes_name=old2 1$' <<<"$names_report" && grep -q '^report txrep_name=vscan 2$' <<<"$names_report" \
+            && grep -q "^report bayes_user=$bayes_user\$" <<<"$names_report" && grep -q '^report backup=yes$' <<<"$names_report" \
+            && ! grep -q 'maia-user-' <<<"$names_report"; then
+        ok "maia-db-check --report: Maia's tables and the current layout, each name SpamAssassin's data is under, with counts, and no account's own"
+    else
+        fail "maia-db-check --report:"
+        sed 's/^/     /' <<<"$names_report"
+    fi
+    names_text=$(cron maia-db-check </dev/null 2>&1) || true
+    if grep -q '^Bayes data, by name (tokens): .*vscan (3), maia (2)' <<<"$names_text" \
+            && grep -q '^These containers use: testscan for Bayes' <<<"$names_text"; then
+        ok "and without --report, the same in words"
+    else
+        fail "maia-db-check in words: $(head -n 8 <<<"$names_text")"
+    fi
+    names_rc=0
+    names_out=$(cron_extra=(-e MAIA_DB_HOST=nowhere.invalid -e MAIA_DB_WAIT=1); cron maia-db-check --report </dev/null 2>&1) || names_rc=$?
+    if [ "$names_rc" = 3 ] && grep -q '^report status=unreachable$' <<<"$names_out"; then
+        ok "a database that does not answer: status 3, and the report says so"
+    else
+        fail "a database that does not answer: status $names_rc; $(tail -n 3 <<<"$names_out")"
+    fi
+
+    # The backup, into a folder of the host's.
+    names_backup=$(mktemp -d)
+    chmod 0777 "$names_backup"
+    names_rc=0
+    names_out=$(cron_extra=(-v "$names_backup:/backup" -e MAIA_BACKUP_HOST_DIR=/opt/maia/backups)
+                cron maia-db-check --backup /backup </dev/null 2>&1) || names_rc=$?
+    names_file=$(ls "$names_backup"/maia-maia-*.sql.gz 2>/dev/null | head -n 1)
+    # Looked into in a container, as the file is root's only, and there, so
+    # that only a few lines come back.
+    names_sql=$(docker run --rm --entrypoint sh -v "$names_backup:/backup:ro" "$CRON_IMAGE" -c '
+        f=$(ls /backup/maia-maia-*.sql.gz) && gzip -t "$f" \
+            && echo "bayes_token: $(gzip -dc "$f" | grep -c -i "CREATE TABLE.*bayes_token")" \
+            && gzip -dc "$f" | tail -n 8' 2>/dev/null) || names_sql=""
+    if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && [ "$(ls -l "$names_file" | cut -c1-10)" = -rw------- ] \
+            && grep -q '^bayes_token: 1$' <<<"$names_sql" \
+            && grep -q -e '^-- Dump completed' -e '^-- PostgreSQL database dump complete' <<<"$names_sql" \
+            && grep -q 'backup complete: /opt/maia/backups/maia-maia-' <<<"$names_out"; then
+        ok "maia-db-check --backup: the whole database, complete, compressed, for its owner only, named as the host sees it"
+    else
+        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}' ($(ls -l "$names_file" 2>/dev/null | cut -c1-10)); in it: $(head -c 300 <<<"$names_sql")"
+        tail -n 4 <<<"$names_out"
+    fi
+    docker run --rm -v "$names_backup:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+    rmdir "$names_backup" 2>/dev/null || true
+
+    # The names moved to maia.
+    names_rc=0
+    names_out=$(cron maia-db-check --migrate-names vscan,old2 --to maia </dev/null 2>&1) || names_rc=$?
+    names_vars=$(echo "SELECT username, token_count, spam_count, ham_count FROM bayes_vars
+                       WHERE username IN ('maia', 'vscan', 'old2', 'maia-user-907') ORDER BY username;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_tokens=$(echo "SELECT v.username, $names_hex, t.spam_count, t.ham_count, t.atime FROM bayes_token t
+                         JOIN bayes_vars v ON v.id = t.id WHERE v.username IN ('maia', 'maia-user-907')
+                         ORDER BY v.username, 2;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_seen=$(echo "SELECT COUNT(*) FROM bayes_seen s JOIN bayes_vars v ON v.id = s.id WHERE v.username = 'maia';" | sql | tr -d '[:space:]')
+    names_txrep=$(echo "SELECT username, email, msgcount, totscore FROM txrep
+                        WHERE username IN ('maia', 'vscan', 'old2') ORDER BY username, email;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_kept=$(echo "SELECT email, $names_day FROM txrep WHERE username = 'maia' AND email <> 'a@example.net' ORDER BY email;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    if [ "$names_rc" = 0 ] && [ "$names_vars" = "maia 4 14 22|maia-user-907 1 5 5|" ] \
+            && [ "$names_tokens" = "maia 0101010101 11 22 500|maia 0202020202 5 2 200|maia 0303030303 0 4 300|maia 0404040404 1 1 400|maia-user-907 0101010101 7 7 9|" ] \
+            && [ "$names_seen" = 2 ]; then
+        ok "maia-db-check --migrate-names: the Bayes data of vscan and old2 is under maia, with the counts of shared tokens added, the account's own untouched"
+    else
+        fail "the Bayes data after --migrate-names (status $names_rc): $names_vars $names_tokens seen $names_seen"
+        tail -n 8 <<<"$names_out"
+    fi
+    if [ "$names_txrep" = "maia a@example.net 3 5|maia b@example.net 3 6|maia c@example.net 1 -1|" ] \
+            && [ "$names_kept" = "b@example.net 2025-06-01|c@example.net 2024-01-01|" ]; then
+        ok "and the sender reputation is under maia, a sender both had counted once, the others with the day they were last seen"
+    else
+        fail "the sender reputation after --migrate-names: $names_txrep; last seen: $names_kept"
+    fi
+    names_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+    if ! grep -q '^report status=ok$' <<<"$names_report" \
+            || grep -q -e '^report bayes_name=vscan' -e '^report bayes_name=old2' -e '^report txrep_name=vscan' <<<"$names_report"; then
+        fail "the report still names vscan or old2"
+    else
+        ok "the report no longer names the old names"
+    fi
+    names_rc=0
+    names_out=$(cron maia-db-check --migrate-names maia-user-907 </dev/null 2>&1) || names_rc=$?
+    if [ "$names_rc" = 1 ] && grep -q "maia-user-907 is an account's own Bayes data" <<<"$names_out"; then
+        ok "an account's own Bayes data is never moved"
+    else
+        fail "--migrate-names maia-user-907: status $names_rc; $(tail -n 2 <<<"$names_out")"
+    fi
+    # Back to how the rest of the tests expect things.
+    echo "DELETE FROM bayes_token WHERE id IN (SELECT id FROM bayes_vars WHERE username IN ('maia', 'maia-user-907'));
+          DELETE FROM bayes_seen WHERE id IN (SELECT id FROM bayes_vars WHERE username IN ('maia', 'maia-user-907'));
+          DELETE FROM bayes_vars WHERE username IN ('maia', 'maia-user-907');
+          DELETE FROM txrep WHERE username = 'maia';" | sql >/dev/null
+else
+    fail "SpamAssassin data under several names could not be put into the database"
+fi
+
 # --- a Maia 1.0.2a database brought to the current layout ------------------------
 # mariadb and postgres. The database is taken back to the layout of Maia 1.0.2a
 # (schema version 9): the columns, keys and functions later versions added are
@@ -4218,6 +4343,13 @@ if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
             fail "the database could not be taken back to the 1.0.2a layout"
         fi
 
+        old_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+        if grep -q '^report layout=upgrade$' <<<"$old_report" \
+                && grep -q '^report layout_line=.*schema_info: version 9 to 15' <<<"$old_report"; then
+            ok "maia-db-check --report says the layout can be upgraded, in maiadbtool.pl's words (maia-setup asks with them)"
+        else
+            fail "maia-db-check --report on the 1.0.2a layout: $(grep -e layout <<<"$old_report" | head -n 4)"
+        fi
         old_rc=0
         old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
         if [ "$old_rc" = 2 ] && grep -q 'schema_info: version 9 to 15' <<<"$old_out" \
@@ -4228,18 +4360,22 @@ if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
             fail "maiadbtool.pl --check-layout on the 1.0.2a layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 25
         fi
+        # Through maia-db-check, as maia-setup does it.
         old_rc=0
-        old_out=$(cron maia-cron-run maiadbtool.pl --upgrade-layout </dev/null 2>&1) || old_rc=$?
-        if [ "$old_rc" = 0 ] && grep -q 'Upgraded:' <<<"$old_out"; then
-            ok "maiadbtool.pl --upgrade-layout upgrades it"
+        old_out=$(cron maia-db-check --upgrade-layout </dev/null 2>&1) || old_rc=$?
+        if [ "$old_rc" = 0 ] && grep -q 'Upgraded:' <<<"$old_out" \
+                && grep -q '^maia-db-check: maiadbtool.pl --upgrade-layout$' <<<"$old_out"; then
+            ok "maia-db-check --upgrade-layout upgrades it (maiadbtool.pl --upgrade-layout)"
         else
-            fail "maiadbtool.pl --upgrade-layout on the 1.0.2a layout: exit $old_rc"
+            fail "maia-db-check --upgrade-layout on the 1.0.2a layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 15
         fi
         old_rc=0
         old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
-        if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out"; then
-            ok "afterwards --check-layout reports the current layout (exit 0)"
+        old_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+        if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out" \
+                && grep -q '^report layout=current$' <<<"$old_report"; then
+            ok "afterwards --check-layout reports the current layout (exit 0), and so does maia-db-check"
         else
             fail "afterwards --check-layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 15

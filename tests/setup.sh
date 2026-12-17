@@ -152,15 +152,22 @@ run_suite() {
     else
         fail "a second run without changes: $out"
     fi
-    printf '\n# why the Bayes name is what it is\nMAIA_BAYES_USER=vscan\n#MAIA_WEB_LISTEN=127.0.0.1:8080\nMAIA_MX_LISTEN=0.0.0.0:2525\n' >>"$host/.env"
+    printf '\n# why each account has Bayes data of its own\nMAIA_PER_USER_BAYES=1\n#MAIA_WEB_LISTEN=127.0.0.1:8080\nMAIA_MX_LISTEN=0.0.0.0:2525\nMAIA_BAYES_USER=vscan\n' >>"$host/.env"
     setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 MAIA_SMTP_SECURITY=ssl MAIA_PQ_LOG_LEVEL=info >/dev/null 2>&1 || fail "second run with new answers"
     expect "a new answer is taken" "$host/.env" MAIA_DELIVER_PORT 10025
     expect "the port follows the kind of encryption" "$host/.env" MAIA_SMTP_PORT 465
     expect "the database password is kept" "$host/.env" MAIA_DB_PASSWORD "$pw"
-    expect "a setting of your own is kept" "$host/.env" MAIA_BAYES_USER vscan
+    expect "a setting of your own is kept" "$host/.env" MAIA_PER_USER_BAYES 1
+    expect "the Bayes name of an earlier installation is kept" "$host/.env" MAIA_BAYES_USER vscan
+    if grep -B3 '^MAIA_BAYES_USER=vscan$' "$host/.env" | grep -q "^# --- SpamAssassin's data in the database ---\$" \
+            && ! grep -q '^MAIA_TXREP_USER=' "$host/.env"; then
+        ok "under a heading of its own, without MAIA_TXREP_USER, which follows it"
+    else
+        fail "MAIA_BAYES_USER in .env: $(grep -B3 '^MAIA_BAYES_USER=' "$host/.env")"
+    fi
     expect "another setting of your own is kept" "$host/.env" MAIA_MX_LISTEN 0.0.0.0:2525
     expect "a setting the tool does not ask about can be given" "$host/.env" MAIA_PQ_LOG_LEVEL info
-    if grep -B1 '^MAIA_BAYES_USER=' "$host/.env" | grep -q '^# why the Bayes name'; then ok "with the comment above it"; else fail "the comment above MAIA_BAYES_USER is gone"; fi
+    if grep -B1 '^MAIA_PER_USER_BAYES=' "$host/.env" | grep -q '^# why each account'; then ok "with the comment above it"; else fail "the comment above MAIA_PER_USER_BAYES is gone"; fi
     if [ "$(ls "$host"/opt/.env.bak-* 2>/dev/null | wc -l)" = 1 ] && [ "$(stat -c %a "$host"/opt/.env.bak-*)" = 600 ]; then
         ok "the previous .env is kept beside it as a backup, for its owner only"
     else
@@ -715,6 +722,160 @@ run_suite() {
     else
         fail "Enter at the offer to start did not start the containers: $(tail -n 5 "$host/out")"
     fi
+
+    note "[${shell[*]}] a database in use, looked at before the start (maia-db-check)"
+    # The stand-in for Docker prints DB_REPORT for "maia-db-check --report".
+    local own=(COMPOSE_PROFILES=cron,scan,web MAIA_DB_TYPE=pgsql MAIA_DB_HOST=db.example.com MAIA_DB_NAME=maia
+               MAIA_DB_USER=maia MAIA_DB_PASSWORD=secret MAIA_MAIL_DOMAIN=example.com
+               MAIA_BASE_URL=https://mailcp.example.com/maia MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141 MAIA_AUTH_METHOD=internal
+               MAIA_SMTP_HOST=mail.example.com MAIA_SMTP_SECURITY=starttls MAIA_SMTP_PORT=587 MAIA_SMTP_USER= MAIA_SMTP_PASSWORD=
+               MAIA_ADMIN_EMAIL=postmaster@example.com TZ=UTC MAIA_INTERNAL_ADDRESS=127.0.0.1 MAIA_TRUSTED_HOSTS=10.0.0.0/8)
+    local old_db=$work/report-old.txt
+    printf '%s\n' "report status=ok" "report version=PostgreSQL 16.4" "report size_mb=2300" "report tables=all" \
+        "report layout=upgrade" "report layout_line=To bring it to the current layout:" \
+        "report layout_line=  - users.email: text to bytea" \
+        "report bayes_name=vscan 2425342" "report bayes_name=maia 12" "report bayes_accounts=3" \
+        "report txrep_name=vscan 93893" "report bayes_user=maia" "report txrep_user=maia" \
+        "report bayes_sql=1" "report txrep_sql=1" "report backup=yes" >"$old_db"
+    # dbrun ARGS...: maia-setup for $host with that database; the stand-ins'
+    # calls, without "compose version", in $host/calls. dbsetup NAME ARGS...:
+    # the same for a new host NAME.
+    dbrun() {
+        DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" "${own[@]}" "$@" >"$host/out" 2>&1
+        local status=$?
+        grep -v 'compose version' "$host/log" 2>/dev/null | sed -e "s| (in $host)\$||" -e "s|$host|HOST|g" >"$host/calls"
+        return "$status"
+    }
+    dbsetup() {
+        host=$(new_host "$1")
+        shift
+        dbrun "$@"
+    }
+    calls() { tr '\n' '|' <"$host/calls" | sed 's/|$//'; }
+
+    if dbsetup db-plain --yes --up --database-in-use \
+            && [ "$(calls)" = "docker compose build|docker compose run --rm --no-deps -T maia-cron maia-db-check --report|docker compose up -d" ] \
+            && ! grep -q '^MAIA_BAYES_USER=' "$host/opt/.env" && grep -q 'layout: the current one' "$host/out"; then
+        ok "--up: the images are built, maia-db-check looks at the database from maia-cron, and with nothing to say the containers start"
+    else
+        fail "a database in use with nothing to say: $(calls); $(tail -n 5 "$host/out")"
+    fi
+    if grep -q 'If this takes over from a Maia installed before' "$host/out" && grep -q 'stop its maiad and its cron jobs' "$host/out"; then
+        ok "the next steps say how to take over from an earlier installation"
+    else
+        fail "no steps for taking over from an earlier installation: $(tail -n 20 "$host/out")"
+    fi
+
+    if DB_REPORT=$old_db dbsetup db-keep --yes --up --database-in-use \
+            && [ "$(calls)" = "docker compose build|docker compose run --rm --no-deps -T maia-cron maia-db-check --report|docker compose up -d" ] \
+            && [ "$(value "$host/opt/.env" MAIA_BAYES_USER)" = vscan ] && ! grep -q '^MAIA_TXREP_USER=' "$host/opt/.env" \
+            && grep -q 'layout: an older one; left as it is (--db-layout upgrade upgrades it)' "$host/out" \
+            && grep -q 'keeping those names: vscan; what is under the others stays unused. --db-names migrate' "$host/out"; then
+        ok "--yes with data under other names and an older layout: the names it has go to .env, the database is not changed"
+    else
+        fail "--yes, older names and layout: $(calls); $(grep -A1 'SpamAssassin' "$host/opt/.env"); $(tail -n 12 "$host/out")"
+    fi
+
+    if DB_REPORT=$old_db dbsetup db-change --yes --up --database-in-use --db-layout upgrade --db-names migrate \
+            && [ "$(calls)" = "docker compose build|docker compose run --rm --no-deps -T maia-cron maia-db-check --report|docker compose stop|docker compose run --rm --no-deps -T -v HOST/opt/backups:/backup -e MAIA_BACKUP_HOST_DIR=HOST/opt/backups maia-cron maia-db-check --backup /backup|docker compose run --rm --no-deps -T maia-cron maia-db-check --upgrade-layout|docker compose run --rm --no-deps -T maia-cron maia-db-check --migrate-names vscan --to maia|docker compose up -d" ] \
+            && ! grep -q '^MAIA_BAYES_USER=' "$host/opt/.env" && [ "$(stat -c %a "$host/opt/backups")" = 700 ]; then
+        ok "--db-layout upgrade --db-names migrate: this host's containers stop, a backup is made into a folder for root only, then the upgrade and the move, then the start"
+    else
+        fail "upgrade and move: $(calls); $(tail -n 12 "$host/out")"
+    fi
+    if grep -q 'reputation under vscan: stop it, or set it to maia' "$host/out" && grep -q -F "$host/opt/backups" "$host/out"; then
+        ok "the next steps name the old name an old filter still uses, and the backup"
+    else
+        fail "next steps after a move: $(sed -n '/What comes next/,$p' "$host/out")"
+    fi
+
+    if DB_REPORT=$old_db DB_BACKUP_STATUS=1 dbsetup db-nobackup --yes --up --database-in-use --db-layout upgrade --db-names migrate \
+            && ! grep -q -e 'upgrade-layout' -e 'migrate-names' "$host/calls" && grep -q 'compose up -d$' "$host/calls" \
+            && [ "$(value "$host/opt/.env" MAIA_BAYES_USER)" = vscan ] && grep -q 'the backup did not finish' "$host/out"; then
+        ok "when the backup fails, the database is left as it is, the names it has are used, and the containers start"
+    else
+        fail "a backup that fails: $(calls); $(tail -n 8 "$host/out")"
+    fi
+    sed -e 's/^report backup=yes$/report backup=no/' -e '$a report backup_why=pg_dump refuses a newer server' "$old_db" >"$work/report-nodump.txt"
+    if DB_REPORT=$work/report-nodump.txt dbsetup db-own --yes --up --database-in-use --db-names migrate --db-own-backup \
+            && ! grep -q -e '--backup' "$host/calls" && grep -q 'migrate-names vscan --to maia' "$host/calls" \
+            && grep -q 'pg_dump refuses a newer server. Going on: you have one of your own' "$host/out"; then
+        ok "where no backup can be made from here, --db-own-backup goes on"
+    else
+        fail "--db-own-backup: $(calls); $(tail -n 8 "$host/out")"
+    fi
+    if DB_REPORT=$old_db DB_UPGRADE_STATUS=1 dbsetup db-upfail --yes --up --database-in-use --db-layout upgrade --db-names migrate; then
+        fail "a failed upgrade was reported as success"
+    elif ! grep -q -e 'migrate-names' -e 'compose up' "$host/calls" && grep -q 'The upgrade did not finish' "$host/out"; then
+        ok "when the upgrade fails, nothing else is done and nothing is started"
+    else
+        fail "a failed upgrade: $(calls); $(tail -n 6 "$host/out")"
+    fi
+
+    printf '%s\n' "report status=ok" "report version=MariaDB 11.8.3" "report size_mb=40" "report tables=all" \
+        "report layout=current" "report bayes_name=vscan 900" "report txrep_name=maia 50" \
+        "report bayes_user=maia" "report txrep_user=maia" "report bayes_sql=1" "report txrep_sql=1" "report backup=yes" >"$work/report-split.txt"
+    if DB_REPORT=$work/report-split.txt dbsetup db-split --yes --up --database-in-use \
+            && [ "$(value "$host/opt/.env" MAIA_BAYES_USER)" = vscan ] && [ "$(value "$host/opt/.env" MAIA_TXREP_USER)" = maia ]; then
+        ok "Bayes and the sender reputation under different names: both names go to .env (MAIA_BAYES_USER, MAIA_TXREP_USER)"
+    else
+        fail "different names: $(grep 'USER=' "$host/opt/.env"); $(tail -n 8 "$host/out")"
+    fi
+
+    printf '%s\n' "report status=unreachable" "report where=maia@db.example.com:5432/maia" "report error=could not connect: timeout" >"$work/report-down.txt"
+    if DB_REPORT=$work/report-down.txt DB_REPORT_STATUS=3 dbsetup db-down --yes --up --database-in-use; then
+        fail "a database that does not answer was reported as success"
+    elif ! grep -q 'compose up' "$host/calls" && grep -q 'did not answer' "$host/out" && grep -q 'could not connect: timeout' "$host/out"; then
+        ok "a database that does not answer: said, with the reason, and nothing is started"
+    else
+        fail "a database that does not answer: $(calls); $(tail -n 8 "$host/out")"
+    fi
+    printf '%s\n' "report status=ok" "report version=PostgreSQL 16.4" "report size_mb=7" "report tables=none" "report backup=yes" >"$work/report-empty.txt"
+    if DB_REPORT=$work/report-empty.txt dbsetup db-empty --yes --up --database-in-use; then
+        fail "an empty database said to be in use was reported as success"
+    elif ! grep -q 'compose up' "$host/calls" && grep -q -e '--database-new' "$host/out"; then
+        ok "an empty database said to be in use: nothing starts, and --database-new is named"
+    else
+        fail "an empty database: $(calls); $(tail -n 6 "$host/out")"
+    fi
+    # As plain text: Enter for the six questions before, "2" (leave it) for the layout,
+    # Enter (move it, as there are two names) for SpamAssassin's data.
+    host=$(new_host db-ask)
+    if { yes "" 2>/dev/null | head -n 6; printf '2\n\n'; } | DB_REPORT=$old_db dbrun --plain --database-in-use \
+            && grep -q '^An older layout$' "$host/out" && grep -q "^SpamAssassin's data\$" "$host/out" \
+            && grep -q 'Bayes: vscan (2,425,342 tokens), maia (12 tokens)' "$host/out" \
+            && ! grep -q 'upgrade-layout' "$host/calls" && grep -q 'migrate-names vscan --to maia' "$host/calls" \
+            && grep -q -e '--backup /backup' "$host/calls"; then
+        ok "asked as plain text: the layout left as it is, the data moved to maia after a backup"
+    else
+        fail "the questions about the database, as plain text: $(calls); $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
+    fi
+
+    if dbsetup db-noup --yes --no-up --database-in-use && [ ! -s "$host/calls" ] \
+            && grep -q 'docker compose run --rm --no-deps maia-cron maia-db-check' "$host/out"; then
+        ok "--no-up: the next steps give the command that looks at the database first"
+    else
+        fail "--no-up with a database in use: $(calls); $(tail -n 20 "$host/out")"
+    fi
+    if dbsetup db-nocheck --yes --up --database-in-use --no-db-check && [ "$(calls)" = "docker compose up -d --build" ]; then
+        ok "--no-db-check: built and started as for any other host"
+    else
+        fail "--no-db-check: $(calls)"
+    fi
+    if DB_REPORT=$old_db dbsetup db-scanonly --yes --up --database-in-use COMPOSE_PROFILES=scan MAIA_SCAN_HOST= \
+            && grep -q 'maia-scan maia-db-check --report' "$host/calls"; then
+        ok "without maia-cron on the host, maia-db-check runs in maia-scan"
+    else
+        fail "a filter alone: $(calls); $(tail -n 6 "$host/out")"
+    fi
+    if dbsetup db-webonly --yes --up --database-in-use COMPOSE_PROFILES=web && [ "$(calls)" = "docker compose up -d --build" ]; then
+        ok "a host with neither the filter nor the scripts is started without looking"
+    else
+        fail "the web interface alone: $(calls); $(tail -n 6 "$host/out")"
+    fi
+    refused "--db-names takes keep or migrate" "takes keep or migrate" --yes --db-names other --dir "$host"
+    refused "--db-layout needs its value apart" "write --db-layout and its value apart" --yes --db-layout=upgrade --dir "$host"
+    unset -f dbrun dbsetup calls
 
     note "[${shell[*]}] FreeBSD: preparing the host for Podman"
     # Every answer on the command line: only the last questions are asked.

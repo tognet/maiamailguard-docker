@@ -1,13 +1,15 @@
 package MaiaDocker;
 # Settings shared by the container's own Perl tools (maia-write-conf,
-# maia-db-init): reading MAIA_* environment variables the same way everywhere.
+# maia-db-init, maia-db-check): reading MAIA_* environment variables the same
+# way everywhere.
 use strict;
 use warnings;
 use Exporter 'import';
 
 our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
                     local_file host_path key_file_copy
-                    spamassassin_etc sa_learn);
+                    spamassassin_etc sa_learn
+                    schema_file schema_tables present_tables sa_user_names);
 
 # SpamAssassin's own folder, where it reads its settings and plugins: the
 # same place as MAIA_SPAMASSASSIN_ETC in /usr/local/lib/maia/platform.sh.
@@ -167,6 +169,51 @@ sub db_settings {
         $db{dsn} .= ";sslmode=$db{sslmode}" if defined $db{sslmode};
     }
     return \%db;
+}
+
+# schema_file TYPE: upstream's schema for "mysql" or "pgsql", as the image has it.
+sub schema_file {
+    my ($type) = @_;
+    return '/usr/share/maia/schema/' . ($type eq 'mysql' ? 'maia-mysql.sql' : 'maia-pgsql.sql');
+}
+
+# schema_tables TYPE: the names of the tables in upstream's schema, lowercase.
+sub schema_tables {
+    my ($type) = @_;
+    my $schema = schema_file($type);
+    open(my $fh, '<', $schema) or die "maia: cannot read $schema: $!\n";
+    my @tables;
+    while (my $line = <$fh>) {
+        push @tables, lc $1 if $line =~ /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"]?(\w+)/i;
+    }
+    close($fh);
+    die "maia: found no CREATE TABLE statements in $schema\n" unless @tables;
+    return @tables;
+}
+
+# present_tables DBH, TYPE: the tables the database holds, as name => 1. On
+# PostgreSQL, those in the schemas on the search path, where Maia finds them.
+sub present_tables {
+    my ($dbh, $type) = @_;
+    my $rows = $dbh->selectcol_arrayref(
+        $type eq 'mysql'
+            ? "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()"
+            : "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = ANY (current_schemas(false))"
+    );
+    return map { lc($_) => 1 } @$rows;
+}
+
+# sa_user_names(): the names SpamAssassin files its site-wide data under in
+# the Maia database, as maia-write-conf writes them: (Bayes, TxRep).
+# MAIA_TXREP_USER is MAIA_BAYES_USER's unless set.
+sub sa_user_names {
+    my $bayes = env_value('MAIA_BAYES_USER', 'maia');
+    my $txrep = env_value('MAIA_TXREP_USER', $bayes);
+    for (['MAIA_BAYES_USER', $bayes], ['MAIA_TXREP_USER', $txrep]) {
+        die "maia: $_->[0] may only contain letters, digits and . _ \@ -\n"
+            unless $_->[1] =~ /^[A-Za-z0-9._\@-]+\z/;
+    }
+    return ($bayes, $txrep);
 }
 
 1;

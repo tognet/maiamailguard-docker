@@ -11,7 +11,15 @@
 # starting the containers can be tested without starting any.
 #   DOCKER_LOG      where it writes each call and the folder it was made in
 #   DOCKER_COMPOSE  "missing": behave like a host without Docker Compose
-#   DOCKER_UP       exit status of "docker compose up -d --build"
+#   DOCKER_UP       exit status of "docker compose up -d --build" and "up -d"
+#   DOCKER_BUILD    exit status of "docker compose build"
+# and for maia-db-check, run in a container by "docker compose run":
+#   DB_REPORT         a file: what "maia-db-check --report" prints (else a
+#                     database with nothing to say)
+#   DB_REPORT_STATUS  its exit status
+#   DB_BACKUP_STATUS, DB_UPGRADE_STATUS, DB_MIGRATE_STATUS, DB_INIT_STATUS
+#                     exit status of --backup, --upgrade-layout,
+#                     --migrate-names and of maia-db-init
 : "${stub:?the folder for the stand-ins}"
 mkdir -p "$stub"
 cat >"$stub/docker" <<'STUB'
@@ -19,7 +27,23 @@ cat >"$stub/docker" <<'STUB'
 echo "docker $* (in $PWD)" >>"${DOCKER_LOG:-/dev/null}"
 case "$*" in
     "compose version") [ "${DOCKER_COMPOSE:-}" = missing ] && exit 1; exit 0 ;;
-    "compose up -d --build") exit "${DOCKER_UP:-0}" ;;
+    "compose up -d --build" | "compose up -d") exit "${DOCKER_UP:-0}" ;;
+    "compose build") exit "${DOCKER_BUILD:-0}" ;;
+    "compose run "*"maia-db-check --report")
+        if [ -n "${DB_REPORT:-}" ]; then
+            cat "$DB_REPORT"
+        else
+            printf '%s\n' "report status=ok" "report version=MariaDB 11.8.3" "report size_mb=12" \
+                "report tables=all" "report layout=current" "report bayes_user=maia" "report txrep_user=maia" \
+                "report bayes_sql=1" "report txrep_sql=1" "report backup=yes"
+        fi
+        exit "${DB_REPORT_STATUS:-0}" ;;
+    "compose run "*"maia-db-check --backup "*)
+        echo "maia-db-check: backup complete (stand-in)" >&2
+        exit "${DB_BACKUP_STATUS:-0}" ;;
+    "compose run "*"maia-db-check --upgrade-layout") exit "${DB_UPGRADE_STATUS:-0}" ;;
+    "compose run "*"maia-db-check --migrate-names "*) exit "${DB_MIGRATE_STATUS:-0}" ;;
+    "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
 esac
 exit 0
 STUB

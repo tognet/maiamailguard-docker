@@ -32,9 +32,20 @@
 #
 # With the database on another server, it asks whether Maia already uses
 # that database, as when an existing Maia moves into these containers or a
-# host is added to one. The answer changes only what it says comes next:
-# setting up a new database and its administrator, or logging in as before.
-# With --yes, the database is taken to be in use, unless --database-new.
+# host is added to one. The answer changes what it says comes next: setting
+# up a new database and its administrator, or logging in as before. With
+# --yes, the database is taken to be in use, unless --database-new.
+#
+# A database Maia uses already is looked at before the containers start, on
+# a host that runs the filter or the maintenance scripts: once the images are
+# built, maia-db-check (in maia-cron, or else maia-scan) says whether its
+# layout is the current one, and which names SpamAssassin's Bayes data and
+# sender reputation are filed under there. It may then offer to upgrade the
+# layout, and either to use the names the data has (MAIA_BAYES_USER,
+# MAIA_TXREP_USER in .env) or to move the data to the name "maia"; a change
+# to the database comes after a backup of it, in MAIA_DIR/backups. These are
+# the only questions that come after something is done. --yes changes nothing
+# in the database unless --db-layout or --db-names says so.
 #
 # Options:
 #   --plain          plain text questions, no menus
@@ -49,6 +60,16 @@
 #   --database-in-use, --database-new
 #                    with the database on another server: whether Maia
 #                    already uses it, without asking
+#   --db-layout keep|upgrade
+#                    a database in use with an older layout: leave it, or
+#                    back it up and upgrade it, without asking (--yes: keep)
+#   --db-names keep|migrate
+#                    SpamAssassin's data in it under names other than these
+#                    containers': use those names, or back it up and move the
+#                    data to "maia", without asking (--yes: keep)
+#   --db-own-backup  where no backup can be made from here, go on with those
+#                    changes: you have one of your own
+#   --no-db-check    do not look at a database in use before starting
 #   --print          show the .env that would be written, and write nothing
 #   --dir DIR        where compose.yaml is (default: beside this script)
 #
@@ -88,7 +109,7 @@ MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METH
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
 MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR
-MAIA_DNS_RESOLVERS MAIA_FREEBSD_RELEASE"
+MAIA_DNS_RESOLVERS MAIA_FREEBSD_RELEASE MAIA_BAYES_USER MAIA_TXREP_USER"
 is_managed() {
     for _m in $managed; do
         [ "$_m" = "$1" ] && return 0
@@ -233,6 +254,15 @@ ok_secret() {
     esac
 }
 ok_secret_needed() { need "$1" && ok_secret "$1"; }
+# A name SpamAssassin files data under in the database (MAIA_BAYES_USER).
+ok_sa_name() {
+    need "$1" || return 1
+    case "$1" in
+        *[!A-Za-z0-9._@-]*) problem="Only letters, digits and . _ @ - can be in this name."; return 1 ;;
+        maia-user-[0-9]*) problem="maia-user-N names an account's own Bayes data."; return 1 ;;
+    esac
+}
+ok_sa_name_or_empty() { [ -z "$1" ] || ok_sa_name "$1"; }
 ok_tz() {
     need "$1" || return 1
     case "$1" in
@@ -588,6 +618,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
+want_db_layout=ask want_db_names=ask want_db_own_backup=0 want_db_check=1
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -601,6 +632,20 @@ while [ "$#" -gt 0 ]; do
         --no-host-setup) want_host=no ;;
         --database-in-use) want_db=in-use ;;
         --database-new) want_db=new ;;
+        --db-layout | --db-names)
+            [ "$#" -ge 2 ] || die "$1 needs a value (see --help)"
+            _opt=$1
+            shift
+            case "$_opt:$1" in
+                --db-layout:keep | --db-layout:upgrade) want_db_layout=$1 ;;
+                --db-names:keep | --db-names:migrate) want_db_names=$1 ;;
+                *) die "$_opt takes keep or $([ "$_opt" = --db-layout ] && echo upgrade || echo migrate), not '$1'" ;;
+            esac
+            ;;
+        --db-layout=* | --db-names=*)
+            die "write ${1%%=*} and its value apart: ${1%%=*} ${1#*=}" ;;
+        --db-own-backup) want_db_own_backup=1 ;;
+        --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a folder"
@@ -974,6 +1019,12 @@ else
             ;;
     esac
 fi
+
+# The names SpamAssassin files its Bayes data and sender reputation under in
+# the database: "maia", unless .env or the command line says otherwise, or a
+# database in use has its data under other names (maia-db-check, below).
+settle MAIA_BAYES_USER ok_sa_name maia
+settle MAIA_TXREP_USER ok_sa_name_or_empty ""
 
 # --------------------------------------------------------------------------
 # 3. The mail server and the filter
@@ -1633,6 +1684,14 @@ write_env() {
             line MAIA_REINJECT_HOST
         fi
     fi
+    if [ "$(get MAIA_BAYES_USER)" != maia ] || [ -n "$(get MAIA_TXREP_USER)" ]; then
+        echo
+        echo "# --- SpamAssassin's data in the database ---"
+        echo "# The names its Bayes data and sender reputation are filed under, as an"
+        echo "# earlier installation left them. Every filter and maia-cron use the same."
+        [ "$(get MAIA_BAYES_USER)" = maia ] || line MAIA_BAYES_USER
+        [ -z "$(get MAIA_TXREP_USER)" ] || line MAIA_TXREP_USER
+    fi
     echo
     echo "# --- This host ---"
     line TZ
@@ -1887,6 +1946,10 @@ The first time, building the images takes several minutes, and the mail filter t
 
 If your database is new and empty, answer No and run this first, once:
   $compose_cmd run --rm maia-cron maia-db-init"
+        elif ! here database && [ "$want_db_check" = 1 ] && { here cron || here scan; }; then
+            _text="$_text
+
+Before anything starts, the database Maia uses is looked at (maia-db-check): what it finds may lead to a question or two."
         fi
         if ui_yesno "Build the images and start Maia now?" "$_text" yes; then want_up=yes; else want_up=no; fi
     else
@@ -2058,6 +2121,333 @@ case "$host_action" in
 esac
 
 # --------------------------------------------------------------------------
+# A database Maia uses already: what it holds, before anything starts
+# --------------------------------------------------------------------------
+# On a host with the filter or the maintenance scripts, the images are built
+# first, and maia-db-check looks at the database from one of them before any
+# container starts. It changes nothing; what it finds may lead to a question
+# or two, and to a change made after a backup. A database of Maia's own
+# container is new to these images, or was looked at when it moved in.
+db_check_with=""
+if ! here database && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
+    if here cron; then db_check_with=maia-cron; elif here scan; then db_check_with=maia-scan; fi
+fi
+db_backup_dir="" db_moved_from="" db_new_names=""
+
+# compose_run ARGS... SERVICE COMMAND...: a container of its own for one
+# command, without starting the others.
+# shellcheck disable=SC2086 # "docker compose" or "podman compose"
+compose_run() { ( cd "$dir" && $compose_cmd run --rm --no-deps -T "$@" ); }
+# db_value NAME, db_values NAME: from maia-db-check's report.
+db_value() { printf '%s\n' "$db_report" | sed -n "s/^report $1=//p" | head -n 1; }
+db_values() { printf '%s\n' "$db_report" | sed -n "s/^report $1=//p"; }
+# name_list LINES UNIT: "NAME COUNT" lines as "vscan (2,425,342 tokens), maia (12 tokens)".
+name_list() {
+    printf '%s\n' "$1" | awk -v unit="$2" '
+        function grouped(n,   s) { s = ""; while (length(n) > 3) { s = "," substr(n, length(n) - 2) s; n = substr(n, 1, length(n) - 3) } return n s }
+        NF == 2 { out = out (out == "" ? "" : ", ") $1 " (" grouped($2) " " unit ")" }
+        END { print (out == "" ? "none" : out) }'
+}
+# db_stop TEXT: the end of the line, before anything has started.
+db_stop() {
+    say ""
+    say "$1"
+    say "Nothing was started. Once that is dealt with, run maia-setup again, or start it:"
+    say "  cd $dir && $compose_cmd up -d"
+    exit 1
+}
+# db_ask TITLE TEXT DEFAULT TAG LABEL ...: a question about the database; in
+# --yes mode the default, given by the caller. Esc, or no answer, is "stop".
+db_ask() {
+    if [ "$mode" = none ]; then
+        printf '%s' "$3"
+        return 0
+    fi
+    ui_menu "$@" || printf 'stop'
+}
+
+db_check() {
+    say ""
+    say "Building the images, then looking at the database before anything starts."
+    say "Building: $compose_cmd build"
+    # shellcheck disable=SC2086
+    if ! ( cd "$dir" && $compose_cmd build ); then
+        say ""
+        say "$compose_cmd build did not finish. .env is written; look at the messages above."
+        exit 1
+    fi
+    say ""
+    say "Looking at the database: maia-db-check, in $db_check_with (it changes nothing)"
+    _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+    db_report=$(compose_run "$db_check_with" maia-db-check --report 2>"$_err")
+    _status=$?
+    _messages=$(tail -n 12 "$_err")
+    rm -f "$_err"
+
+    # --- it did not get that far
+    if [ "$_status" = 3 ] && [ "$(db_value status)" = unreachable ]; then
+        _text="The database $(db_value where) did not answer:
+  $(db_value error)
+
+Maia uses it, as you said, so the containers would only wait for it."
+        if [ "$(db_ask "The database does not answer" "$_text" stop \
+                start "Start the containers all the same" \
+                stop "Stop here; nothing is started")" != start ]; then
+            [ "$mode" = none ] && show_text "$_text"
+            db_stop "The database did not answer."
+        fi
+        return 0
+    fi
+    if [ "$_status" != 0 ] || [ "$(db_value status)" != ok ]; then
+        _text="maia-db-check did not get through (status $_status):
+$_messages
+
+The containers can start all the same; run it yourself later:
+  cd $dir && $compose_cmd run --rm --no-deps $db_check_with maia-db-check"
+        if [ "$(db_ask "The database could not be looked at" "$_text" start \
+                start "Start the containers" \
+                stop "Stop here; nothing is started")" != start ]; then
+            db_stop "The database could not be looked at."
+        fi
+        [ "$mode" = none ] && { say ""; show_text "$_text"; }
+        return 0
+    fi
+    say "  $(db_value version), $(db_value size_mb) MB, Maia's tables: $(db_value tables)"
+
+    # --- Maia's tables
+    case "$(db_value tables)" in
+        none)
+            _text="This database holds none of Maia's tables: Maia does not use it yet, as was said. It can be set up now, as a new one: maia-db-init loads Maia's tables, with a policy that filters and your mail domain."
+            if [ "$(db_ask "An empty database" "$_text" stop \
+                    init "Set it up now, as a new database" \
+                    stop "Stop here; nothing is started")" != init ]; then
+                [ "$mode" = none ] && show_text "$_text"
+                db_stop "The database is empty. Run maia-setup with --database-new to set it up."
+            fi
+            say ""
+            say "Setting up the database: maia-db-init, in $db_check_with"
+            compose_run "$db_check_with" maia-db-init || db_stop "maia-db-init did not finish (above)."
+            # From here on it is a new database: an administrator is made, as for one.
+            db_in_use=0
+            return 0
+            ;;
+        some)
+            db_stop "This database holds some of Maia's tables, but not these: $(db_value missing)
+Either an earlier setup stopped half-way, or it is the database of a much older Maia."
+            ;;
+    esac
+
+    # --- the layout
+    _layout=keep
+    _lines=$(db_values layout_line | awk 'NR <= 12 { print "  " $0 } END { if (NR > 12) print "  ... and " NR - 12 " lines more: maia-db-check shows them all" }')
+    case "$(db_value layout)" in
+        upgrade)
+            _text="Maia's tables in this database have an older layout (maiadbtool.pl --check-layout):
+$_lines
+
+Upgraded, mail with raw 8-bit text reads as it was sent, and mail can be stored encrypted. The upgrade comes after a backup of the database."
+            if [ "$want_db_layout" != ask ]; then
+                _layout=$want_db_layout
+            elif [ "$mode" = none ]; then
+                _layout=keep
+            else
+                _layout=$(db_ask "An older layout" "$_text" upgrade \
+                    upgrade "Back the database up, then upgrade it" \
+                    keep "Leave it as it is; upgrade it later (README)" \
+                    stop "Stop here; nothing is started")
+            fi
+            [ "$_layout" = stop ] && db_stop "Stopped before upgrading the database."
+            if [ "$mode" = none ] || [ "$want_db_layout" != ask ]; then
+                say "  layout: an older one; $([ "$_layout" = upgrade ] && echo "upgrading it (--db-layout upgrade)" || echo "left as it is (--db-layout upgrade upgrades it)")"
+            fi
+            ;;
+        blocked)
+            _text="Maia's tables in this database have an older layout, and something stands in the way of upgrading it (maiadbtool.pl --check-layout):
+$_lines
+
+Maia runs with it as it is. Once that is dealt with, the README's \"A database of an older Maia\" upgrades it."
+            if [ "$(db_ask "An older layout" "$_text" keep \
+                    keep "Start with it as it is" \
+                    stop "Stop here; nothing is started")" != keep ]; then
+                db_stop "Stopped before starting with the older layout."
+            fi
+            [ "$mode" = none ] && { say "  layout: an older one, which can not be upgraded yet:"; say "$_lines"; }
+            ;;
+        current) say "  layout: the current one" ;;
+        *)
+            say "  layout: could not be checked:"
+            say "$_lines"
+            ;;
+    esac
+
+    # --- the names SpamAssassin's data is filed under
+    _bayes="" _txrep=""
+    [ "$(db_value bayes_sql)" = 1 ] && _bayes=$(db_values bayes_name)
+    [ "$(db_value txrep_sql)" = 1 ] && _txrep=$(db_values txrep_name)
+    _bu=$(db_value bayes_user) _tu=$(db_value txrep_user)
+    _bnames=$(printf '%s\n' "$_bayes" | awk 'NF == 2 { print $1 }')
+    _tnames=$(printf '%s\n' "$_txrep" | awk 'NF == 2 { print $1 }')
+    _names=keep _kb="" _kt=""
+    _other=0
+    for _x in $_bnames; do [ "$_x" = "$_bu" ] || _other=1; done
+    for _x in $_tnames; do [ "$_x" = "$_tu" ] || _other=1; done
+    if [ "$_other" = 0 ]; then
+        say "  SpamAssassin's data: under the names these containers use ($_bu$([ "$_tu" = "$_bu" ] || echo ", $_tu"))"
+        _names=none
+    else
+        _kb=$(printf '%s\n' "$_bnames" | sed -n 1p)
+        [ -n "$_kb" ] || _kb=$_bu
+        _kt=$(printf '%s\n' "$_tnames" | sed -n 1p)
+        [ -n "$_kt" ] || _kt=$_kb
+        _several=0
+        [ "$(printf '%s\n' "$_bnames" | grep -c .)" -gt 1 ] && _several=1
+        [ "$(printf '%s\n' "$_tnames" | grep -c .)" -gt 1 ] && _several=1
+        db_moved_from=$(printf '%s\n%s\n' "$_bnames" "$_tnames" \
+            | awk 'NF && $1 != "maia" && !seen[$1]++ { printf "%s%s", (n++ ? "," : ""), $1 }')
+        _can_keep=0
+        if ok_sa_name "$_kb" && ok_sa_name "$_kt"; then _can_keep=1; fi
+        if [ "$_kt" = "$_kb" ]; then _keep_names=$_kb; else _keep_names="$_kb (Bayes) and $_kt (sender reputation)"; fi
+        _text="SpamAssassin's data in this database is filed under these names:
+  Bayes: $(name_list "$_bayes" tokens)
+  Sender reputation: $(name_list "$_txrep" senders)
+These containers would use $_bu$([ "$_tu" = "$_bu" ] || echo " and $_tu"), and leave what is under the others unused."
+        if [ "$_can_keep" = 1 ]; then
+            _text="$_text
+
+Keep the names: they use $_keep_names, written to .env (MAIA_BAYES_USER, MAIA_TXREP_USER). The database is not changed.$([ "$_several" = 1 ] && echo " What is under the other names stays unused.")"
+        fi
+        if [ -n "$db_moved_from" ]; then
+            _text="$_text
+
+Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from" | sed 's/,/, /g') is filed under maia, as on a new installation; where two names hold the same token or sender, the counts are added. Only once every old filter is stopped or set to maia: one still running goes on filing under its old name. Run again later, maia-setup offers this again."
+        fi
+        if [ "$mode" = none ] || { [ "$_several" = 0 ] && [ "$_can_keep" = 1 ]; }; then
+            _default=keep
+        else
+            _default=migrate
+        fi
+        [ "$_can_keep" = 0 ] && [ "$_default" = keep ] && _default=stop
+        [ -z "$db_moved_from" ] && [ "$_default" = migrate ] && _default=keep
+        if [ "$want_db_names" != ask ]; then
+            # Said on the command line: asked no more, unless it can not be done.
+            _names=$want_db_names
+            [ "$_names" = keep ] && [ "$_can_keep" = 0 ] && _names=stop
+            [ "$_names" = migrate ] && [ -z "$db_moved_from" ] && _names=keep
+        elif [ "$_can_keep" = 1 ] && [ -n "$db_moved_from" ]; then
+            _names=$(db_ask "SpamAssassin's data" "$_text" "$_default" \
+                keep "Keep the names it has: $_keep_names" \
+                migrate "Back the database up, then move it all to maia" \
+                stop "Stop here; nothing is started")
+        elif [ "$_can_keep" = 1 ]; then
+            _names=$(db_ask "SpamAssassin's data" "$_text" "$_default" \
+                keep "Keep the names it has: $_keep_names" \
+                stop "Stop here; nothing is started")
+        else
+            _names=$(db_ask "SpamAssassin's data" "$_text" "$_default" \
+                migrate "Back the database up, then move it all to maia" \
+                stop "Stop here; nothing is started")
+        fi
+        if [ "$_names" = stop ]; then
+            [ "$mode" = none ] && show_text "$_text"
+            db_stop "Stopped before the names were settled; --db-names keep or migrate settles them."
+        fi
+        if [ "$mode" = none ] || [ "$want_db_names" != ask ]; then
+            say "  SpamAssassin's data: Bayes under $(name_list "$_bayes" tokens); sender reputation under $(name_list "$_txrep" senders)"
+            if [ "$_names" = keep ]; then
+                say "  keeping those names: $_keep_names$([ "$_several" = 1 ] && echo "; what is under the others stays unused"). --db-names migrate moves it all to maia."
+            else
+                say "  moving it all to maia (--db-names migrate)"
+            fi
+        fi
+    fi
+
+    # --- the changes, after a backup
+    if [ "$_layout" = upgrade ] || [ "$_names" = migrate ]; then
+        # Nothing of this host may write to the database meanwhile.
+        # shellcheck disable=SC2086
+        ( cd "$dir" && $compose_cmd stop ) >/dev/null 2>&1 || true
+        _backup=no _why=$(db_value backup_why)
+        if [ "$(db_value backup)" = yes ]; then
+            db_backup_dir=$(get MAIA_DIR)/backups
+            if mkdir -p "$db_backup_dir" && chmod 700 "$db_backup_dir"; then
+                say ""
+                say "Backing the database up to $db_backup_dir"
+                if compose_run -v "$db_backup_dir:/backup" -e MAIA_BACKUP_HOST_DIR="$db_backup_dir" \
+                        "$db_check_with" maia-db-check --backup /backup; then
+                    _backup=yes
+                else
+                    _why="the backup did not finish (above)"
+                fi
+            else
+                _why="$db_backup_dir could not be made"
+            fi
+        fi
+        if [ "$_backup" = no ]; then
+            [ -n "$db_backup_dir" ] && [ -z "$(ls -A "$db_backup_dir" 2>/dev/null)" ] && rmdir "$db_backup_dir" 2>/dev/null
+            db_backup_dir=""
+            _text="No backup of the database could be made from here: $_why.
+
+With a backup of your own, the changes can go ahead. Without one, the database is left as it is: the names it has are used, and the README says how to upgrade the layout later."
+            if [ "$want_db_own_backup" = 1 ]; then
+                _go=own
+                say "No backup could be made from here: $_why. Going on: you have one of your own (--db-own-backup)."
+            else
+                _go=$(db_ask "No backup" "$_text" skip \
+                    own "I have a backup of my own: go on" \
+                    skip "Leave the database as it is, and start" \
+                    stop "Stop here; nothing is started")
+                [ "$mode" = none ] && say "No backup could be made from here: $_why. The database is left as it is; with a backup of your own, --db-own-backup goes on."
+            fi
+            case "$_go" in
+                own) ;;
+                skip)
+                    _layout=keep
+                    if [ "$_names" = migrate ]; then
+                        if [ "$_can_keep" = 1 ]; then _names=keep; else _names=none; fi
+                    fi
+                    ;;
+                *) db_stop "Stopped before changing the database." ;;
+            esac
+        fi
+    fi
+    if [ "$_layout" = upgrade ]; then
+        say ""
+        say "Upgrading the layout: maiadbtool.pl --upgrade-layout"
+        if ! compose_run "$db_check_with" maia-db-check --upgrade-layout; then
+            db_stop "The upgrade did not finish (above). On PostgreSQL nothing was changed; on MariaDB and MySQL what was done stays, and running it again goes on from there.$([ -n "$db_backup_dir" ] && echo " The backup is in $db_backup_dir.")"
+        fi
+    fi
+    case "$_names" in
+        migrate)
+            say ""
+            say "Moving SpamAssassin's data to maia, in one transaction"
+            if ! compose_run "$db_check_with" maia-db-check --migrate-names "$db_moved_from" --to maia; then
+                db_stop "The data was not moved (above); nothing of it was changed."
+            fi
+            put MAIA_BAYES_USER maia
+            put MAIA_TXREP_USER ""
+            ;;
+        keep)
+            db_moved_from=""
+            put MAIA_BAYES_USER "$_kb"
+            if [ "$_kt" = "$_kb" ]; then put MAIA_TXREP_USER ""; else put MAIA_TXREP_USER "$_kt"; fi
+            ;;
+        *) db_moved_from="" ;;
+    esac
+    # .env, with the names settled here.
+    _env=$(write_env)
+    if [ "$_env" != "$new_env" ]; then
+        if ! { ( umask 077; printf '%s\n' "$_env" >"$target.new" ) && mv -f "$target.new" "$target"; }; then
+            die "could not write $target"
+        fi
+        new_env=$_env
+        db_new_names="MAIA_BAYES_USER=$(get MAIA_BAYES_USER)$([ -n "$(get MAIA_TXREP_USER)" ] && echo ", MAIA_TXREP_USER=$(get MAIA_TXREP_USER)")"
+        say "Wrote $target: $db_new_names"
+    fi
+    return 0
+}
+
+# --------------------------------------------------------------------------
 # Start, and what comes next
 # --------------------------------------------------------------------------
 started=0
@@ -2066,14 +2456,20 @@ if [ "$no_compose" = 1 ] && [ "$host_action" != root ]; then
 fi
 if [ "$want_up" = yes ]; then
     compose_ready || die "$compose_name was not found on this host; .env is written, nothing was started"
+    if [ -n "$db_check_with" ]; then
+        db_check
+        _up="up -d"
+    else
+        _up="up -d --build"
+    fi
     say ""
-    say "Building and starting: $compose_cmd up -d --build"
+    if [ "$_up" = "up -d" ]; then say "Starting: $compose_cmd $_up"; else say "Building and starting: $compose_cmd $_up"; fi
     # shellcheck disable=SC2086 # "docker compose" or "podman compose"
-    if ( cd "$dir" && $compose_cmd up -d --build ); then
+    if ( cd "$dir" && $compose_cmd $_up ); then
         started=1
     else
         say ""
-        say "$compose_cmd up -d --build did not finish. .env is written; look at the messages above, and at: $compose_cmd logs"
+        say "$compose_cmd $_up did not finish. .env is written; look at the messages above, and at: $compose_cmd logs"
         exit 1
     fi
 fi
@@ -2111,8 +2507,35 @@ fi
             echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
             _n=$((_n + 1))
         fi
+        if [ -n "$db_check_with" ]; then
+            echo "  $_n. Before the first start, see what the database holds, and whether"
+            echo "     its layout needs an upgrade (this changes nothing):"
+            echo "     cd $dir && $compose_cmd run --rm --no-deps $db_check_with maia-db-check"
+            echo "     Or run maia-setup again and let it start Maia: it looks first, and"
+            echo "     offers what the database needs."
+            _n=$((_n + 1))
+        fi
         echo "  $_n. Build the images and start the containers:"
         echo "     cd $dir && $compose_cmd up -d --build"
+        _n=$((_n + 1))
+    fi
+    if [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then
+        # Moving over from an earlier installation that used this database.
+        echo "  $_n. If this takes over from a Maia installed before, which used this"
+        echo "     database:"
+        echo "     - stop its maiad and its cron jobs once this host takes the mail:"
+        echo "       with both, every digest and reminder goes out twice;"
+        if [ -n "$db_moved_from" ]; then
+            echo "     - a filter of it that still runs files its Bayes data and sender"
+            echo "       reputation under $(printf '%s' "$db_moved_from" | sed 's/,/, /g'): stop it, or set it to maia"
+            echo "       (bayes_sql_override_username, user_awl_sql_override_username);"
+        fi
+        echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);"
+        echo "     - then send a test message, and find it in the web interface."
+        if [ -n "$db_backup_dir" ]; then
+            echo "     The database as it was before the changes is in"
+            echo "     $db_backup_dir"
+        fi
         _n=$((_n + 1))
     fi
     if here mx; then
