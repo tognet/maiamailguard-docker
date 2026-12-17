@@ -522,7 +522,10 @@ CF
         docker logs "$scan_reg" 2>&1 | tail -n 15
     fi
     docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
-    rm -rf "$reg_dir"
+    # The filter filled its folders as root (spamassassin/channel.d among
+    # them); a container removes what it wrote.
+    docker run --rm -v "$reg_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+    rm -rf "$reg_dir" 2>/dev/null || true
 fi
 
 # --- headers, white/blacklists, file types --------------------------------------------
