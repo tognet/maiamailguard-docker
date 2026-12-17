@@ -980,6 +980,27 @@ else
     else
         fail "a POST without the form token answered '$got' (item '$(item_type "$item_token")', sender listed $(listed) times)"
     fi
+    # 3b. A release the mail server does not take leaves the message in the
+    # list and says why. The page used to count every message it tried as
+    # rescued, whatever the delivery answered. (Maia sources from before the
+    # fix skip this.)
+    if docker exec "$web" grep -q -F 'function rescued(' /var/www/maia/rescue.php 2>/dev/null; then
+        smtp_port_was=$(echo "SELECT smtp_port FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        echo "UPDATE maia_config SET smtp_port = 1 WHERE id = 0;" | sql
+        page=$(curl -s -L -c "$djar" -b "$djar" "$link" || true)
+        ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
+        answer=$(curl -s -L -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
+        echo "UPDATE maia_config SET smtp_port = ${smtp_port_was:-2525} WHERE id = 0;" | sql
+        if [ -n "$ufid" ] && [ "$(item_type "$item_token")" = S ] && ! grep -q -F 'items were rescued' <<<"$answer" \
+                && grep -q -F 'Failed to connect' <<<"$answer"; then
+            ok "a release the mail server does not take stays in the list, and the page shows the error instead of 'rescued'"
+        else
+            fail "an undelivered release: item '$(item_type "$item_token")', 'rescued' on the page $(grep -c -F 'items were rescued' <<<"$answer") times, the error $(grep -c -F 'Failed to connect' <<<"$answer") times (form token of ${#ufid} characters)"
+            show_page "$answer"
+        fi
+    else
+        skipped "this Maia source counts an undelivered release as rescued"
+    fi
     # 4. The form as the page sends it releases the message and lists the sender.
     page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
     ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
