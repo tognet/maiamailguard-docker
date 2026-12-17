@@ -106,6 +106,10 @@ jobs:
         run: |
           command -v busybox >/dev/null || sudo apt-get install -y --no-install-recommends busybox-static
           command -v whiptail >/dev/null || sudo apt-get install -y --no-install-recommends whiptail
+          # mawk is Ubuntu's own awk; the one-true-awk is FreeBSD's.
+          for a in mawk original-awk; do
+            command -v $a >/dev/null || sudo apt-get install -y --no-install-recommends $a
+          done
           tests/setup.sh
 
       - name: Build maia-database
