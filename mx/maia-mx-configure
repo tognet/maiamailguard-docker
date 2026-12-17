@@ -150,11 +150,12 @@ case "$protocols" in
 esac
 
 # --- limits and checks --------------------------------------------------------------
-# MAIA_MESSAGE_SIZE_LIMIT: bytes, or a number followed by K, M or G.
-size=${MAIA_MESSAGE_SIZE_LIMIT:-50M}
+# MAIA_MESSAGE_SIZE_LIMIT: bytes, or a number followed by K, M or G. 25M is
+# what a new Maia database's maiad takes (maia_config.size_limit, 26214400).
+size=${MAIA_MESSAGE_SIZE_LIMIT:-25M}
 size_number=$(printf '%s' "$size" | tr '[:lower:]' '[:upper:]' | sed -e 's/B$//')
 [[ "$size_number" =~ ^[0-9]+[KMG]?$ ]] \
-    || die "MAIA_MESSAGE_SIZE_LIMIT ('$size') must be a size such as 50M or 52428800"
+    || die "MAIA_MESSAGE_SIZE_LIMIT ('$size') must be a size such as 25M or 26214400"
 case "$size_number" in
     *K) size_bytes=$((${size_number%K} * 1024)) ;;
     *M) size_bytes=$((${size_number%M} * 1024 * 1024)) ;;

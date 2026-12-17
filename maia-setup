@@ -216,7 +216,7 @@ ok_size() {
         *[KMGkmg]?*) ;;
         *) return 0 ;;
     esac
-    problem="'$1' is not a size such as 50M or 52428800."
+    problem="'$1' is not a size such as 25M or 26214400."
     return 1
 }
 ok_rbls() {
@@ -1049,7 +1049,7 @@ if here mx; then
     follows=MAIA_MAIL_DOMAIN
     ask MAIA_DELIVER_HOST ok_host "$_default" "Where filtered mail goes" "The mail server that holds the mailboxes. Filtered mail is delivered to it, and it is asked whether a recipient exists before mail is accepted."
     ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; the README shows how to set one up."
-    settle MAIA_MESSAGE_SIZE_LIMIT ok_size 50M
+    settle MAIA_MESSAGE_SIZE_LIMIT ok_size 25M
     settle MAIA_MX_RBLS ok_rbls ""
     if ! here scan; then
         ask MAIA_SCAN_HOST ok_host "" "The mail filter" "The name or address of the host that runs the mail filter (its port 10024)."
@@ -2132,7 +2132,7 @@ db_check_with=""
 if ! here database && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
     if here cron; then db_check_with=maia-cron; elif here scan; then db_check_with=maia-scan; fi
 fi
-db_backup_dir="" db_moved_from="" db_new_names=""
+db_backup_dir="" db_moved_from="" db_packet_note=""
 
 # compose_run ARGS... SERVICE COMMAND...: a container of its own for one
 # command, without starting the others.
@@ -2148,6 +2148,19 @@ name_list() {
         NF == 2 { out = out (out == "" ? "" : ", ") $1 " (" grouped($2) " " unit ")" }
         END { print (out == "" ? "none" : out) }'
 }
+# size_bytes SIZE: 25M, 26214400 and the like, in bytes. size_word BYTES:
+# back to 25M where it is whole megabytes. size_text BYTES: "25 MB".
+size_bytes() {
+    _s=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | sed 's/B$//')
+    case "$_s" in
+        *K) echo $((${_s%K} * 1024)) ;;
+        *M) echo $((${_s%M} * 1048576)) ;;
+        *G) echo $((${_s%G} * 1073741824)) ;;
+        *) echo "$_s" ;;
+    esac
+}
+size_word() { if [ $(($1 % 1048576)) = 0 ]; then echo "$(($1 / 1048576))M"; else echo "$1"; fi; }
+size_text() { awk -v b="$1" 'BEGIN { if (b < 1048576) printf "%d KB", b / 1024 + 0.5; else if (b % 1048576 == 0) printf "%d MB", b / 1048576; else printf "%.1f MB", b / 1048576 }'; }
 # db_stop TEXT: the end of the line, before anything has started.
 db_stop() {
     say ""
@@ -2361,6 +2374,44 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
         fi
     fi
 
+    # --- the largest message: the mail server's against maiad's
+    # maiad takes none larger than Maia's Message size limit
+    # (maia_config.size_limit), and with MySQL or MariaDB none larger than
+    # the server's max_allowed_packet either: it keeps a quarantined message
+    # in one row. The mail server here should take what maiad does.
+    _limit=$(db_value size_limit) _packet=$(db_value max_allowed_packet)
+    if [ -n "$_limit" ] && [ -n "$_packet" ] && [ "$_limit" -gt "$_packet" ]; then
+        db_packet_note="The database server's max_allowed_packet is $(size_text "$_packet"), below maiad's limit of $(size_text "$_limit"): maiad takes no message above $(size_text "$_packet") less 1 KB. Set max_allowed_packet = 64M under [mysqld] on that server, and restart it."
+        say "  max_allowed_packet: $(size_text "$_packet"), below maiad's $(size_text "$_limit"); the next steps say what to change"
+    fi
+    if here mx && [ -n "$_limit" ] && [ "$_limit" -gt 0 ]; then
+        _mx=$(size_bytes "$(get MAIA_MESSAGE_SIZE_LIMIT)")
+        _want=$(size_word "$_limit")
+        if [ "$_mx" = "$_limit" ]; then
+            say "  largest message: $(size_text "$_limit"), for maiad and the mail server alike"
+        elif ! has_cli MAIA_MESSAGE_SIZE_LIMIT && ! has_old MAIA_MESSAGE_SIZE_LIMIT; then
+            # Nobody chose the default: the mail server follows the database.
+            put MAIA_MESSAGE_SIZE_LIMIT "$_want"
+            say "  largest message: maiad takes $(size_text "$_limit") (System Configuration), and so does the mail server now (MAIA_MESSAGE_SIZE_LIMIT=$_want)"
+        else
+            if [ "$_mx" -gt "$_limit" ]; then
+                _then="The mail server takes messages that maiad then treats as oversized: bounced, or passed on unscanned, as Oversize policy in System Configuration says."
+            else
+                _then="The mail server refuses messages maiad would take."
+            fi
+            _text="The mail server here takes messages of up to $(size_text "$_mx") (MAIA_MESSAGE_SIZE_LIMIT=$(get MAIA_MESSAGE_SIZE_LIMIT)); maiad, as this database has it, up to $(size_text "$_limit") (Message size limit, in System Configuration). $_then
+
+Either is changed later: MAIA_MESSAGE_SIZE_LIMIT in .env, or the Message size limit in the web interface."
+            if [ "$mode" = none ]; then
+                say "  largest message: the mail server $(size_text "$_mx"), maiad $(size_text "$_limit"); MAIA_MESSAGE_SIZE_LIMIT=$_want makes them agree"
+            elif [ "$(db_ask "The largest message" "$_text" match \
+                    match "Make the mail server take what maiad does: $(size_text "$_limit")" \
+                    keep "Keep $(size_text "$_mx") for the mail server")" = match ]; then
+                put MAIA_MESSAGE_SIZE_LIMIT "$_want"
+            fi
+        fi
+    fi
+
     # --- the changes, after a backup
     if [ "$_layout" = upgrade ] || [ "$_names" = migrate ]; then
         # Nothing of this host may write to the database meanwhile.
@@ -2434,15 +2485,17 @@ With a backup of your own, the changes can go ahead. Without one, the database i
             ;;
         *) db_moved_from="" ;;
     esac
-    # .env, with the names settled here.
+    # .env, with what was settled here: the settings that changed are named.
     _env=$(write_env)
     if [ "$_env" != "$new_env" ]; then
+        _changed=$(printf '%s\n' "$_env" | grep '^[A-Z]' | while IFS= read -r _l; do
+            printf '%s\n' "$new_env" | grep -q -x -F -e "$_l" || printf '%s ' "$_l"
+        done)
         if ! { ( umask 077; printf '%s\n' "$_env" >"$target.new" ) && mv -f "$target.new" "$target"; }; then
             die "could not write $target"
         fi
         new_env=$_env
-        db_new_names="MAIA_BAYES_USER=$(get MAIA_BAYES_USER)$([ -n "$(get MAIA_TXREP_USER)" ] && echo ", MAIA_TXREP_USER=$(get MAIA_TXREP_USER)")"
-        say "Wrote $target: $db_new_names"
+        say "Wrote $target${_changed:+: ${_changed% }}"
     fi
     return 0
 }
@@ -2505,6 +2558,10 @@ fi
         if ! here database && here cron && [ "$db_in_use" = 0 ]; then
             echo "  $_n. If your database is new and empty, set it up once:"
             echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
+            if [ "$(get MAIA_DB_TYPE)" = mysql ]; then
+                echo "     The server needs max_allowed_packet = 64M under [mysqld] for maiad"
+                echo "     to keep messages of up to 25 MB; see \"Message size\" in the README."
+            fi
             _n=$((_n + 1))
         fi
         if [ -n "$db_check_with" ]; then
@@ -2536,6 +2593,11 @@ fi
             echo "     The database as it was before the changes is in"
             echo "     $db_backup_dir"
         fi
+        _n=$((_n + 1))
+    fi
+    if [ -n "$db_packet_note" ]; then
+        echo "  $_n. The largest message:"
+        printf '%s\n' "$db_packet_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
         _n=$((_n + 1))
     fi
     if here mx; then
