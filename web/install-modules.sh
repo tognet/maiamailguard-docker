@@ -22,6 +22,15 @@ out=$3
 export COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_NO_INTERACTION=1 COMPOSER_NO_AUDIT=1
 export COMPOSER_HOME=/tmp/maia-composer-home
 
+# Nothing is asked of Packagist. Composer 2.11 fetches Packagist's lists of
+# packages to block even when it installs from a lock file; those lists are
+# for making a lock file, not for installing from one. "policy": false, in
+# Composer's own settings for this run, switches that off, as Maia's
+# installers do. The report of what was installed is off in composer.json
+# (notify-on-install). So github.com is the one site this needs.
+mkdir -p "$COMPOSER_HOME"
+echo '{"config": {"policy": false}}' >"$COMPOSER_HOME/config.json"
+
 cd "$project"
 
 # composer.lock must be the one made from this composer.json: validate stops
