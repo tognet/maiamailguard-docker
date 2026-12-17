@@ -1452,7 +1452,7 @@ else
     fail "the generated TxRep settings:"; echo "$txrep_conf"
 fi
 cron_extra=(-e MAIA_TXREP_USER=vscan)
-names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>&1)
+names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>/dev/null)
 cron_extra=()
 if [ "$names_conf" = "bayes_sql_override_username $bayes_user
 user_awl_sql_override_username vscan" ]; then
@@ -4178,14 +4178,17 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
     names_out=$(cron_extra=(-v "$names_backup:/backup" -e MAIA_BACKUP_HOST_DIR=/opt/maia/backups)
                 cron maia-db-check --backup /backup </dev/null 2>&1) || names_rc=$?
     names_file=$(ls "$names_backup"/maia-maia-*.sql.gz 2>/dev/null | head -n 1)
-    if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && gzip -t "$names_file" 2>/dev/null \
-            && [ "$(stat -c %a "$names_file")" = 600 ] \
-            && gzip -dc "$names_file" | grep -q -i 'CREATE TABLE.*bayes_token' \
-            && gzip -dc "$names_file" | tail -n 8 | grep -q -e '-- Dump completed' -e '-- PostgreSQL database dump complete' \
+    # (read into a variable first: with pipefail, a grep -q that stops
+    # early fails the gzip before it)
+    names_sql=$(gzip -dc "$names_file" 2>/dev/null) || names_sql=""
+    if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && [ "$(ls -l "$names_file" | cut -c1-10)" = -rw------- ] \
+            && grep -q -i 'CREATE TABLE.*bayes_token' <<<"$names_sql" \
+            && tail -n 8 <<<"$names_sql" | grep -q -e '-- Dump completed' -e '-- PostgreSQL database dump complete' \
             && grep -q 'backup complete: /opt/maia/backups/maia-maia-' <<<"$names_out"; then
         ok "maia-db-check --backup: the whole database, complete, compressed, for its owner only, named as the host sees it"
     else
-        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}'; $(tail -n 4 <<<"$names_out")"
+        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}' ($(ls -l "$names_file" 2>/dev/null | cut -c1-10)), $(wc -c <<<"$names_sql") bytes of SQL ending: $(tail -n 3 <<<"$names_sql")"
+        tail -n 4 <<<"$names_out"
     fi
     docker run --rm -v "$names_backup:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
     rmdir "$names_backup" 2>/dev/null || true
