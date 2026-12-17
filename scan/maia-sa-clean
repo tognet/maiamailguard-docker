@@ -116,7 +116,9 @@ for my $name (sort readdir($etc)) {
 closedir($etc);
 
 # SpamAssassin's configuration with these site files: its rules (the update
-# folder's, the channels' among them), their scores, and its plugins.
+# folder's, the channels' among them), their scores, and its plugins. Only
+# those are kept, and SpamAssassin let go of at once: a filter's rules take
+# room, and this runs beside the filter.
 sub sa_conf {
     my ($site) = @_;
     require Mail::SpamAssassin;
@@ -126,11 +128,17 @@ sub sa_conf {
         dont_copy_prefs => 1, local_tests_only => 1,
     });
     $sa->init(0);
-    return $sa;
+    my $conf = $sa->{conf};
+    my %summary = (
+        test_types => { map { $_ => 1 } keys %{ $conf->{test_types} || {} } },
+        scoreset   => [ map { { %{ $conf->{scoreset}[$_] || {} } } } 0 .. 3 ],
+        plugins    => { map { ref($_) => 1 } @{ $sa->{plugins}->{plugins} || [] } },
+    );
+    $sa->finish();
+    return \%summary;
 }
-my $stock      = sa_conf($base);
-my $stock_conf = $stock->{conf};
-my %stock_plugins = map { ref($_) => 1 } @{ $stock->{plugins}->{plugins} || [] };
+my $stock_conf = sa_conf($base);
+my %stock_plugins = %{ $stock_conf->{plugins} };
 
 # --- the files ------------------------------------------------------------------
 # Each file of the folder, and what becomes of it. Only the folder's top
@@ -336,6 +344,8 @@ for my $name (@order) {
 # comes along.
 my @old_etc = ('/usr/local/etc/mail/spamassassin', '/etc/mail/spamassassin', '/etc/spamassassin',
                '/usr/pkg/etc/mail/spamassassin', '/usr/pkg/etc/spamassassin');
+# (A path is matched where it starts: /usr/local/etc/mail/spamassassin, the
+# image's own on FreeBSD, holds /etc/mail/spamassassin.)
 for my $name (@order) {
     my $lines = $files{$name} or next;
     for my $i (0 .. $#$lines) {
@@ -343,10 +353,10 @@ for my $name (@order) {
         next if !defined $line || $line =~ /^\s*#/;
         for my $old (@old_etc) {
             next if $old eq $sa_etc;
-            while ($line =~ m{\Q$old\E/([A-Za-z0-9._-]+)}g) {
-                my $file = $1;
+            my @named = $line =~ m{(?<![\w./-])\Q$old\E/([A-Za-z0-9._-]+)}g;
+            for my $file (@named) {
                 if (exists $files{$file}) {
-                    (my $new = $line) =~ s{\Q$old\E/\Q$file\E}{$sa_etc/$file}g;
+                    (my $new = $line) =~ s{(?<![\w./-])\Q$old\E/\Q$file\E(?![\w.-])}{$sa_etc/$file}g;
                     change($name, $i + 1, "changed: $line -- to $new: the image's SpamAssassin folder");
                     $lines->[$i] = $line = $new;
                 } else {
@@ -453,7 +463,7 @@ for my $round (1 .. 4) {
     # purpose: SpamAssassin skips those lines with it. A rule SpamAssassin 4
     # renamed (WHITELIST to WELCOMELIST, BLACKLIST to BLOCKLIST) takes the
     # new name.
-    my $conf = sa_conf($lint_dir)->{conf};
+    my $conf = sa_conf($lint_dir);
     for my $name (@order) {
         my $lines = $files{$name} or next;
         my $depth = 0;
@@ -477,7 +487,7 @@ for my $round (1 .. 4) {
             }
             my $hint = '';
             $hint = "; the filter has no DCC: with a filter built with DCC (README, \"DCC\"), put the line back"
-                if $rule =~ /^DCC_/ && !grep { ref($_) =~ /::DCC\z/ } @{ $stock->{plugins}->{plugins} || [] };
+                if $rule =~ /^DCC_/ && !grep { /::DCC\z/ } keys %stock_plugins;
             change($name, $i + 1, "left out: $line -- there is no rule $rule, in SpamAssassin's rules or yours$hint");
             $lines->[$i] = undef;
             $fixed++;

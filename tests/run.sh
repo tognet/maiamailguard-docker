@@ -4224,10 +4224,10 @@ if [ "$kind" = maia-database ]; then
         sed 's/^/     /' <<<"$clean_report"
     fi
     if grep -q '^  MAIA_BAYES_USER=vscan ' <<<"$clean_report" && grep -q '^  MAIA_DNS_RESOLVERS=192.0.2.53 ' <<<"$clean_report" \
-            && ! grep -q 'MAIA_TXREP_USER=' <<<"$clean_report"; then
+            && ! grep -q '^  MAIA_TXREP_USER=' <<<"$clean_report"; then
         ok "the report gives the lines for .env that do what the left-out settings did (MAIA_BAYES_USER, MAIA_DNS_RESOLVERS)"
     else
-        fail "the settings for .env: $(grep 'MAIA_' <<<"$clean_report" | tr '\n' '|')"
+        fail "the settings for .env: $(grep '^  MAIA_' <<<"$clean_report" | tr '\n' '|')"
     fi
     if [ "$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)" = "$clean_before" ]; then
         ok "the old files are as they were"
@@ -4244,23 +4244,26 @@ if [ "$kind" = maia-database ]; then
     fi
     # A filter with the cleaned copies as its own files.
     mkdir "$clean_dir/own" "$clean_dir/own/spamassassin"
-    cp "$cleaned/local.cf" "$cleaned/oldplugin.pre" "$cleaned/MaiaOldTest.pm" "$cleaned/KAM.cf" "$clean_dir/own/spamassassin/"
-    chmod -R a+rX "$clean_dir/own"
-    docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
-    docker run -d --name "$clean_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
-        -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" "$SCAN_IMAGE" >/dev/null
-    if wait_for_scan "$clean_scan"; then
-        clean_log=$(docker logs "$clean_scan" 2>&1)
-        clean_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia old rule test\nMessage-ID: <maia-old-rule@example.net>\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n\nOld rules.\n'
-        clean_hits=$(printf '%s' "$clean_message" | docker exec -i "$clean_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null) || true
-        if ! grep -q 'spamassassin --lint' <<<"$clean_log" && grep -q 'MAIA_OLD_OWN_RULE' <<<"$clean_hits"; then
-            ok "a filter given the cleaned files starts without a complaint from SpamAssassin, and the old host's rule fires"
+    if cp "$cleaned/local.cf" "$cleaned/oldplugin.pre" "$cleaned/MaiaOldTest.pm" "$cleaned/KAM.cf" "$clean_dir/own/spamassassin/"; then
+        chmod -R a+rX "$clean_dir/own"
+        docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
+        docker run -d --name "$clean_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
+            -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" "$SCAN_IMAGE" >/dev/null
+        if wait_for_scan "$clean_scan"; then
+            clean_log=$(docker logs "$clean_scan" 2>&1)
+            clean_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia old rule test\nMessage-ID: <maia-old-rule@example.net>\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n\nOld rules.\n'
+            clean_hits=$(printf '%s' "$clean_message" | docker exec -i "$clean_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null) || true
+            if ! grep -q 'spamassassin --lint' <<<"$clean_log" && grep -q 'MAIA_OLD_OWN_RULE' <<<"$clean_hits"; then
+                ok "a filter given the cleaned files starts without a complaint from SpamAssassin, and the old host's rule fires"
+            else
+                fail "the filter with the cleaned files: $(grep 'spamassassin --lint' <<<"$clean_log" | head -n 5 | tr '\n' '|')"
+            fi
         else
-            fail "the filter with the cleaned files: $(grep 'spamassassin --lint' <<<"$clean_log" | head -n 5 | tr '\n' '|')"
+            fail "the filter with the cleaned files did not come up"
+            docker logs "$clean_scan" 2>&1 | tail -n 15
         fi
     else
-        fail "the filter with the cleaned files did not come up"
-        docker logs "$clean_scan" 2>&1 | tail -n 15
+        fail "the cleaned copies were not there to start a filter with"
     fi
     docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
 fi
