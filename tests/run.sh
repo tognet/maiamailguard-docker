@@ -71,6 +71,10 @@ web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 dns_a=maia-test-$kind-dns-a
 dns_b=maia-test-$kind-dns-b
+ch_scan=maia-test-$kind-ch-scan
+ch_web=maia-test-$kind-ch-web
+ch_dns=maia-test-$kind-ch-dns
+ch_volume=maia-test-$kind-ch-rules
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
 # hosts would be.
@@ -98,9 +102,9 @@ own=""
 web_own=""
 cleanup() {
     docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
-        "$dns_a" "$dns_b" >/dev/null 2>&1 || true
+        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
-    docker volume rm "$db_volume" >/dev/null 2>&1 || true
+    docker volume rm "$db_volume" "$ch_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi
@@ -112,6 +116,11 @@ cleanup() {
     if [ -n "$own" ]; then
         docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$own" 2>/dev/null || true
+    fi
+    # The channel test's folder: the filter and the fixtures wrote in it as root.
+    if [ -n "${ch_dir:-}" ]; then
+        docker run --rm -v "$ch_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$ch_dir" 2>/dev/null || true
     fi
     # clamd's own user ends up owning this directory; a container removes it.
     if [ -n "$signatures" ]; then
@@ -3890,6 +3899,204 @@ if [ "$scan_up" = 1 ]; then
     docker rm -f -v "$mx" "$scan2" >/dev/null 2>&1 || true
 else
     fail "skipped, because the mail filter did not come up"
+fi
+
+# --- SpamAssassin update channels of your own (maia-sa-update) -------------------
+# Channels served here: a stub resolver answers their TXT records
+# (VERSION.CHANNEL and mirrors.CHANNEL), and a web server serves their mirror
+# lists, archives and signatures, which tests/sa-channel-fixtures.sh makes with
+# throwaway keys. The filter's channel.d holds five files, read in this order:
+#   10_broken.conf       no CHANNELURL                      not used, said why
+#   20_forged.conf       its update signed by another key   refused, by name
+#   30_unreachable.conf  its mirror list cannot be fetched  fails, by name
+#   40_wrongid.conf      KEYID not its key's                not used, said why
+#   50_good.conf         one rule, MAIA_TEST_CHANNEL        installed; the rule fires
+# SpamAssassin's own channel fails here (the stub does not know it), which
+# must stop none of them. The filter is given the stub as its resolver
+# ("dns:"), and the database by its address, which needs no name.
+#
+# Its rules folder is a volume of its own, left empty (nocopy), as it is at a
+# Linux filter's first start: SpamAssassin's own rules are not there yet, and
+# the channels must wait. Then those rules are put there (the image's own,
+# signed with the test key, installed as sa-update installs an update), and
+# the channels run.
+if [ "$kind" = maia-database ]; then
+    note "SpamAssassin update channels of your own"
+    ch_dir=$(mktemp -d)
+    chmod 0777 "$ch_dir"
+    mkdir -p "$ch_dir/fx/srv" "$ch_dir/spamassassin"
+    chmod 0777 "$ch_dir/fx" "$ch_dir/fx/srv" "$ch_dir/spamassassin"
+    docker rm -f -v "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
+    docker volume rm "$ch_volume" >/dev/null 2>&1 || true
+    docker volume create "$ch_volume" >/dev/null
+    docker run -d --name "$ch_web" --network "$net" -v "$ch_dir:/ch:ro" \
+        "$PYTHON_IMAGE" python -m http.server 8080 --directory /ch/fx/srv >/dev/null
+    ch_web_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ch_web")
+    ch_db_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$db")
+    if docker run --rm -v "$ch_dir:/ch" -v "$root/tests/sa-channel-fixtures.sh:/usr/local/bin/sa-channel-fixtures.sh:ro" \
+            --entrypoint bash "$SCAN_IMAGE" /usr/local/bin/sa-channel-fixtures.sh /ch/fx "$ch_web_ip" 8080 \
+            >"$ch_dir/fixtures.log" 2>&1; then
+        ch_txt=""
+        for ch in good forged; do
+            ch_txt+="mirrors.$ch.channel.maia-test http://$ch_web_ip:8080/$ch/MIRRORED.BY"$'\n'"*.$ch.channel.maia-test 100"$'\n'
+        done
+        ch_txt+="mirrors.unreachable.channel.maia-test http://$ch_web_ip:1/MIRRORED.BY"$'\n'"*.unreachable.channel.maia-test 100"
+        docker run -d --name "$ch_dns" --network "$net" --entrypoint perl -e STUB_TXT="$ch_txt" \
+            -v "$root/tests/dns-stub.pl:/usr/local/bin/dns-stub.pl:ro" \
+            "$SCAN_IMAGE" /usr/local/bin/dns-stub.pl >/dev/null
+        sleep 2
+        ch_dns_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ch_dns")
+        cp -R "$ch_dir/fx/channel.d" "$ch_dir/spamassassin/"
+        fpr_a=$(cat "$ch_dir/fx/fpr-a")
+        ch_env=()
+        for arg in "${scan_env[@]}"; do
+            case "$arg" in
+                MAIA_SA_UPDATE=0) arg=MAIA_SA_UPDATE=1 ;;
+                "MAIA_DB_HOST=$db") arg=MAIA_DB_HOST=$ch_db_ip ;;
+            esac
+            ch_env+=("$arg")
+        done
+        ch_opts=(--network "$net" --dns "$ch_dns_ip" "${ch_env[@]}" -e MAIA_DIR=/opt/maia
+                 -v "$ch_volume:/var/lib/spamassassin:nocopy" -v "$ch_dir/spamassassin:/etc/maia/spamassassin")
+        # update_dirs: the folders in the rules volume named after a SpamAssassin version
+        update_dirs() {
+            docker run --rm -v "$ch_volume:/v:nocopy" --entrypoint sh "$SCAN_IMAGE" \
+                -c 'find /v -mindepth 1 -maxdepth 1 -name "[0-9]*"' 2>/dev/null
+        }
+
+        # 1. SpamAssassin's own rules are not there: the channels wait.
+        out=$(docker run --rm "${ch_opts[@]}" "$SCAN_IMAGE" maia-sa-update 2>&1) || true
+        if grep -q "SpamAssassin's own channel (updates.spamassassin.org) could not be checked" <<<"$out" \
+                && grep -q "your channels (forged.channel.maia-test, unreachable.channel.maia-test, good.channel.maia-test) wait until SpamAssassin's own rules have arrived" <<<"$out" \
+                && ! grep -q 'new rules from channel' <<<"$out"; then
+            ok "without SpamAssassin's own rules in the update folder, the channels wait, and the log says why"
+        else
+            printf '%s\n' "$out" | grep 'maia-scan:' | sed 's/^/       /'
+            fail "without SpamAssassin's own rules, the channels did not wait (above)"
+        fi
+        if [ -z "$(update_dirs)" ]; then
+            ok "and the update folder SpamAssassin's failed download left is gone, so SpamAssassin keeps the rules it has"
+        else
+            fail "an update folder without SpamAssassin's own rules was left: $(update_dirs | tr '\n' ' ')"
+        fi
+        if grep -q '10_broken.conf is not used: it has no CHANNELURL= line' <<<"$out" \
+                && grep -q "40_wrongid.conf is not used: its key is $fpr_a and not KEYID DEADBEEF" <<<"$out"; then
+            ok "a channel file without CHANNELURL, and one whose KEYID is not its key's, are not used, and the log names each and says why"
+        else
+            fail "the broken channel files were not reported as expected"
+        fi
+
+        # 2. Those rules arrive; the filter starts and runs the channels.
+        if docker run --rm -v "$ch_volume:/var/lib/spamassassin:nocopy" -v "$ch_dir:/ch:ro" --entrypoint sh "$SCAN_IMAGE" \
+                -c 'sa-update --gpghomedir /tmp/keys --import /ch/fx/a.pub && sa-update --gpghomedir /tmp/keys --gpgkey "$(cat /ch/fx/fpr-a)" --install /ch/fx/default/100.tar.gz' \
+                >"$ch_dir/install.log" 2>&1; then
+            docker run -d --name "$ch_scan" "${ch_opts[@]}" "$SCAN_IMAGE" >/dev/null
+            if wait_for_scan "$ch_scan"; then
+                ok "with channels that fail, the filter starts all the same"
+            else
+                fail "the filter with channels of its own did not come up"
+            fi
+            ch_log=$(docker logs "$ch_scan" 2>&1)
+            if grep -q 'new rules from channel good.channel.maia-test (/opt/maia/spamassassin/channel.d/50_good.conf)' <<<"$ch_log"; then
+                ok "the channel's update is fetched, its signature checked, and installed; the log names it"
+            else
+                grep 'maia-scan:' <<<"$ch_log" | sed 's/^/       /' | tail -n 20
+                fail "the good channel's rules were not installed"
+            fi
+            if grep -q 'channel forged.channel.maia-test (/opt/maia/spamassassin/channel.d/20_forged.conf) could not be updated' <<<"$ch_log" \
+                    && grep -q "channel 'forged.channel.maia-test': GPG validation failed" <<<"$ch_log"; then
+                ok "an update signed with a key that is not the channel's is refused, and the log says so"
+            else
+                fail "the forged channel's refusal is not in the log"
+            fi
+            if grep -q 'channel unreachable.channel.maia-test (/opt/maia/spamassassin/channel.d/30_unreachable.conf) could not be updated' <<<"$ch_log"; then
+                ok "a channel that cannot be reached fails by name, and the channels after it run"
+            else
+                fail "the unreachable channel's failure is not in the log"
+            fi
+            installed=$(docker exec "$ch_scan" sh -c 'ls "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin->new->sed_path(q(__local_state_dir__/__version__))")"' 2>&1)
+            if grep -qx 'good_channel_maia-test.cf' <<<"$installed" && ! grep -qx 'forged_channel_maia-test.cf' <<<"$installed"; then
+                ok "the good channel's rules are in the update folder, and the forged one's are not"
+            else
+                fail "the update folder holds: $(tr '\n' ' ' <<<"$installed")"
+            fi
+            ch_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia channel test\nMessage-ID: <maia-channel-test@example.net>\nDate: Wed, 16 Dec 2026 23:00:00 -0500\n\nThis carries MAIA-CHANNEL-RULE-4b8e.\n'
+            ch_report() {
+                printf '%s' "$ch_message" | docker exec -i "$ch_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null
+            }
+            if grep -q 'MAIA_TEST_CHANNEL' <<<"$(ch_report)"; then
+                ok "SpamAssassin uses the channel's rule: MAIA_TEST_CHANNEL fires on a message"
+            else
+                fail "the channel's rule MAIA_TEST_CHANNEL did not fire"
+            fi
+            if docker exec "$ch_scan" gpg --homedir "$sa_etc/sa-update-keys" --batch --list-keys "$fpr_a" >/dev/null 2>&1; then
+                fail "the channel's key is in sa-update's own keyring"
+            else
+                ok "the channel's key stays in a keyring of its own, not in sa-update's"
+            fi
+            if [ -f "$ch_dir/spamassassin/channel.d/KAM_channel.conf.example" ] && ! grep -q 'kam.sa-channels' <<<"$ch_log"; then
+                ok "KAM's channel file arrives in channel.d as an example, switched off"
+            else
+                fail "KAM's example channel file did not arrive, or is in use"
+            fi
+            # The first filter's folder had no channel.d: the filter made it.
+            own_owner=$(ls -ldn "$own/spamassassin" | awk '{print $3":"$4}')
+            channel_owner=$(ls -ldn "$own/spamassassin/channel.d" 2>/dev/null | awk '{print $3":"$4}')
+            if [ -f "$own/spamassassin/channel.d/KAM_channel.conf.example" ] && [ "$channel_owner" = "$own_owner" ]; then
+                ok "channel.d, made by the filter, belongs to whoever owns the folder it is in ($own_owner)"
+            else
+                fail "channel.d belongs to ${channel_owner:-nobody}, the folder it is in to $own_owner"
+            fi
+
+            # 3. Again: nothing new.
+            status=0
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || status=$?
+            if [ "$status" = 1 ] && grep -q 'channel good.channel.maia-test (/opt/maia/spamassassin/channel.d/50_good.conf): its rules are current' <<<"$out"; then
+                ok "run again, it finds nothing newer and says so (status 1: maiad is not restarted)"
+            else
+                fail "run again: status $status; $(grep 'good.channel' <<<"$out" | tr '\n' ' ')"
+            fi
+
+            # 4. A rules file of yours with the name of one the channel brings.
+            printf '# a copy kept by hand\n' >"$ch_dir/spamassassin/72_maia_test_channel.cf"
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || true
+            if grep -q 'warning: your /opt/maia/spamassassin/72_maia_test_channel.cf has the name of a file channel good.channel.maia-test brings' <<<"$out"; then
+                ok "a rules file of yours with the name of one the channel brings is named in the log: yours would win"
+            else
+                fail "no warning for a file of yours with a channel file's name"
+            fi
+            rm -f "$ch_dir/spamassassin/72_maia_test_channel.cf"
+
+            # 5. The channel's file goes: its rules go.
+            rm -f "$ch_dir/spamassassin/channel.d/50_good.conf"
+            status=0
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || status=$?
+            installed=$(docker exec "$ch_scan" sh -c 'ls "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin->new->sed_path(q(__local_state_dir__/__version__))")"' 2>&1)
+            if [ "$status" = 0 ] && grep -q 'removed the rules of channel good.channel.maia-test' <<<"$out" \
+                    && ! grep -q 'good_channel_maia-test' <<<"$installed" && grep -qx 'updates_spamassassin_org.cf' <<<"$installed"; then
+                ok "when a channel's file is taken away, its rules are removed (status 0: maiad restarts), and SpamAssassin's own stay"
+            else
+                fail "a channel whose file is gone: status $status; the update folder holds $(tr '\n' ' ' <<<"$installed")"
+            fi
+            if grep -q 'MAIA_TEST_CHANNEL' <<<"$(ch_report)"; then
+                fail "the removed channel's rule still fires"
+            else
+                ok "and its rule no longer fires"
+            fi
+            if [ "$failures" -gt 0 ]; then
+                echo "--- channel test filter log"
+                docker logs "$ch_scan" 2>&1 | grep 'maia' | tail -n 40
+            fi
+        else
+            tail -n 20 "$ch_dir/install.log"
+            fail "SpamAssassin's own rules could not be installed into the test volume"
+        fi
+    else
+        tail -n 20 "$ch_dir/fixtures.log"
+        fail "the test channels could not be made"
+    fi
+    docker rm -f -v "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
+    docker volume rm "$ch_volume" >/dev/null 2>&1 || true
 fi
 
 # --- a Maia 1.0.2a database brought to the current layout ------------------------

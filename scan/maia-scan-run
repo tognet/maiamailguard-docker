@@ -31,7 +31,8 @@
 # the log says so once when it goes and once when it answers again.
 #
 #   MAIA_CLAMAV_UPDATE=0     do not run freshclam (signatures come from elsewhere)
-#   MAIA_SA_UPDATE=0         do not fetch SpamAssassin rule updates
+#   MAIA_SA_UPDATE=0         do not fetch SpamAssassin rule updates, neither
+#                            SpamAssassin's own nor your channels' (maia-sa-update)
 #   MAIA_SA_UPDATE_HOURS     hours between rule update checks (default 24)
 #   MAIA_SCAN_TASK_MEMORY    the most memory one maiad process, with the tools
 #                            it runs on a message, may address (default 1G; 0
@@ -199,25 +200,14 @@ load_rule_names() {
         || log "load-sa-rules.pl failed; the rules are in use all the same"
 }
 
-# sa-update: 0 = new rules installed, 1 = nothing new, anything else = a problem.
+# SpamAssassin's own channel, then the channels of yours in channel.d
+# (maia-sa-update says what it does): status 0 when rules were installed or
+# removed, 1 when nothing changed. It logs what failed.
 update_rules() {
-    local status=0
-    sa-update || status=$?
-    case "$status" in
-        0)
-            log "SpamAssassin rules updated"
-            return 0
-            ;;
-        1) return 1 ;;
-        *)
-            log "sa-update could not check for new rules (status $status); keeping the current ones"
-            return 1
-            ;;
-    esac
+    maia-sa-update
 }
 
 if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
-    log "checking for SpamAssassin rule updates"
     update_rules || true
     (
         hours=${MAIA_SA_UPDATE_HOURS:-24}
@@ -225,11 +215,13 @@ if [ "${MAIA_SA_UPDATE:-1}" = "1" ]; then
             if update_rules; then
                 load_rule_names
                 # maiad loads the rules when it starts: start it afresh.
-                request_restart "new SpamAssassin rules have arrived"
+                request_restart "SpamAssassin's rules have changed"
             fi
         done
     ) &
     pids+=($!)
+elif ls "${MAIA_ETC_DIR:-/etc/maia}"/spamassassin/channel.d/*.conf >/dev/null 2>&1; then
+    log "the channels in channel.d are not fetched: MAIA_SA_UPDATE=0 turns off every rule update"
 fi
 
 # This filter's rule names go into the database at every start (it only adds

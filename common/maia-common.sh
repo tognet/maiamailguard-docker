@@ -68,6 +68,8 @@ maia_host_path() {
 # maia_populate FOLDER NAME [SOURCE]
 #   Puts the starter file NAME into the mounted folder /etc/maia/FOLDER if the
 #   folder has no file by that name. A file that is there is never touched.
+#   NAME may be in a folder below it (channel.d/KAM_channel.conf.example),
+#   which is made when it is not there, owned as FOLDER is.
 #   SOURCE defaults to the image's copy, /usr/share/maia/local/FOLDER/NAME.
 #   Does nothing when the folder is not mounted or cannot be written to.
 maia_populate() {
@@ -77,10 +79,27 @@ maia_populate() {
     if [ -e "$_maia_dir/$2" ] || [ -L "$_maia_dir/$2" ]; then
         return 0
     fi
+    case "$2" in
+        */*)
+            if [ ! -d "$_maia_dir/${2%/*}" ]; then
+                mkdir "$_maia_dir/${2%/*}" 2>/dev/null || return 0
+                chmod 0755 "$_maia_dir/${2%/*}"
+                # Owned as the folder it is in, so that whoever can add
+                # files there can add them here too (stat -c on Linux, -f
+                # on FreeBSD).
+                if _maia_owner=$(stat -c '%u:%g' "$_maia_dir" 2>/dev/null || stat -f '%u:%g' "$_maia_dir" 2>/dev/null); then
+                    chown "$_maia_owner" "$_maia_dir/${2%/*}" 2>/dev/null || true
+                fi
+            fi
+            ;;
+    esac
     # Written under another name first and then renamed without replacing, so
     # two containers that share a folder never see half a file or overwrite
     # each other.
-    _maia_tmp=$_maia_dir/.$2.$$
+    case "$2" in
+        */*) _maia_tmp=$_maia_dir/${2%/*}/.${2##*/}.$$ ;;
+        *) _maia_tmp=$_maia_dir/.$2.$$ ;;
+    esac
     if cp "$_maia_src" "$_maia_tmp" 2>/dev/null; then
         chmod 0644 "$_maia_tmp"
         mv -n "$_maia_tmp" "$_maia_dir/$2" 2>/dev/null || true
