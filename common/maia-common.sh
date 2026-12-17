@@ -87,8 +87,9 @@ maia_populate() {
                 # Owned as the folder it is in, so that whoever can add
                 # files there can add them here too (stat -c on Linux, -f
                 # on FreeBSD).
-                _maia_owner=$(stat -c '%u:%g' "$_maia_dir" 2>/dev/null || stat -f '%u:%g' "$_maia_dir" 2>/dev/null) \
-                    && chown "$_maia_owner" "$_maia_dir/${2%/*}" 2>/dev/null || true
+                if _maia_owner=$(stat -c '%u:%g' "$_maia_dir" 2>/dev/null || stat -f '%u:%g' "$_maia_dir" 2>/dev/null); then
+                    chown "$_maia_owner" "$_maia_dir/${2%/*}" 2>/dev/null || true
+                fi
             fi
             ;;
     esac
