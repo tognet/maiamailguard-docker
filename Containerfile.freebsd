@@ -36,7 +36,7 @@ ARG FREEBSD_RELEASE=15.1
 # Maia's source, pinned to a commit: the same two values as in the
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=60f2d02bf2f5db2230ba4f4b92c503089428a215
+ARG MAIA_REF=b3f3db68a6cd91188ec8330c992146b2c219b502
 
 # MariaDB's package series: 12.3, the current long-term release. The Linux
 # image has Debian's MariaDB, 11.8.
@@ -606,7 +606,7 @@ RUN set -eux; \
     cp /usr/local/etc/php.ini-production /usr/local/etc/php.ini; \
     # Maia loads Smarty as Smarty/Smarty.class.php from PHP's include path:
     # /usr/local/share/pear is the folder FreeBSD's PHP looks in, with or
-    # without PEAR's own package. The image's Net/IMAP.php goes there too.
+    # without PEAR's own package.
     lib_dir=/usr/local/share/pear; \
     mkdir -p "$lib_dir"; \
     php -r 'exit(in_array($argv[1], explode(PATH_SEPARATOR, get_include_path()), true) ? 0 : 1);' "$lib_dir"; \
@@ -623,8 +623,6 @@ COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap", in the same folder.
-COPY web/Net_IMAP.php /usr/local/share/pear/Net/IMAP.php
 COPY freebsd/web/httpd.conf /usr/local/etc/apache24/httpd.conf
 COPY freebsd/web/maia.env /usr/local/etc/apache24/envvars.d/maia.env
 COPY web/apache-maia.conf /usr/local/etc/apache24/maia.conf
@@ -643,7 +641,7 @@ COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
 RUN set -eux; \
     chmod 0644 /usr/local/etc/apache24/httpd.conf /usr/local/etc/apache24/envvars.d/maia.env \
                /usr/local/etc/apache24/maia.conf /usr/local/etc/apache24/maia-site.conf \
-               /etc/php/maia.ini /usr/local/share/pear/Net/IMAP.php; \
+               /etc/php/maia.ini; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \

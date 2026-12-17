@@ -108,8 +108,8 @@ $address_rewriting_type = (int) $maia_env('MAIA_ADDRESS_REWRITING_TYPE', (string
 $routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
 
 // IMAP ("ssl://host" = IMAPS on 993, plain "host" = STARTTLS on 143).
-// The $auth_imap_tls_* / allow_plaintext / timeout settings are read by the
-// image's Net/IMAP.php.
+// The $auth_imap_tls_* / allow_plaintext / timeout settings are read by
+// Net/IMAP.php, Maia's own client (files/composer/net-imap in its source).
 if ($maia_env('MAIA_IMAP_HOST') !== null) {
     $auth_imap_host = $maia_env('MAIA_IMAP_HOST');
     $auth_imap_port = (int) $maia_env(

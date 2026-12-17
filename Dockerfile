@@ -30,7 +30,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=60f2d02bf2f5db2230ba4f4b92c503089428a215
+ARG MAIA_REF=b3f3db68a6cd91188ec8330c992146b2c219b502
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -104,8 +104,9 @@ RUN set -eux; \
 # the lock file says, stops if the two files do not fit together, and
 # contacts github.com only (web/install-modules.sh).
 #
-# One of the modules is Maia's own package, held in that folder:
-# Mail/mimeDecode.php as PHP 8 needs it.
+# Two of the modules are Maia's own packages, held in that folder:
+# Mail/mimeDecode.php as PHP 8 needs it, and the IMAP client that checks
+# logins with a mail server (Net/IMAP.php), which began in this repository.
 #
 # A version is changed there, in Maia's source (files/composer/README.txt
 # says how), and reaches the images with the next pin.
@@ -332,8 +333,6 @@ COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap" (see the header of the file).
-COPY web/Net_IMAP.php /usr/share/php/Net/IMAP.php
 COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
 COPY web/apache-maia-site.conf /etc/apache2/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
@@ -359,7 +358,6 @@ RUN set -eux; \
     done; \
     php -l /usr/share/maia/local/web/config.local.php; \
     \
-    chmod 0644 /usr/share/php/Net/IMAP.php; \
     # No PEAR installer is in the image.
     if command -v pear || command -v pecl; then exit 1; fi; \
     \
