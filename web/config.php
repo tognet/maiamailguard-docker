@@ -110,6 +110,10 @@ $routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
 // IMAP ("ssl://host" = IMAPS on 993, plain "host" = STARTTLS on 143).
 // The $auth_imap_tls_* / allow_plaintext / timeout settings are read by
 // Net/IMAP.php, Maia's own client (files/composer/net-imap in its source).
+// By itself that client sends the password to a server that offers no
+// STARTTLS, and accepts any certificate from a server on this host, as
+// PEAR's Net_IMAP did. The images set both here, to the stricter values
+// they have always had: no password unencrypted, every certificate checked.
 if ($maia_env('MAIA_IMAP_HOST') !== null) {
     $auth_imap_host = $maia_env('MAIA_IMAP_HOST');
     $auth_imap_port = (int) $maia_env(

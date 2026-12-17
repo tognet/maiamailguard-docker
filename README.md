@@ -1603,8 +1603,12 @@ list, in `files/composer`, and Maia's own installers use the same files:
 - **`composer.lock`**, made from it, names the exact version and Git commit
   of each module and of what the modules need in turn. The build installs
   exactly that, and stops if the two files do not fit together.
-- **Maia's own packages** are in that folder too, for what PEAR's
-  repositories do not have in a form PHP 8 can use.
+- **Maia's own packages** are in that folder too: `Mail/mimeDecode.php` as
+  PHP 8 needs it, and the IMAP client that checks logins with a mail
+  server, in place of PEAR's Net_IMAP. The client began in this repository.
+  Maia's copy would, by itself, send a password to a mail server that
+  offers no STARTTLS, as PEAR's did; the images tell it not to
+  (`MAIA_IMAP_ALLOW_PLAINTEXT`, in [Settings by container](#settings-by-container)).
 
 Composer itself is one release, named in the `Dockerfile` and
 `Containerfile.freebsd` with its checksum, the release Maia's installers use
@@ -1799,7 +1803,9 @@ Also:
 | `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
-| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TLS_VERIFY`, `MAIA_IMAP_ALLOW_PLAINTEXT`, `MAIA_IMAP_TIMEOUT` | | Details of the IMAP connection |
+| `MAIA_IMAP_TLS_VERIFY` | `1` | `0` accepts any certificate from the mail server. Otherwise it is checked, with its host name |
+| `MAIA_IMAP_ALLOW_PLAINTEXT` | `0` | `1` sends the password to a mail server that offers no STARTTLS, unencrypted. Otherwise such a login is refused and the password is not sent |
+| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TIMEOUT` | | The CA to trust, the name expected in the certificate if it differs from the host, and how long to wait (30 seconds) |
 | `MAIA_POP3_HOST`, `MAIA_POP3_PORT` | | `ssl://host` for POP3S |
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
@@ -1928,6 +1934,9 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
+- logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
+  the start, and over POP3; and a mail server that offers no STARTTLS,
+  which gets no password unless the setting allows it;
 - the PEAR modules: the image has those of Maia's lock file, at its versions
   and commits, every file Maia loads is found, no PEAR installer is in the
   image, and the configuration test page, run by Apache, finds them in

@@ -2192,7 +2192,7 @@ CONF
     # server whichever its settings make of the address.
     printf '%s\n' 'mailbox@example.com:{PLAIN}mailbox-password' 'mailbox:{PLAIN}mailbox-password' >"$imap_dir/users"
     chmod -R a+rX "$imap_dir"
-    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    docker rm -f -v "$imap" "$imap_plain" "$web_auth" >/dev/null 2>&1 || true
     # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
     # config.local.php; logs in, and prints where the login sent the browser
     # ("index.php" when it worked). What the page sent with it is in
@@ -2278,6 +2278,60 @@ DOCKERFILE
         else
             fail "a wrong password logs in over POP3"
         fi
+        # A mail server that offers no STARTTLS. The images send no password
+        # over a connection that is not encrypted: web/config.php sets
+        # $auth_imap_allow_plaintext to false (MAIA_IMAP_ALLOW_PLAINTEXT),
+        # whatever the IMAP client's own default is; Maia's client, by
+        # itself, sends it as PEAR's Net_IMAP did. So the login is refused
+        # and the server sees no attempt, until the setting allows it.
+        cat >"$imap_dir/dovecot-plain.conf" <<'CONF'
+protocols = imap
+listen = *
+log_path = /dev/stderr
+auth_mechanisms = plain login
+disable_plaintext_auth = no
+ssl = no
+passdb {
+  driver = passwd-file
+  args = scheme=PLAIN /etc/dovecot/users
+}
+userdb {
+  driver = static
+  args = uid=dovecot gid=dovecot home=/tmp/mail/%u
+}
+first_valid_uid = 1
+first_valid_gid = 1
+mail_location = maildir:/tmp/mail/%u
+CONF
+        chmod a+r "$imap_dir/dovecot-plain.conf"
+        docker run -d --name "$imap_plain" --network "$net" --network-alias imap-plain.test \
+            -v "$imap_dir/dovecot-plain.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
+            "$dovecot_image" >/dev/null
+        plain_server="\$auth_method = 'imap'; \$auth_imap_host = 'imap-plain.test'; \$auth_imap_port = 143;"
+        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server")
+        plain_log=""
+        for attempt in $(seq 1 10); do
+            plain_log=$(docker logs "$imap_plain" 2>&1)
+            if grep -q 'no auth attempts' <<<"$plain_log"; then break; fi
+            sleep 0.5
+        done
+        if ! grep -q 'index\.php' <<<"$where" && grep -q 'no auth attempts' <<<"$plain_log" \
+                && ! grep -q -e 'Login: user=' -e 'auth failed' <<<"$plain_log"; then
+            ok "a mail server that offers no STARTTLS is not given the password: the login is refused, and the server saw no attempt"
+        else
+            fail "a mail server without STARTTLS, by default: sent to '${where:-nowhere}'; the server's log:"
+            tail -n 6 <<<"$plain_log"
+            docker logs "$web_auth" 2>&1 | tail -n 5
+        fi
+        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server \$auth_imap_allow_plaintext = true;")
+        if grep -q 'index\.php' <<<"$where"; then
+            ok "with \$auth_imap_allow_plaintext, the same server logs the mailbox in"
+        else
+            fail "a mail server without STARTTLS, with \$auth_imap_allow_plaintext: sent to '${where:-nowhere}'"
+            docker logs "$web_auth" 2>&1 | tail -n 5
+            docker logs "$imap_plain" 2>&1 | tail -n 5
+        fi
+        docker rm -f -v "$imap_plain" >/dev/null 2>&1 || true
         # An account made at its first login has no statistics row yet. The
         # scripts that keep the statistics make one for it, and used to warn
         # "Use of uninitialized value" on the way. An old item of the
@@ -2380,7 +2434,7 @@ DELETE FROM maia_stats WHERE user_id IN (SELECT maia_user_id FROM users WHERE em
 DELETE FROM users WHERE email = 'extuser';
 DELETE FROM maia_users WHERE user_name IN ('extuser', 'extuser@example.com');
 SQL
-    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    docker rm -f -v "$imap" "$imap_plain" "$web_auth" >/dev/null 2>&1 || true
     docker run --rm -v "$imap_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
     rmdir "$imap_dir" 2>/dev/null || true
 fi
