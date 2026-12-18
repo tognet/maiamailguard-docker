@@ -1549,6 +1549,51 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "joining as plain text:"; tail -n 25 "$host/out"
     fi
+    # From a file of maia-setup --share --to: what is shared is read from it,
+    # not the database (which shares nothing here).
+    printf 'MAIASHR1 stand-in\n' >"$work/site.maia"
+    printf 'not a file of ours\n' >"$work/other.maia"
+    host=$(new_host join-file)
+    if (cd "$work" && DOCKER_LOG="$host/log" SHARE_STATE=none SHARE_REGISTER=6 setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" \
+            --join --from-file site.maia --passphrase-file "$work/passphrase" MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=dbpw \
+            MAIA_MX_HOSTNAME=mx2.example.net MAIA_INTERNAL_ADDRESS=192.0.2.2) >"$host/out" 2>&1; then
+        ok "maia-setup --join --from-file FILE --yes, with nothing shared in the database"
+    else
+        fail "--join --from-file"; tail -n 20 "$host/out"
+    fi
+    expect "from the file: a shared answer" "$host/opt/.env" MAIA_MAIL_DOMAIN example.net
+    if grep -q -- "-v .*:/share-in:ro maia-scan fetch --from-file /share-in/bundle --out /share-out" "$host/log" \
+            && cmp -s "$shared/files/spamassassin/local.cf" "$host/opt/spamassassin/local.cf" \
+            && grep -q '^passphrase=correct horse battery$' "$host/opt/keys/maia-share.conf" \
+            && grep -q "Reading $work/site.maia" "$host/out" && grep -q 'in a file written' "$host/out" \
+            && ! grep -q 'list of hosts' "$host/out" \
+            && grep -q 'maia-setup --sync --from-file FILE' <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+        ok "the file is read in the filter's image, the files placed and the passphrase kept; no list of hosts, and the next steps say how to take a newer file"
+    else
+        fail "joining from a file: $(grep fetch "$host/log")"; tail -n 30 "$host/out"
+    fi
+    refused "--join --from-file with a file that is not one" "is not a file of maia-setup --share --to" --yes --no-up \
+        --dir "$(new_host join-file-other)" --join --from-file "$work/other.maia" --passphrase-file "$work/passphrase" \
+        MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx2.example.net
+    refused "--join --from-file with a file that is not there" "there is no file" --yes \
+        --dir "$(new_host join-file-none)" --join --from-file "$work/no-such.maia"
+    refused "--from-file without --join or --sync" "goes with --join or --sync" --yes --dir "$(new_host join-file-alone)" \
+        --from-file "$work/site.maia"
+    refused "--join --from-file with a passphrase that does not open it" "the passphrase does not open $work/site.maia" --yes \
+        --dir "$(new_host join-file-wrong)" --join --from-file "$work/site.maia" --passphrase-file "$work/wrong-passphrase" \
+        MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx2.example.net
+    # As plain text: nothing shared in the database, so the file is read.
+    host=$(new_host join-file-plain)
+    if printf '%s\n' 3 "" "" db.example.net "" "" dbpw "correct horse battery" 2 "$work/no-such.maia" "$work/site.maia" mx2.example.net \
+            "" "" "" "" "" "" 192.0.2.2 "" "" "" \
+            | SHARE_STATE=none setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 \
+            && grep -q 'Nothing is shared yet' "$host/out" && grep -q 'There is no file' "$host/out" \
+            && grep -q "Reading $work/site.maia" "$host/out" && [ -f "$host/opt/keys/maia-share.conf" ] \
+            && grep -q '^MAIA_MAIL_DOMAIN=example.net$' "$host/opt/.env"; then
+        ok "as plain text: with nothing shared in the database, the file of maia-setup --share --to is asked for and read"
+    else
+        fail "joining from a file as plain text:"; tail -n 30 "$host/out"
+    fi
     # Taking over: the first question's second answer asks for the old files.
     host=$(new_host takeover-plain)
     old=$work/old-1.0.4
@@ -1641,6 +1686,17 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "--sync with a new passphrase:"; tail -n 20 "$host/out"
     fi
+    # --sync --from-file, on the host that joined from a file: a newer file.
+    host=$work/join-file
+    if out=$(cd "$work" && SHARE_STATE=none SHARE_REGISTER=6 SHARE_FILE_FIXTURE=$later setup --dir "$host" --sync --from-file site.maia --yes 2>&1) \
+            && grep -q 'Shared by cron1.example.net, in .*site.maia, written ' <<<"$out" \
+            && grep -q 'MAIA_SHARED 3.0' "$host/opt/spamassassin/local.cf" && grep -q '^MAIA_NEW_SETTING=yes$' "$host/opt/.env" \
+            && ! grep -q 'list of hosts' <<<"$out"; then
+        ok "--sync --from-file takes a newer file, with nothing shared in the database"
+    else
+        fail "--sync --from-file:"; printf '%s\n' "$out" | tail -n 20
+    fi
+    host=$work/join
     mv "$host/opt/keys/maia-share.conf" "$host/conf-aside"
     refused "--sync on a host that did not join" "is for a host that joined" --dir "$host" --sync --yes
     mv "$host/conf-aside" "$host/opt/keys/maia-share.conf"
@@ -1652,6 +1708,43 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     host=$(new_host share)
     setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" MAIA_MX_HOSTNAME=mx1.example.net MAIA_DELIVER_HOST=mail.example.net \
         MAIA_SMTP_HOST=mail.example.net MAIA_BASE_URL=https://maia.example.net/maia >/dev/null 2>&1 || fail "setting up the host that shares"
+    # --share --to FILE, before sharing is on: the file, and nothing else.
+    cp "$host/opt/.env" "$host/env-before"
+    if (cd "$host" && DOCKER_LOG="$host/log-export" setup --dir "$host" --share --to site.maia --yes) >"$host/out" 2>&1 \
+            && [ "$(cat "$host/site.maia")" = "MAIASHR1 stand-in" ] && [ "$(stat -c %a "$host/site.maia")" = 600 ] \
+            && cmp -s "$host/env-before" "$host/opt/.env" && [ ! -e "$host/opt/keys/maia-share.conf" ] \
+            && ! grep -q publish "$host/log-export"; then
+        ok "--share --to FILE --yes: the file is written, for root only, and nothing else changes"
+    else
+        fail "--share --to: $(cat "$host/log-export" 2>/dev/null)"; tail -n 15 "$host/out"
+    fi
+    exported=$(sed -n 's/^export passphrase: //p' "$host/log-export")
+    flat=$(tr -s ' \n' '  ' <"$host/out")
+    if [[ "$exported" =~ ^([a-hjkmnp-z2-9]{4}-){5}[a-hjkmnp-z2-9]{4}$ ]] && grep -q -F "$exported" "$host/out" \
+            && grep -q 'not kept on this host' <<<"$flat" && grep -q -- './maia-setup --join --from-file site.maia' "$host/out" \
+            && grep -q -- '-v [^ ]*:/etc/maia/shared/[a-z]*:ro -v .*:/share-out maia-cron export --out /share-out/bundle --name cron1.example.net' "$host/log-export" \
+            && ! grep -q -- "--passphrase-stdin.*$exported" "$host/log-export"; then
+        ok "a passphrase is made up and shown, not kept; it goes to maia-share on its input, and maia-cron reads the other parts' folders"
+    else
+        fail "--share --to's passphrase: '$exported' $(grep export "$host/log-export")"; tail -n 15 "$host/out"
+    fi
+    if printf '%s\n' 2 "a passphrase of mine" "" | DOCKER_LOG="$host/log-export2" setup --dir "$host" --share --to "$host/site.maia" >"$host/out" 2>&1 \
+            && grep -q 'Replace the file' "$host/out" && grep -q -x 'export passphrase: a passphrase of mine' "$host/log-export2" \
+            && ! grep -q 'a passphrase of mine' "$host/out" && [ ! -e "$host/opt/keys/maia-share.conf" ]; then
+        ok "as plain text: a passphrase of one's own, not shown, and the file there already replaced"
+    else
+        fail "--share --to as plain text:"; tail -n 15 "$host/out"
+    fi
+    if out=$(SHARE_EXPORT=1 setup --dir "$host" --share --to "$host/failed.maia" --yes 2>&1); then
+        fail "--share --to went on when maia-share could not write"
+    elif grep -q 'nothing was written' <<<"$out" && [ ! -e "$host/failed.maia" ]; then
+        ok "when maia-share cannot write it, it says so, and no file is left"
+    else
+        fail "--share --to failing: $(tail -n 3 <<<"$out")"
+    fi
+    refused "--to without --share" "goes with --share" --dir "$host" --to "$host/x.maia" --yes
+    refused "--share --to a folder" "is a folder" --dir "$host" --share --to "$work" --yes
+    refused "--share --to where maia-cron does not run" "runs on the host that runs maia-cron" --dir "$work/join" --share --to "$work/x.maia" --yes
     if DOCKER_LOG="$host/log" CRON_RUNNING=1 setup --dir "$host" --share --yes >"$host/out" 2>&1; then
         ok "maia-setup --share --yes"
     else
@@ -1687,6 +1780,13 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         ok "run again, the passphrase is kept, and not shown"
     else
         fail "--share again: $(cat "$conf")"
+    fi
+    if DOCKER_LOG="$host/log-export3" setup --dir "$host" --share --to "$host/site.maia" --yes >"$host/out" 2>&1 \
+            && grep -q -x -F "export passphrase: $pass" "$host/log-export3" && ! grep -q '/etc/maia/shared/' "$host/log-export3" \
+            && grep -q 'the passphrase in .*maia-share.conf' <<<"$(tr -s ' \n' '  ' <"$host/out")" && ! grep -q -F "$pass" "$host/out"; then
+        ok "with sharing on, --share --to uses the passphrase kept, without showing it; compose.share.yaml has the folders"
+    else
+        fail "--share --to with sharing on: $(grep export "$host/log-export3")"; tail -n 10 "$host/out"
     fi
     if setup --yes --no-up --dir "$host" MAIA_INTERNAL_ADDRESS=10.0.0.1 >"$host/out" 2>&1; then
         expect "maia-setup again: the database's port published, and compose.share.yaml kept" "$host/opt/.env" COMPOSE_FILE \

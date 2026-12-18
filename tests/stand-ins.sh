@@ -34,6 +34,13 @@
 #                     MX, SEEN, by tabs) that publishing, registering and
 #                     fetching find (else cron1.example.net alone); "fetch"
 #                     writes it to its folder as hosts
+#   SHARE_FILE_FIXTURE, SHARE_FILE_PASSPHRASE
+#                     the same, for "fetch --from-file" (a file of the
+#                     stand-in's "export", which starts with MAIASHR1; else
+#                     not-a-bundle); the list of hosts is then empty
+#   SHARE_EXPORT      exit status of "maia-share export", which writes such
+#                     a file (its passphrase goes to DOCKER_LOG as "export
+#                     passphrase: ...")
 #   SHARE_REGISTER    exit status of "maia-share register" (its passphrase
 #                     goes to DOCKER_LOG as "register passphrase: ...")
 #   CRON_RUNNING=1    "docker compose ps -q maia-cron" and "docker compose
@@ -71,25 +78,46 @@ case "$*" in
     "compose run "*"maia-db-check --migrate-names "*) exit "${DB_MIGRATE_STATUS:-0}" ;;
     "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
     "run "*"--entrypoint maia-share "*" fetch "*)
-        out="" prev=""
+        out="" in="" prev=""
         for a in "$@"; do
-            [ "$prev" = -v ] && out=${a%%:*}
+            if [ "$prev" = -v ]; then
+                case "$a" in
+                    *:/share-out) out=${a%%:*} ;;
+                    *:/share-in:ro) in=${a%%:*} ;;
+                esac
+            fi
             prev=$a
         done
         IFS= read -r pass || pass=""
-        echo "share where=maia@db.example.net:3306/maia"
-        case "${SHARE_STATE:-}" in
-            none) echo "share status=none"; echo "share error=nothing is shared (stand-in)"; exit 4 ;;
-            unreachable) echo "share status=unreachable"; echo "share error=could not connect (stand-in)"; exit 3 ;;
+        case "$*" in
+            *" --from-file /share-in/bundle "*)
+                # A file of "maia-share export": the stand-in's starts so.
+                echo "share where=/share-in/bundle"
+                if ! head -c 8 "$in/bundle" 2>/dev/null | grep -q '^MAIASHR1$'; then
+                    echo "share status=not-a-bundle"
+                    exit 7
+                fi
+                if [ "$pass" != "${SHARE_FILE_PASSPHRASE:-${SHARE_PASSPHRASE:-correct horse battery}}" ]; then
+                    echo "share status=wrong-passphrase"
+                    exit 5
+                fi
+                cp -R "${SHARE_FILE_FIXTURE:-${SHARE_FIXTURE:?}}/." "$out/"
+                : >"$out/hosts" ;;
+            *)
+                echo "share where=maia@db.example.net:3306/maia"
+                case "${SHARE_STATE:-}" in
+                    none) echo "share status=none"; echo "share error=nothing is shared (stand-in)"; exit 4 ;;
+                    unreachable) echo "share status=unreachable"; echo "share error=could not connect (stand-in)"; exit 3 ;;
+                esac
+                echo "share published_row=2026-12-17 21:00:00"
+                echo "share host_row=cron1.example.net"
+                if [ "$pass" != "${SHARE_PASSPHRASE:-correct horse battery}" ]; then
+                    echo "share status=wrong-passphrase"
+                    exit 5
+                fi
+                cp -R "${SHARE_FIXTURE:?}/." "$out/"
+                hosts >"$out/hosts" ;;
         esac
-        echo "share published_row=2026-12-17 21:00:00"
-        echo "share host_row=cron1.example.net"
-        if [ "$pass" != "${SHARE_PASSPHRASE:-correct horse battery}" ]; then
-            echo "share status=wrong-passphrase"
-            exit 5
-        fi
-        cp -R "${SHARE_FIXTURE:?}/." "$out/"
-        hosts >"$out/hosts"
         echo "share status=opened"
         echo "share published=$(sed -n 's/^published=//p' "$out/info")"
         echo "share host=$(sed -n 's/^host=//p' "$out/info")"
@@ -102,6 +130,19 @@ case "$*" in
         [ "${SHARE_REGISTER:-0}" = 0 ] || { echo "share status=unreachable"; exit "$SHARE_REGISTER"; }
         echo "share status=registered"
         hosts | sed 's/^/share host_entry=/'
+        exit 0 ;;
+    "compose run "*"--entrypoint maia-share "*"maia-cron export "*)
+        out="" prev=""
+        for a in "$@"; do
+            [ "$prev" = -v ] && case "$a" in *:/share-out) out=${a%%:*} ;; esac
+            prev=$a
+        done
+        IFS= read -r pass || pass=""
+        echo "export passphrase: $pass" >>"${DOCKER_LOG:-/dev/null}"
+        [ "${SHARE_EXPORT:-0}" = 0 ] || { echo "share status=error"; echo "share error=could not write (stand-in)"; exit 1; }
+        printf 'MAIASHR1 stand-in\n' >"$out/bundle"
+        printf '%s\n' "share status=exported" "share published=2026-12-18T09:00:00Z" "share host=cron1.example.net" \
+            "share settings=12" "share files=3" "share bytes=18"
         exit 0 ;;
     "compose run "*"--entrypoint maia-share maia-cron publish"*)
         case "$*" in

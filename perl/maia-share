@@ -7,6 +7,9 @@
 # /opt/maia/keys/maia-share.conf (/etc/maia/keys here); from then on maia-cron
 # publishes them at its start and each night. A new host joins with
 # maia-setup --join, which fetches them with the database and the passphrase.
+# Or, without the database: maia-setup --share --to FILE writes the same
+# sealed bundle to a file (export), and maia-setup --join --from-file FILE
+# reads it (fetch --from-file).
 #
 #   maia-share publish [--if-enabled] [--take-over] [--report]
 #       Publishes what is shared, if it changed. --if-enabled: does nothing,
@@ -15,11 +18,19 @@
 #       published under another passphrase (maia-setup --share does); with
 #       --old-passphrase-stdin, the list of hosts, sealed under the old one,
 #       is kept.
-#   maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]
+#   maia-share fetch --out DIR [--from-file FILE] [--owner UID:GID]
+#                    [--passphrase-stdin] [--report]
 #       Writes what is shared to DIR: info, env (NAME<TAB>value lines),
 #       files.list (MODE<TAB>path lines), files/PATH, and hosts (the list:
 #       NAME, ROLE, PARTS, ADDRESS, MX, SEEN, by tabs). The passphrase is
-#       read from standard input, or from maia-share.conf.
+#       read from standard input, or from maia-share.conf. --from-file: from
+#       a file "export" wrote, not the database (the list of hosts is then
+#       empty).
+#   maia-share export --out FILE [--name HOST] [--owner UID:GID]
+#                     [--passphrase-stdin] [--report]
+#       Writes what would be published, sealed the same way, to FILE (for
+#       root only), without the database: the host's name from
+#       maia-share.conf unless given.
 #   maia-share status [--report]
 #       Whether anything is shared, when and by which host; with
 #       maia-share.conf, whether its passphrase opens it.
@@ -56,10 +67,13 @@
 # passphrase does not open. The row's other columns (when, which host) are
 # for "status" only; the payload has its own.
 #
+# A file from "export" holds those same bytes.
+#
 # Exit status: 0 done; 1 failed; 2 refused (another host's, or another
 # passphrase's: --take-over); 3 the database could not be reached; 4 nothing
 # is shared (no table, or no row); 5 the passphrase does not open it; 6 the
-# table could not be made (maia-share sql has what to run).
+# table could not be made (maia-share sql has what to run); 7 the file
+# given is not one "export" wrote.
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
@@ -115,19 +129,21 @@ my %opt;
 my $command = shift @ARGV // '';
 GetOptionsFromArray(\@ARGV, \%opt,
     'if-enabled', 'take-over', 'report', 'out=s', 'owner=s', 'passphrase-stdin', 'old-passphrase-stdin',
-    'name=s', 'parts=s', 'address=s', 'mx=s', 'help|h')
+    'name=s', 'parts=s', 'address=s', 'mx=s', 'from-file=s', 'help|h')
     or usage(1);
 usage(0) if $opt{help} || $command eq 'help';
 my $forget = $command eq 'forget' ? shift @ARGV : undef;
-usage(1) if @ARGV || $command !~ /^(?:publish|fetch|status|register|hosts|forget|sql|selftest)\z/;
-usage(1) if $command eq 'fetch' && !defined $opt{out};
+usage(1) if @ARGV || $command !~ /^(?:publish|fetch|export|status|register|hosts|forget|sql|selftest)\z/;
+usage(1) if ($command eq 'fetch' || $command eq 'export') && !defined $opt{out};
+usage(1) if defined $opt{'from-file'} && $command ne 'fetch' && $command ne 'status';
 usage(1) if $command eq 'forget' && !defined $forget;
 
 sub usage {
     my ($status) = @_;
     my $text = "usage: maia-share publish [--if-enabled] [--take-over [--old-passphrase-stdin]] [--report]\n"
-             . "       maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]\n"
-             . "       maia-share status [--report]\n"
+             . "       maia-share fetch --out DIR [--from-file FILE] [--owner UID:GID] [--passphrase-stdin] [--report]\n"
+             . "       maia-share export --out FILE [--name HOST] [--owner UID:GID] [--passphrase-stdin] [--report]\n"
+             . "       maia-share status [--from-file FILE] [--report]\n"
              . "       maia-share register [--name NAME] [--parts P] [--address A] [--mx M] [--passphrase-stdin] [--report]\n"
              . "       maia-share hosts [--passphrase-stdin] [--report]\n"
              . "       maia-share forget NAME [--passphrase-stdin] [--report]\n"
@@ -246,7 +262,10 @@ if ($command eq 'selftest') {
 }
 
 # --- the database -------------------------------------------------------------
-my $db       = db_settings();
+# export and fetch --from-file need no database, nor its settings.
+my $db       = ($command eq 'export' || defined $opt{'from-file'})
+    ? { type => 'none', user => '', host => '', port => '', name => '' }
+    : db_settings();
 my $is_mysql = $db->{type} eq 'mysql';
 my $where    = "$db->{user}\@$db->{host}:$db->{port}/$db->{name}";
 
@@ -281,6 +300,53 @@ sub connect_db {
     }
 }
 
+sub owner {
+    return () unless defined $opt{owner};
+    stop(1, 'error', "--owner is UID:GID") unless $opt{owner} =~ /^(\d+):(\d+)\z/;
+    return ($1, $2);
+}
+
+sub read_line_stdin {
+    my $line = <STDIN>;
+    $line = '' unless defined $line;
+    $line =~ s/\r?\n\z//;
+    return $line;
+}
+
+# export: what publishing would put in the database, to a file instead.
+if ($command eq 'export') {
+    my $conf = read_conf();
+    my $pass = $opt{'passphrase-stdin'} ? read_line_stdin() : ($conf ? $conf->{passphrase} : undef);
+    stop(5, 'no-passphrase', "no passphrase: give it on standard input (--passphrase-stdin), or in $conf_file")
+        unless defined $pass;
+    check_passphrase($pass);
+    my $host = $opt{name} // ($conf ? $conf->{host} : undef) // 'unknown';
+    my @owner = owner();
+    my $now = { %{ collect() }, format => 1, host => $host, published => now_utc() };
+    my $data = seal($pass, json()->encode($now));
+    my $file = $opt{out};
+    my $tmp = "$file.new.$$";
+    umask(0077);
+    my $fh;
+    my $ok = open($fh, '>:raw', $tmp) && (print $fh $data) && close($fh);
+    if ($ok && @owner) { $ok = chown(@owner, $tmp); }
+    $ok = rename($tmp, $file) if $ok;
+    if (!$ok) {
+        my $why = "$!";
+        unlink($tmp);
+        stop(1, 'error', "cannot write $file: $why");
+    }
+    report('status', 'exported');
+    report('published', $now->{published});
+    report('host', $host);
+    report('settings', scalar keys %{ $now->{env} });
+    report('files', scalar @{ $now->{files} });
+    report('bytes', length $data);
+    say_log(sprintf("wrote %d settings and %d files to %s", scalar keys %{ $now->{env} },
+        scalar @{ $now->{files} }, $file)) unless $opt{report};
+    exit 0;
+}
+
 # Sharing off: nothing to do, and the database is not even asked.
 my $conf;
 if ($command eq 'publish') {
@@ -292,13 +358,18 @@ if ($command eq 'publish') {
     check_passphrase($conf->{passphrase});
 }
 
-my ($dbh, $connect_error) = connect_db();
-if (!$dbh) {
+# From a file (fetch, status): no database.
+my $from_file = $opt{'from-file'};
+my ($dbh, $connect_error);
+if (!defined $from_file) {
+    ($dbh, $connect_error) = connect_db();
+    if (!$dbh) {
+        report('where', $where);
+        stop(3, 'unreachable', "could not connect to the database $where: " . one_line($connect_error));
+    }
+    $dbh->{RaiseError} = 1;
     report('where', $where);
-    stop(3, 'unreachable', "could not connect to the database $where: " . one_line($connect_error));
 }
-$dbh->{RaiseError} = 1;
-report('where', $where);
 
 sub table_there {
     my $rows = $dbh->selectcol_arrayref(
@@ -388,13 +459,6 @@ sub write_row {
     if ($is_mysql) { $sth->bind_param(4, $data, DBI::SQL_BLOB()); }
     else { $sth->bind_param(4, $data, { pg_type => DBD::Pg::PG_BYTEA() }); }
     $sth->execute;
-}
-
-sub read_line_stdin {
-    my $line = <STDIN>;
-    $line = '' unless defined $line;
-    $line =~ s/\r?\n\z//;
-    return $line;
 }
 
 # --- the hosts ----------------------------------------------------------------------
@@ -544,14 +608,25 @@ if ($command eq 'publish') {
 }
 
 # --- status, fetch, register, hosts, forget --------------------------------------------
-my ($when, $host, $data) = read_row();
-if (!defined $data) {
-    stop(4, 'none', table_there()
-        ? "nothing is shared in $where yet"
-        : "nothing is shared in $where: it has no table $table (maia-setup --share, on the host that runs maia-cron)");
+my ($when, $host, $data);
+if (defined $from_file) {
+    my $fh;
+    open($fh, '<:raw', $from_file) or stop(1, 'error', "cannot read $from_file: $!");
+    { local $/; $data = <$fh> // ''; }
+    close($fh);
+    stop(7, 'not-a-bundle', "$from_file is not a file of maia-setup --share --to")
+        if length($data) < 56 || substr($data, 0, 8) ne $magic;
+    report('where', $from_file);
+} else {
+    ($when, $host, $data) = read_row();
+    if (!defined $data) {
+        stop(4, 'none', table_there()
+            ? "nothing is shared in $where yet"
+            : "nothing is shared in $where: it has no table $table (maia-setup --share, on the host that runs maia-cron)");
+    }
+    report('published_row', "$when");
+    report('host_row', $host);
 }
-report('published_row', "$when");
-report('host_row', $host);
 
 my $pass;
 $conf = read_conf();
@@ -563,14 +638,17 @@ if ($opt{'passphrase-stdin'}) {
 if (!defined $pass) {
     if ($command eq 'status') {
         report('status', 'shared');
-        print "Shared in $where by $host, at $when (UTC). Without $conf_file, not opened.\n" unless $opt{report};
+        if (defined $from_file) { print "$from_file: without $conf_file, not opened.\n" unless $opt{report}; }
+        else { print "Shared in $where by $host, at $when (UTC). Without $conf_file, not opened.\n" unless $opt{report}; }
         exit 0;
     }
     stop(5, 'no-passphrase', "no passphrase: give it on standard input (--passphrase-stdin), or in $conf_file");
 }
 
 my $payload = open_bundle($pass, $data);
-stop(5, 'wrong-passphrase', "the passphrase does not open what is shared in $where (by $host, at $when UTC)")
+stop(5, 'wrong-passphrase', defined $from_file
+        ? "the passphrase does not open $from_file"
+        : "the passphrase does not open what is shared in $where (by $host, at $when UTC)")
     unless $payload;
 my %env   = %{ $payload->{env} // {} };
 my @files = @{ $payload->{files} // [] };
@@ -581,7 +659,7 @@ report('settings', scalar keys %env);
 report('files', scalar @files);
 
 if ($command eq 'status') {
-    printf "Shared in %s by %s, at %s: %d settings, %d files.\n", $where, $payload->{host},
+    printf "Shared in %s by %s, at %s: %d settings, %d files.\n", $from_file // $where, $payload->{host},
         $payload->{published}, scalar keys %env, scalar @files unless $opt{report};
     exit 0;
 }
@@ -619,11 +697,7 @@ if ($command eq 'hosts') {
 }
 
 # fetch
-my ($uid, $gid) = (0, 0);
-if (defined $opt{owner}) {
-    stop(1, 'error', "--owner is UID:GID") unless $opt{owner} =~ /^(\d+):(\d+)\z/;
-    ($uid, $gid) = ($1, $2);
-}
+my ($uid, $gid) = owner();
 my $out = $opt{out};
 stop(1, 'error', "$out is not a folder") unless -d $out;
 umask(0077);
@@ -654,8 +728,9 @@ for my $f (@files) {
     $list .= sprintf("%04o\t%s\n", $mode, $path);
 }
 put_file("$out/files.list", $list, 0600);
-# The list of hosts: NAME<TAB>ROLE<TAB>PARTS<TAB>ADDRESS<TAB>MX<TAB>SEEN
-my $hosts = read_hosts($pass);
+# The list of hosts: NAME<TAB>ROLE<TAB>PARTS<TAB>ADDRESS<TAB>MX<TAB>SEEN (from a
+# file, none).
+my $hosts = defined $from_file ? {} : read_hosts($pass);
 put_file("$out/hosts", join('', map { host_line($_, $hosts->{$_}) . "\n" } sort keys %$hosts), 0600);
 if (defined $opt{owner}) {
     File::Find::find({ no_chdir => 1, wanted => sub { chown($uid, $gid, $File::Find::name) if -d $File::Find::name } }, $out);
