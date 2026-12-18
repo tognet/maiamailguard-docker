@@ -4508,7 +4508,7 @@ cp "$share_work/keys/maia-share.conf" "$share_work/keys/maia-share.conf.cron2"
 sed -i 's/^passphrase=.*/passphrase=another passphrase here/' "$share_work/keys/maia-share.conf"
 out=$(printf '%s\n' "$share_pass" | share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --old-passphrase-stdin --report) || true
 status=0; out2=$(printf 'another passphrase here\n' | share -v "$share_work/out4:/share-out" "$SCAN_IMAGE" \
-          fetch --out /share-out --passphrase-stdin --report) || status=$?
+          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
 if [ "$(share_value "$out" status)" = published ] && grep -q 'host_entry=mx2.example.net' <<<"$out" \
         && [ "$status" = 0 ] && grep -q '^mx2.example.net' "$share_work/out4/hosts"; then
     ok "a new passphrase: with the old one given, the list of hosts is kept, sealed under the new one"
