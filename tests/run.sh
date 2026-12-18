@@ -4406,7 +4406,7 @@ share() {
         -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" "$@" 2>&1
 }
 share_value() { sed -n "s/^share $2=//p" <<<"$1" | head -n 1; }
-out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null); status=$?
+status=0; out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || status=$?
 if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = published ] && [ "$(share_value "$out" settings)" = 3 ] \
         && [ "$(share_value "$out" files)" = 6 ]; then
     ok "published: three settings (not the database's, the server name or the process count) and six files (not the hidden one)"
@@ -4423,13 +4423,13 @@ if [ "$(tr -s ' \t' '  ' <<<"$share_row")" = "cron1.example.net 0 0" ]; then
 else
     fail "the row: '$share_row'"
 fi
-out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null)
+out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || true
 if [ "$(share_value "$out" status)" = unchanged ]; then ok "published again with nothing changed: left as it is"; else fail "publish again: $(tr '\n' '|' <<<"$out")"; fi
 
 # Fetched as a host that joins does: in the filter's image, the passphrase on
 # its input, written as this account.
-out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out:/share-out" "$SCAN_IMAGE" \
-          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report); status=$?
+status=0; out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
 want_env=$(printf '%s\t%s\n' MAIA_KEY_FILE /etc/maia/keys/blowfish.key MAIA_MAIL_DOMAIN example.net TZ Europe/Berlin)
 if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && [ "$(cat "$share_work/out/env")" = "$want_env" ] \
         && cmp -s "$share_work/keys/blowfish.key" "$share_work/out/files/keys/blowfish.key" \
@@ -4441,8 +4441,8 @@ if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && [ "$(cat 
 else
     fail "maia-share fetch (status $status): $(tr '\n' '|' <<<"$out") env: $(tr '\t\n' ' |' <"$share_work/out/env" 2>&1)"
 fi
-out=$(printf 'not the passphrase\n' | share -v "$share_work/out2:/share-out" "$SCAN_IMAGE" \
-          fetch --out /share-out --passphrase-stdin --report); status=$?
+status=0; out=$(printf 'not the passphrase\n' | share -v "$share_work/out2:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --passphrase-stdin --report) || status=$?
 if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ] && [ ! -e "$share_work/out2/env" ]; then
     ok "another passphrase does not open it, and nothing is written"
 else
@@ -4451,14 +4451,14 @@ fi
 
 # Only one host publishes: another one is refused, unless it takes over.
 sed -i.bak 's/^host=cron1/host=cron2/' "$share_work/keys/maia-share.conf"
-out=$(share "${share_env[@]}" -e MAIA_MAIL_DOMAIN=other.example "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null); status=$?
+status=0; out=$(share "${share_env[@]}" -e MAIA_MAIL_DOMAIN=other.example "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || status=$?
 share_row=$(sql <<<"SELECT host FROM maia_docker_shared WHERE name = 'bundle';")
 if [ "$status" = 2 ] && [ "$(share_value "$out" status)" = other-host ] && [ "$share_row" = cron1.example.net ]; then
     ok "another host's publishing is refused, and what was published stays"
 else
     fail "another host (status $status, row '$share_row'): $(tr '\n' '|' <<<"$out")"
 fi
-out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --report </dev/null)
+out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --report </dev/null) || true
 share_row=$(sql <<<"SELECT host FROM maia_docker_shared WHERE name = 'bundle';")
 if [ "$(share_value "$out" status)" = published ] && [ "$share_row" = cron2.example.net ]; then
     ok "with --take-over (maia-setup --share), it takes over"
@@ -4473,8 +4473,8 @@ if [ "$db_type" = mysql ]; then
 else
     sql <<<"UPDATE maia_docker_shared SET data = overlay(data placing set_byte('\\x00'::bytea, 0, get_byte(data, 70) # 1) from 71 for 1) WHERE name = 'bundle';"
 fi
-out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out3:/share-out" "$SCAN_IMAGE" \
-          fetch --out /share-out --passphrase-stdin --report); status=$?
+status=0; out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out3:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --passphrase-stdin --report) || status=$?
 if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ] && [ ! -e "$share_work/out3/env" ]; then
     ok "a row changed by one byte does not open"
 else
@@ -4482,8 +4482,8 @@ else
 fi
 
 # Sharing off (no maia-share.conf): nothing at all, not even a connection.
-out=$(docker run --rm -i --network none --entrypoint maia-share -e MAIA_DB_HOST=nowhere.invalid -e MAIA_DB_PASSWORD=x \
-          -v "$share_work/nokeys:/etc/maia/keys:ro" "$CRON_IMAGE" publish --if-enabled 2>&1 </dev/null); status=$?
+status=0; out=$(docker run --rm -i --network none --entrypoint maia-share -e MAIA_DB_HOST=nowhere.invalid -e MAIA_DB_PASSWORD=x \
+          -v "$share_work/nokeys:/etc/maia/keys:ro" "$CRON_IMAGE" publish --if-enabled 2>&1 </dev/null) || status=$?
 if [ "$status" = 0 ] && [ -z "$out" ]; then ok "with sharing off, publish --if-enabled does nothing"; else fail "sharing off (status $status): $out"; fi
 
 # maia-cron publishes at its start, and from its nightly line, with only what
@@ -4507,10 +4507,10 @@ if grep -q 'maia-share: published [0-9]* settings and 6 files' <<<"$share_log"; 
 else
     fail "maia-cron at its start: $(grep -e maia-share -e 'publish' <<<"$share_log" | tail -n 4 | tr '\n' '|')"
 fi
-share_line=$(docker exec "$share_cron" sed -n 's/^17 3 \* \* \* root //p' /etc/cron.d/maia-share 2>/dev/null)
-share_kept=$(docker exec "$share_cron" ls -l /run/maia-share/env | cut -c1-10)
+share_line=$(docker exec "$share_cron" sed -n 's/^17 3 \* \* \* root //p' /etc/cron.d/maia-share 2>/dev/null) || true
+share_kept=$(docker exec "$share_cron" ls -l /run/maia-share/env | cut -c1-10) || true
 if [ -n "$share_line" ] && [ "$share_kept" = "-rw-------" ]; then
-    docker exec "$share_cron" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$share_line"
+    docker exec "$share_cron" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$share_line" || true
     sleep 2
     if docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since'; then
         ok "its nightly line publishes as cron starts it, without the container's settings: here, unchanged"
