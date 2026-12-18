@@ -450,6 +450,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   Text::CSV, Net::LDAP        maiadbtool.pl
 #   Crypt::Blowfish             maiad and process-quarantine.pl, only with
 #                               $key_file (Maia no longer uses Crypt::CBC)
+#   CryptX                      maia-share: the settings hosts share, sealed
+#                               under a passphrase (AES-GCM, PBKDF2)
 #   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
 #   Encode::HanExtra            decoders for GB18030 and other Chinese charsets
 #                               Perl lacks, for SpamAssassin and maiad alike
@@ -467,6 +469,7 @@ RUN set -eux; \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
         libcrypt-blowfish-perl \
+        libcryptx-perl \
         libencode-hanextra-perl; \
     # mariadb-dump, for maia-db-check's backup before it changes a database:
     # of Debian's mariadb-client, only that one program, without the twenty
@@ -491,7 +494,7 @@ COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
 COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
-COPY perl/maia-db-init perl/maia-db-check /usr/local/bin/
+COPY perl/maia-db-init perl/maia-db-check perl/maia-share /usr/local/bin/
 # A SpamAssassin plugin of this image's own, which loads Encode::HanExtra when
 # SpamAssassin starts: SpamAssassin does not load it by itself.
 COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
@@ -501,19 +504,24 @@ RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
                /usr/local/lib/maia/MaiaSAEncodings.pm /etc/spamassassin/maia-encodings.pre; \
     chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
-               /usr/local/bin/maia-db-check /usr/local/lib/maia/maia-apply-script-fixes; \
+               /usr/local/bin/maia-db-check /usr/local/bin/maia-share /usr/local/lib/maia/maia-apply-script-fixes; \
     # This image's one change to upstream's scripts (described in the script).
     /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
     perl -c /usr/local/sbin/maia-write-conf; \
     perl -c /usr/local/bin/maia-db-init; \
     perl -c /usr/local/bin/maia-db-check; \
+    perl -c /usr/local/bin/maia-share; \
+    # The settings hosts share, sealed under a passphrase, open again
+    # (CryptX: AES-GCM, PBKDF2).
+    maia-share selftest; \
     # maia-db-check backs a database up with these before changing it.
     command -v mariadb psql mariadb-dump pg_dump; \
     perl -MIO::Compress::Gzip -e 1; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
              Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
-             IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
+             IO::Socket::SSL Authen::SASL Encode::HanExtra \
+             Crypt::AuthEnc::GCM Crypt::KeyDerivation Crypt::PRNG JSON::PP Compress::Zlib; do \
         perl -M"$m" -e 1; \
     done; \
     perl -c /usr/local/lib/maia/MaiaSAEncodings.pm; \

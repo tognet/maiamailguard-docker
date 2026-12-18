@@ -386,7 +386,7 @@ run_suite() {
     check_proposal "with no ceiling the count goes by 70% of the host" "0 14" 8192 MAIA_SCAN_MEMORY=0
     check_proposal "a count of your own is kept" "4G 12" 8192 MAIA_SCAN_MEMORY=4G MAIA_SCAN_PROCESSES=12
     # The reasoning is part of what the questions say.
-    out=$(printf '%s\n' "" "mx.example.org" "" "" "" "" "" "n" | MAIA_SETUP_HOST_MEMORY_MB=2048 setup --plain --no-up --dir "$(new_host memory-tight)" 2>&1)
+    out=$(printf '%s\n' "" "" "mx.example.org" "" "" "" "" "" "n" | MAIA_SETUP_HOST_MEMORY_MB=2048 setup --plain --no-up --dir "$(new_host memory-tight)" 2>&1)
     if grep -q 'This host has 2.0 GB of memory. Proposed is 70% of that: 1400M' <<<"$out" \
             && grep -q 'ClamAV alone needs about 1500M' <<<"$out"; then
         ok "the questions show the host's memory, the reasoning, and a warning when it is tight"
@@ -471,10 +471,11 @@ run_suite() {
     done
     if [ "$(cd "$host/opt" && ls | tr '\n' ' ')" = "cron scan spamassassin templates web " ]; then ok "only the folders of the parts that run here"; else fail "folders: $(ls "$host/opt" | tr '\n' ' ')"; fi
 
-    # The first question's middle answer: everything but the database. The
-    # mail server is part of it.
+    # A new Maia (the first question on a new host), then the parts
+    # question's middle answer: everything but the database. The mail server
+    # is part of it.
     host=$(new_host own-database)
-    out=$({ echo 2; yes "" 2>/dev/null | head -n 80; } | setup --no-up --dir "$host" MAIA_DIR="$host/opt" \
+    out=$({ echo 1; echo 2; yes "" 2>/dev/null | head -n 80; } | setup --no-up --dir "$host" MAIA_DIR="$host/opt" \
         MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=secret MAIA_MX_HOSTNAME=mx.example.com \
         MAIA_DELIVER_HOST=mail.example.com MAIA_BASE_URL=https://mailcp.example.com/maia 2>&1) || true
     if grep -q 'Everything but the database; I have a database server' <<<"$out" && ! grep -q -i 'postfix' <<<"$out"; then
@@ -1414,14 +1415,212 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     refused "--from a folder without Maia's files" "has none of maiad.conf, amavisd.conf, maia.conf or config.php" \
         --yes --dir "$(new_host from-empty)" --from "$work/from-empty"
 
+    note "[${shell[*]}] --share and --join: hosts that share their settings"
+    # What the stand-in for maia-share hands a host that joins (SHARE_FIXTURE):
+    # settings asked about and not, the key's setting, and files for each part.
+    shared=$work/shared
+    if [ ! -d "$shared" ]; then
+        mkdir -p "$shared/files/spamassassin/channel.d" "$shared/files/scan" "$shared/files/web" "$shared/files/templates" \
+            "$shared/files/keys" "$shared/files/mx"
+        printf 'format=1\npublished=2026-12-17T21:00:00Z\nhost=cron1.example.net\n' >"$shared/info"
+        printf '%s\t%s\n' MAIA_MAIL_DOMAIN example.net MAIA_DELIVER_HOST mail.example.net MAIA_DELIVER_PORT 10025 \
+            MAIA_BAYES_USER vscan MAIA_KEY_FILE /etc/maia/keys/blowfish.key MAIA_TXREP_EXPIRE_DAYS 90 \
+            MAIA_SA_CHANNELS kam TZ Europe/Berlin MAIA_SMTP_HOST mail.example.net \
+            MAIA_BASE_URL https://maia.example.net/maia MAIA_IMAP_HOST ssl://mail.example.net \
+            MAIA_SMTP_USER maia MAIA_SMTP_PASSWORD 'pass word' >"$shared/env"
+        printf 'score MAIA_SHARED 1.0\n' >"$shared/files/spamassassin/local.cf"
+        printf 'channel\n' >"$shared/files/spamassassin/channel.d/KAM.conf"
+        printf '$MAXFILES = 3000;\n' >"$shared/files/scan/maiad.local.conf"
+        printf '<?php\n$chart_font = "x";\n' >"$shared/files/web/config.local.php"
+        printf 'tpl\n' >"$shared/files/templates/digest.tpl"
+        printf 'not a real key' >"$shared/files/keys/blowfish.key"
+        printf '# mine\n' >"$shared/files/mx/main.local.cf"
+        printf '%s\t%s\n' 0644 spamassassin/local.cf 0644 spamassassin/channel.d/KAM.conf 0644 scan/maiad.local.conf \
+            0644 web/config.local.php 0644 templates/digest.tpl 0600 keys/blowfish.key 0644 mx/main.local.cf >"$shared/files.list"
+        printf 'correct horse battery\n' >"$work/passphrase"
+        printf 'not the passphrase\n' >"$work/wrong-passphrase"
+    fi
+    export SHARE_FIXTURE=$shared MAIA_SETUP_HOSTNAME=mx2.example.net
+    join() { local host=$1; shift; setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --join "$@"; }
+    host=$(new_host join)
+    if DOCKER_LOG="$host/log" join "$host" --passphrase-file "$work/passphrase" MAIA_DB_HOST=db.example.net \
+            MAIA_DB_PASSWORD=dbpw MAIA_MX_HOSTNAME=mx2.example.net MAIA_INTERNAL_ADDRESS=192.0.2.2 >"$host/out" 2>&1; then
+        ok "maia-setup --join --yes, with the passphrase from a file"
+    else
+        fail "--join"; tail -n 20 "$host/out"
+    fi
+    env=$host/opt/.env
+    expect "one more mail server and filter, unless said otherwise" "$env" COMPOSE_PROFILES mx,scan
+    expect "a shared answer: the mail domain" "$env" MAIA_MAIL_DOMAIN example.net
+    expect "the port filtered mail goes to" "$env" MAIA_DELIVER_PORT 10025
+    expect "the name of SpamAssassin's data" "$env" MAIA_BAYES_USER vscan
+    expect "the time zone" "$env" TZ Europe/Berlin
+    expect "a shared setting that is not asked about, as a line of yours" "$env" MAIA_SA_CHANNELS kam
+    expect "the key's setting" "$env" MAIA_KEY_FILE /etc/maia/keys/blowfish.key
+    expect "this host's own: its database server, as given" "$env" MAIA_DB_HOST db.example.net
+    if grep -q -e '^MAIA_BASE_URL=' -e '^MAIA_SMTP_HOST=' "$env"; then
+        fail "the web interface's settings are written on a host without it: $(grep -e '^MAIA_BASE_URL=' -e '^MAIA_SMTP_HOST=' "$env" | tr '\n' ' ')"
+    else
+        ok "answers for parts that do not run here are not written"
+    fi
+    if [ "$(cd "$host/opt" && find spamassassin scan keys -type f | sort | tr '\n' ' ')" = "keys/blowfish.key keys/maia-share.conf scan/maiad.local.conf spamassassin/channel.d/KAM.conf spamassassin/local.cf " ] \
+            && [ ! -e "$host/opt/web" ] && [ ! -e "$host/opt/templates/digest.tpl" ] \
+            && cmp -s "$shared/files/scan/maiad.local.conf" "$host/opt/scan/maiad.local.conf" \
+            && [ "$(stat -c %a "$host/opt/keys/blowfish.key")" = 600 ]; then
+        ok "the shared files of the filter and the mail server are placed, with their modes; the web interface's are not"
+    else
+        fail "the files placed: $(cd "$host/opt" && find . -type f | sort | tr '\n' ' ')"
+    fi
+    if [ -f "$host/opt/mx/main.local.cf" ]; then ok "and the mail server's"; else fail "mx/main.local.cf was not placed"; fi
+    conf=$host/opt/keys/maia-share.conf
+    if [ "$(stat -c %a "$conf")" = 600 ] && grep -q '^passphrase=correct horse battery$' "$conf" && grep -q '^host=mx2.example.net$' "$conf"; then
+        ok "the passphrase is kept, for its owner only, with this host's name"
+    else
+        fail "maia-share.conf: $(stat -c %a "$conf" 2>&1) $(cat "$conf" 2>&1 | tr '\n' '|')"
+    fi
+    if grep -q 'docker run --rm -i --entrypoint maia-share .* maia-scan fetch --out /share-out .*--passphrase-stdin' "$host/log" \
+            && grep -q 'docker compose build maia-scan' "$host/log" && ! grep -q 'correct horse' "$host/log" "$host/out"; then
+        ok "fetched with maia-share in the filter's image, the passphrase on its input, never on a command line or the screen"
+    else
+        fail "how it was fetched: $(cat "$host/log")"
+    fi
+    if grep -q 'For this host to work with the others (192.0.2.2)' "$host/out" && grep -q 'an MX record for mx2.example.net' "$host/out" \
+            && ! grep -q 'If this takes over from a Maia installed before' "$host/out"; then
+        ok "the next steps say what the other hosts need of this one"
+    else
+        fail "next steps of a host that joined:"; sed -n '/What comes next/,$p' "$host/out"
+    fi
+    # A web interface: its files and the key; the filter's are not placed.
+    host=$(new_host join-web)
+    if join "$host" --passphrase-file "$work/passphrase" COMPOSE_PROFILES=web MAIA_DB_HOST=db.example.net \
+            MAIA_DB_PASSWORD=dbpw >"$host/out" 2>&1 \
+            && [ "$(cd "$host/opt" && find . -type f ! -name .env | sort | tr '\n' ' ')" = "./keys/blowfish.key ./keys/maia-share.conf ./templates/digest.tpl ./web/config.local.php " ]; then
+        expect "the web interface's shared answers are taken" "$host/opt/.env" MAIA_IMAP_HOST ssl://mail.example.net
+        expect "with a password with a space" "$host/opt/.env" MAIA_SMTP_PASSWORD "pass word"
+    else
+        fail "--join as a web interface:"; (cd "$host/opt" 2>/dev/null && find . -type f | sort); tail -n 15 "$host/out"
+    fi
+    # A file of yours that is there already stays; the shared one is beside it.
+    mkdir -p "$host/opt/web"
+    printf '<?php\n// mine\n' >"$host/opt/web/config.local.php"
+    if join "$host" --passphrase-file "$work/passphrase" COMPOSE_PROFILES=web >"$host/out" 2>&1 \
+            && grep -q '// mine' "$host/opt/web/config.local.php" && cmp -s "$shared/files/web/config.local.php" "$host/opt/web/config.local.php.shared" \
+            && grep -q 'config.local.php.shared' "$host/out"; then
+        ok "a file of yours that differs stays; the shared one goes beside it, and the list says so"
+    else
+        fail "a file of yours that differs:"; ls "$host/opt/web"; tail -n 12 "$host/out"
+    fi
+    refused "--join with the maintenance scripts" "leaves the maintenance scripts to the one host" \
+        --yes --dir "$(new_host join-cron)" --join --passphrase-file "$work/passphrase" COMPOSE_PROFILES=mx,scan,cron MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x
+    refused "--join with Maia's own database" "uses the database the other hosts use" \
+        --yes --dir "$(new_host join-db)" --join --passphrase-file "$work/passphrase" COMPOSE_PROFILES=database,mx
+    refused "--join --yes without the passphrase" "needs the passphrase: --passphrase-file" \
+        --yes --dir "$(new_host join-nopass)" --join MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx2.example.net
+    refused "--join with a passphrase that does not open it" "the passphrase does not open" \
+        --yes --dir "$(new_host join-wrong)" --join --passphrase-file "$work/wrong-passphrase" MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x
+    host=$(new_host join-none)
+    if out=$(SHARE_STATE=none setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --join --passphrase-file "$work/passphrase" \
+            MAIA_DB_HOST=db.example.net MAIA_DB_PASSWORD=x 2>&1); then
+        fail "--join went on with nothing shared"
+    elif grep -q 'maia-setup --share' <<<"$out" && [ ! -e "$host/opt" ] && [ ! -e "$host/.env" ]; then
+        ok "nothing shared yet: it stops, names maia-setup --share, and writes nothing"
+    else
+        fail "--join with nothing shared: $(tail -n 4 <<<"$out")"
+    fi
+    refused "--join and --from together" "two different ways" --yes --dir "$(new_host join-from)" --join --from "$work"
+    # As plain text: the first question's third answer, and the passphrase
+    # asked again after a wrong one.
+    host=$(new_host join-plain)
+    if printf '%s\n' 3 "" "" db.example.net "" "" dbpw "not the passphrase" "correct horse battery" mx2.example.net \
+            "" "" "" "" "" "" 192.0.2.2 "" "" "" \
+            | DOCKER_LOG="$host/log" setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 \
+            && grep -q 'How this host begins' "$host/out" && grep -q 'The passphrase does not open it' "$host/out" \
+            && grep -q '\[example.net\]' "$host/out" && [ -f "$host/opt/keys/maia-share.conf" ]; then
+        ok "as plain text: joining is the first question's third answer, and a wrong passphrase is asked again"
+    else
+        fail "joining as plain text:"; tail -n 25 "$host/out"
+    fi
+    # Taking over: the first question's second answer asks for the old files.
+    host=$(new_host takeover-plain)
+    old=$work/old-1.0.4
+    [ -d "$old" ] || sh "$root/tests/from-earlier-fixture.sh" "$old" freebsd-1.0.4
+    if printf '%s\n' 2 "$work/no-such-folder" "$old" "" | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; [ -n "$(cat "$host/out")" ] \
+            && grep -q "The earlier installation's files" "$host/out" && grep -q 'There is no folder' "$host/out" \
+            && grep -q "Read from $old" "$host/out" && grep -q 'Everything but the database' "$host/out" \
+            && ! grep -q 'Everything, on this one host' "$host/out"; then
+        ok "as plain text: taking over asks for the earlier installation's files, reads them, and offers all but the database"
+    else
+        fail "taking over as plain text:"; head -n 40 "$host/out"
+    fi
+    unset SHARE_FIXTURE MAIA_SETUP_HOSTNAME
+
+    # --share, on the host that runs maia-cron
+    export MAIA_SETUP_HOSTNAME=cron1.example.net
+    host=$(new_host share)
+    setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" MAIA_MX_HOSTNAME=mx1.example.net MAIA_DELIVER_HOST=mail.example.net \
+        MAIA_SMTP_HOST=mail.example.net MAIA_BASE_URL=https://maia.example.net/maia >/dev/null 2>&1 || fail "setting up the host that shares"
+    if DOCKER_LOG="$host/log" CRON_RUNNING=1 setup --dir "$host" --share --yes >"$host/out" 2>&1; then
+        ok "maia-setup --share --yes"
+    else
+        fail "--share"; tail -n 15 "$host/out"
+    fi
+    conf=$host/opt/keys/maia-share.conf
+    pass=$(sed -n 's/^passphrase=//p' "$conf")
+    if [ "$(stat -c %a "$conf")" = 600 ] && [[ "$pass" =~ ^([a-hjkmnp-z2-9]{4}-){5}[a-hjkmnp-z2-9]{4}$ ]] \
+            && grep -q '^host=cron1.example.net$' "$conf" && grep -q -F "$pass" "$host/out"; then
+        ok "a passphrase is made up, kept for its owner only, and shown once"
+    else
+        fail "the passphrase made up: '$pass' $(stat -c %a "$conf" 2>&1)"
+    fi
+    expect "COMPOSE_FILE names compose.share.yaml" "$host/opt/.env" COMPOSE_FILE compose.yaml:compose.share.yaml
+    if [ "$(stat -c %a "$host/opt/.env")" = 600 ] && [ -d "$host/opt/scan" ] && [ -d "$host/opt/web" ] && [ -d "$host/opt/mx" ] \
+            && grep -q 'docker compose run --rm --no-deps -T --entrypoint maia-share maia-cron publish --take-over --report' "$host/log" \
+            && grep -q 'docker compose up -d maia-cron' "$host/log" && grep -q 'Shared: 12 settings and 3 files' "$host/out" \
+            && grep -q "other hosts cannot reach it yet" <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+        ok "it publishes in maia-cron, starts maia-cron again with the other folders, and says the database is not reachable yet"
+    else
+        fail "--share's steps: $(cat "$host/log")"; tail -n 20 "$host/out"
+    fi
+    # Run again: the passphrase is kept; maia-setup keeps compose.share.yaml,
+    # and publishes the database's port for the hosts that join.
+    setup --dir "$host" --share --yes >"$host/out2" 2>&1
+    if [ "$(sed -n 's/^passphrase=//p' "$conf")" = "$pass" ] && ! grep -q -F "$pass" "$host/out2"; then
+        ok "run again, the passphrase is kept, and not shown"
+    else
+        fail "--share again: $(cat "$conf")"
+    fi
+    if setup --yes --no-up --dir "$host" MAIA_INTERNAL_ADDRESS=10.0.0.1 >"$host/out" 2>&1; then
+        expect "maia-setup again: the database's port published, and compose.share.yaml kept" "$host/opt/.env" COMPOSE_FILE \
+            compose.yaml:compose.multihost.yaml:compose.share.yaml
+    else
+        fail "maia-setup on the host that shares"; tail -n 10 "$host/out"
+    fi
+    if setup --dir "$host" --share --passphrase-file "$work/passphrase" >"$host/out" 2>&1 \
+            && grep -q '^passphrase=correct horse battery$' "$conf" && ! grep -q 'correct horse' "$host/out"; then
+        ok "--share with --passphrase-file: that passphrase, not shown"
+    else
+        fail "--share with a passphrase file"; tail -n 5 "$host/out"
+    fi
+    if SHARE_PUBLISH=no-table setup --dir "$host" --share --yes >"$host/out" 2>&1 \
+            && grep -q '  CREATE TABLE maia_docker_shared' "$host/out" && grep -q '  GRANT SELECT, INSERT, UPDATE, DELETE' "$host/out"; then
+        ok "an account that may not make the table: the SQL to run is shown"
+    else
+        fail "--share without the table:"; tail -n 10 "$host/out"
+    fi
+    refused "--share where maia-cron does not run" "runs on the host that runs maia-cron" --dir "$work/join" --share --yes
+    refused "--share on a host not set up" "no .env yet" --dir "$(new_host share-new)" --share --yes
+    refused "--share with --print" "has no --print" --dir "$host" --share --print
+    unset MAIA_SETUP_HOSTNAME
+
     note "[${shell[*]}] the questions as plain text, answered through a pipe"
     host=$(new_host plain)
-    # Enter takes what is offered. Answers, in order: layout; server name
+    # Enter takes what is offered. Answers, in order: how this host begins (a
+    # new Maia); layout; server name
     # (one that cannot be used, then a good one); domain; final server; its
     # port; DNS resolvers; the filter's memory ceiling; its process count; web address;
     # port 6141 (closed, by number); logins; IMAP server; login name (by number); outgoing server;
     # encryption; port; login; password; sender; time zone; write.
-    if printf '%s\n' "" "mx" "mx.example.org" "" "" "10025" "" "3G" "" "mailcp.example.org" "2" "" "" "2" \
+    if printf '%s\n' "" "" "mx" "mx.example.org" "" "" "10025" "" "3G" "" "mailcp.example.org" "2" "" "" "2" \
             "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         ok "the questions can be answered one after the other"
@@ -1463,9 +1662,9 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "after the answers ran out: $(tail -n 3 "$host/out")"
     fi
-    # The parts chosen by name, and "no" at the last question.
+    # A new Maia; the parts chosen by name, and "no" at the last question.
     host=$(new_host plain-pick)
-    if printf '%s\n' "3" "database nonsense" "web database cron" "not a domain" "example.org" "https://mailcp.example.org/maia" "" "2" "mail.example.org" "3" "" "" \
+    if printf '%s\n' "1" "3" "database nonsense" "web database cron" "not a domain" "example.org" "https://mailcp.example.org/maia" "" "2" "mail.example.org" "3" "" "" \
             "postmaster@example.org" "10.0.0.1" "10.0.0.2" "10.0.0.2" "UTC" "n" \
             | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
         fail "\"no\" at the last question still wrote the file"

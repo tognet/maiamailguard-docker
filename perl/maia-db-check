@@ -266,6 +266,10 @@ sub report {
     }
     my ($bayes_user, $txrep_user) = sa_user_names();
     my ($tool, $why_not) = dump_tool();
+    # Maia's hosts of these containers share their settings in it already
+    # (maia-share): a host that comes to it joins them (maia-setup --join).
+    my $shared = ($present{maia_docker_shared}
+        && $dbh->selectrow_array("SELECT COUNT(*) FROM maia_docker_shared WHERE name = 'bundle'")) ? 1 : 0;
 
     if ($opt{report}) {
         print "report status=ok\n";
@@ -292,6 +296,7 @@ sub report {
         print "report txrep_sql=" . (env_bool('MAIA_TXREP_SQL', 1) ? 1 : 0) . "\n";
         print "report backup=" . ($tool ? 'yes' : 'no') . "\n";
         print "report backup_why=$why_not\n" unless $tool;
+        print "report shared=" . ($shared ? 'yes' : 'no') . "\n";
         return 0;
     }
 
@@ -307,6 +312,7 @@ sub report {
         return 0;
     }
     print "Maia's tables: all " . scalar(@expected) . " are there\n";
+    print "Shared: Maia's hosts of these containers share their settings in it (maia-setup --join)\n" if $shared;
     print "Layout (maiadbtool.pl --check-layout):\n";
     print "  $_\n" for @layout_lines;
 
