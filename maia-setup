@@ -36,6 +36,27 @@
 # taken, and what was left out and why, is shown at the end and kept in
 # MAIA_DIR/from-earlier-installation.txt.
 #
+# On a host with no Maia yet, it first asks how this one begins: a new Maia;
+# taking over from an earlier Maia (before 1.0.6) by connecting to its
+# database, with --from's files if you have them; or joining a Maia of these
+# containers that already works.
+#
+# Joining (--join) takes the settings and files that Maia's hosts share from
+# its database: the host that runs maia-cron publishes them there, encrypted
+# under a passphrase, once maia-setup --share has switched that on. Setup
+# asks which parts run here (never the maintenance scripts: one host runs
+# them), the database, and the passphrase; it fetches what is shared (with
+# maia-share, in the image of the filter, or of maia-cron) and offers it as
+# the answers. The files go into your own folder for the parts that run
+# here, and the passphrase is kept, for root only, in
+# MAIA_DIR/keys/maia-share.conf.
+#
+# --share, on the host that runs maia-cron, switches sharing on: it asks for
+# a passphrase (one is made up unless you give your own), keeps it in
+# MAIA_DIR/keys/maia-share.conf, adds compose.share.yaml to COMPOSE_FILE, and
+# publishes; from then on maia-cron publishes what changed at its start and
+# each night. Run again, it sets a new passphrase. Nothing else is asked.
+#
 # Run as root, it also offers to prepare the host, if that is not done yet:
 # on Linux Docker with its Compose plugin (linux/host-setup.sh), on FreeBSD
 # Podman (freebsd/host-setup.sh). It offers to do it, after .env is written;
@@ -84,6 +105,12 @@
 #                    changes: you have one of your own
 #   --no-db-check    do not look at a database in use before starting
 #   --from DIR       an earlier installation's files (see above)
+#   --join           join a Maia of these containers that already works
+#   --share          on the host that runs maia-cron: share its settings with
+#                    the hosts that join (see above)
+#   --passphrase-file FILE
+#                    with --join or --share: the passphrase, from FILE, without
+#                    asking
 #   --print          show the .env that would be written, and write nothing
 #   --dir DIR        where compose.yaml is (default: beside this script)
 #
@@ -289,6 +316,10 @@ ok_tz() {
         return 1
     fi
 }
+# Parts this host may not have, and why: set for a host that joins (no
+# database of its own, no maintenance scripts) or takes over from an earlier
+# Maia (its database).
+parts_barred="" parts_barred_why=""
 ok_profiles() {
     need "$1" || return 1
     for _n in $(printf '%s' "$1" | tr ',' ' '); do
@@ -296,6 +327,11 @@ ok_profiles() {
             *" $_n "*) ;;
             *)
                 problem="'$_n' is not one of: $parts."
+                return 1 ;;
+        esac
+        case " $parts_barred " in
+            *" $_n "*)
+                problem="$parts_barred_why"
                 return 1 ;;
         esac
     done
@@ -633,7 +669,7 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_own_backup=0 want_db_check=1
-from_dir=""
+from_dir="" want_join=0 want_share=0 passphrase_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -667,6 +703,13 @@ while [ "$#" -gt 0 ]; do
             from_dir=$2
             shift ;;
         --from=*) from_dir=${1#--from=} ;;
+        --join) want_join=1 ;;
+        --share) want_share=1 ;;
+        --passphrase-file)
+            [ "$#" -ge 2 ] || die "--passphrase-file needs a file"
+            passphrase_file=$2
+            shift ;;
+        --passphrase-file=*) passphrase_file=${1#--passphrase-file=} ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a folder"
             dir=$2
@@ -693,6 +736,15 @@ dir=$(cd "$dir" && pwd)
 if [ -n "$from_dir" ]; then
     [ -d "$from_dir" ] || die "--from: there is no folder $from_dir"
     from_dir=$(cd "$from_dir" && pwd)
+fi
+[ "$want_join" = 1 ] && [ -n "$from_dir" ] && die "--join and --from go two different ways: joining takes its settings from the hosts that share them, --from from an earlier installation's files"
+if [ "$want_share" = 1 ]; then
+    [ "$want_join" = 1 ] || [ -n "$from_dir" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
+    [ "$want_print" = 1 ] && die "--share writes the passphrase and publishes; it has no --print"
+fi
+if [ -n "$passphrase_file" ]; then
+    [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || die "--passphrase-file goes with --join or --share"
+    [ -f "$passphrase_file" ] || die "--passphrase-file: there is no file $passphrase_file"
 fi
 
 # The host: freebsd/host-setup.sh prepares a FreeBSD host for Podman, and
@@ -922,6 +974,269 @@ for _name in $cli_names; do
 done
 
 # --------------------------------------------------------------------------
+# Hosts that share their settings: --share and --join (README, "Adding a host")
+# --------------------------------------------------------------------------
+# The host that runs maia-cron shares; the others join. What they share is
+# in Maia's database, encrypted under a passphrase that each of them keeps in
+# MAIA_DIR/keys/maia-share.conf (maia-share in the images seals and opens it).
+if [ "$freebsd" = 1 ]; then engine_cmd=podman; else engine_cmd=docker; fi
+share_dir=$(old MAIA_DIR)
+has_cli MAIA_DIR && share_dir=$(cli MAIA_DIR)
+share_dir=${share_dir:-$default_dir}
+share_conf=$share_dir/keys/maia-share.conf
+# A passphrase made up here: 24 letters and digits in groups of four, without
+# those easily taken for one another (0 and o, 1, l and i), for typing on the
+# new host: about 119 bits.
+new_passphrase() {
+    head -c 2048 /dev/urandom 2>/dev/null | LC_ALL=C tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' | head -c 24 \
+        | sed -e 's/..../&-/g' -e 's/-$//'
+}
+ok_passphrase() {
+    case "$1" in
+        *"$nl"*) problem="The passphrase is one line."; return 1 ;;
+    esac
+    [ "${#1}" -ge 12 ] && return 0
+    problem="The passphrase has at least 12 characters (the one made up for you has 29)."
+    return 1
+}
+# read_passphrase FILE: its first line.
+read_passphrase() {
+    _p=$(head -n 1 "$1" | tr -d '\r') || die "could not read $1"
+    ok_passphrase "$_p" || die "--passphrase-file: $problem"
+    printf '%s' "$_p"
+}
+# The name this host goes by among the others (what maia-share records as
+# the one that published). MAIA_SETUP_HOSTNAME stands in for it in the tests.
+host_label() {
+    _h=${MAIA_SETUP_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}
+    printf '%s' "$_h" | tr -d '\n\t'
+}
+# write_share_conf FILE PASSPHRASE: the passphrase, for root only.
+write_share_conf() {
+    mkdir -p "$(dirname "$1")" || return 1
+    (
+        umask 077
+        {
+            echo "# The passphrase of the settings Maia's hosts share through its database"
+            echo "# (maia-setup --share and --join; README, \"Adding a host\"). Keep it secret."
+            echo "host=$(host_label)"
+            echo "passphrase=$2"
+        } >"$1.new.$$"
+    ) && chmod 0600 "$1.new.$$" && mv -f "$1.new.$$" "$1"
+}
+# env_line NAME VALUE: the line for .env, quoted as write_env quotes.
+env_line() {
+    case "$2" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "%s='%s'\n" "$1" "$2" ;;
+        *) printf '%s=%s\n' "$1" "$2" ;;
+    esac
+}
+# env_set FILE NAME VALUE: NAME=VALUE in FILE, in place of the line it has,
+# or added at its end; the file stays for its owner only.
+env_set() {
+    _line=$(env_line "$2" "$3")
+    (
+        umask 077
+        awk -v name="$2" -v line="$_line" '
+            index($0, name "=") == 1 { if (!done) print line; done = 1; next }
+            { print }
+            END { if (!done) print line }' "$1" >"$1.new.$$"
+    ) && mv -f "$1.new.$$" "$1"
+}
+# The temporary folders of --from and --join, gone at the end.
+join_out=""
+cleanup_all() {
+    if [ -n "${from_out:-}" ] && [ -d "$from_out" ]; then rm -rf "$from_out"; fi
+    if [ -n "$join_out" ] && [ -d "$join_out" ]; then rm -rf "$join_out"; fi
+}
+
+share_main() {
+    [ "$had_env" = 1 ] || die "--share: this host has no .env yet. Set it up first (./maia-setup); then share its settings."
+    _profiles=$(old COMPOSE_PROFILES)
+    case ",$_profiles," in
+        *,cron,*) ;;
+        *) die "--share runs on the host that runs maia-cron (cron in COMPOSE_PROFILES); this one runs ${_profiles:-nothing}." ;;
+    esac
+    _had=0
+    [ -f "$share_conf" ] && _had=1
+    _made=0
+    if [ -n "$passphrase_file" ]; then
+        _pass=$(read_passphrase "$passphrase_file") || exit 1
+    elif [ "$mode" = none ]; then
+        _pass=""
+        [ "$_had" = 1 ] && _pass=$(sed -n 's/^passphrase=//p' "$share_conf" | head -n 1)
+        if [ -z "$_pass" ]; then _pass=$(new_passphrase); _made=1; fi
+    else
+        if [ "$_had" = 1 ]; then
+            _text="This host shares its settings already, under the passphrase in
+  $share_conf
+
+A new passphrase takes the place of that one: the hosts that joined keep the one they were given, and need the new one to fetch what changes."
+            _how=$(ui_menu "Share this host's settings" "$_text" keep \
+                keep "Keep the passphrase; publish again" \
+                made "A new passphrase, made up for me" \
+                own "A new passphrase of my own") || leave
+        else
+            _text="Hosts that join this Maia take its settings and your files from its database, where maia-cron on this host publishes them, encrypted under a passphrase: .env's settings, but for the database's and those that are this host's own, and your files in $share_dir (spamassassin, templates, scan, web, mx, and the key of mail stored encrypted).
+
+The passphrase is kept on this host for root only, and given once on each host that joins. Anyone with both the database and the passphrase can read what is shared."
+            _how=$(ui_menu "Share this host's settings" "$_text" made \
+                made "A passphrase made up for me" \
+                own "A passphrase of my own") || leave
+        fi
+        case "$_how" in
+            keep) _pass=$(sed -n 's/^passphrase=//p' "$share_conf" | head -n 1) ;;
+            made) _pass=$(new_passphrase); _made=1 ;;
+            own)
+                while :; do
+                    _pass=$(ui_input "The passphrase" "At least 12 characters. It is kept on this host, and asked once on each host that joins." "" secret) || leave
+                    ok_passphrase "$_pass" && break
+                    ui_note "That passphrase cannot be used" "$problem"
+                done ;;
+        esac
+    fi
+    ok_passphrase "$_pass" || die "the passphrase in $share_conf: $problem"
+    [ "$(printf '%s' "$_pass" | wc -c)" -ge 12 ] || die "could not make up a passphrase"
+    _new_pass=1
+    [ "$_had" = 1 ] && [ "$_pass" = "$(sed -n 's/^passphrase=//p' "$share_conf" | head -n 1)" ] && _new_pass=0
+
+    say ""
+    write_share_conf "$share_conf" "$_pass" || die "could not write $share_conf"
+    say "The passphrase is kept in $share_conf (for root only)."
+    # maia-cron reads the other parts' folders through compose.share.yaml.
+    for _f in scan web mx; do mkdir -p "$share_dir/$_f" 2>/dev/null || true; done
+    _cf=$(old COMPOSE_FILE)
+    if [ -z "$_cf" ]; then
+        _cf=compose.yaml
+        [ -f "$dir/compose.override.yaml" ] && _cf="$_cf:compose.override.yaml"
+    fi
+    case ":$_cf:" in
+        *:compose.share.yaml:*) ;;
+        *)
+            env_set "$env_file" COMPOSE_FILE "$_cf:compose.share.yaml" || die "could not change COMPOSE_FILE in $env_file"
+            say "COMPOSE_FILE in $env_file names compose.share.yaml now: maia-cron reads the other parts' folders, to publish them."
+            ;;
+    esac
+
+    say ""
+    say "Building maia-cron: $compose_cmd build maia-cron"
+    # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+    ( cd "$dir" && $compose_cmd build maia-cron ) >&2 || die "$compose_cmd build maia-cron did not finish (above). The passphrase is kept; maia-cron publishes once it starts."
+    say ""
+    say "Publishing: maia-share, in maia-cron"
+    _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+    _take=--take-over
+    # shellcheck disable=SC2086
+    _rep=$( cd "$dir" && $compose_cmd run --rm --no-deps -T --entrypoint maia-share maia-cron publish $_take --report 2>"$_err" )
+    _status=$?
+    _messages=$(tail -n 8 "$_err")
+    rm -f "$_err"
+    _value() { printf '%s\n' "$_rep" | sed -n "s/^share $1=//p" | head -n 1; }
+    case "$(_value status)" in
+        published | unchanged)
+            say "Shared: $(_value settings) settings and $(_value files) files, in the table maia_docker_shared of the database $(_value where)."
+            ;;
+        no-table)
+            say "The database account may not make the table maia_docker_shared. Run this once in"
+            say "Maia's database, as an account that may (its administrator):"
+            printf '%s\n' "$_rep" | sed -n 's/^share sql=\(.*\)$/  \1;/p' >&2
+            say "maia-cron publishes at its next start, and each night; or run maia-setup --share again."
+            ;;
+        *)
+            say "Not published (status $_status${_rep:+: $(_value status)}):"
+            [ -n "$(_value error)" ] && show_text "$(_value error)"
+            [ -n "$_messages" ] && printf '%s\n' "$_messages" >&2
+            say "The passphrase is kept: maia-cron publishes at its start and each night, once it can."
+            ;;
+    esac
+    # A maia-cron that runs gets its new folders.
+    # shellcheck disable=SC2086
+    if [ -n "$( cd "$dir" && $compose_cmd ps -q maia-cron 2>/dev/null )" ]; then
+        say ""
+        say "Starting maia-cron again, with the other parts' folders: $compose_cmd up -d maia-cron"
+        # shellcheck disable=SC2086
+        ( cd "$dir" && $compose_cmd up -d maia-cron ) >&2 || say "That did not finish (above): run it yourself."
+    fi
+
+    # Other hosts reach Maia's database on this host only once it is published.
+    _db_note=""
+    case ",$_profiles," in
+        *,database,*)
+            case ":$(old COMPOSE_FILE):" in
+                *:compose.multihost.yaml:*) ;;
+                *) _db_note="
+
+Maia's database runs in a container on this host, and other hosts cannot reach it yet: run ./maia-setup here once more. With sharing on, it asks for this host's address for them and publishes the database's port (3306)." ;;
+            esac ;;
+    esac
+    _type=$(old MAIA_DB_TYPE)
+    case "$_type" in pgsql) _kind=PostgreSQL ;; *) _kind="MariaDB or MySQL" ;; esac
+    _db=$(old MAIA_DB_HOST)
+    case ",$_profiles," in *,database,*) _db="this host's address"; _kind="MariaDB or MySQL (Maia's own database container)" ;; esac
+    _name=$(old MAIA_DB_NAME)
+    _user=$(old MAIA_DB_USER)
+    _say_pass="the passphrase you gave"
+    [ "$_made" = 1 ] && _say_pass="the passphrase
+      $_pass"
+    [ "$_new_pass" = 0 ] && _say_pass="the passphrase in $share_conf"
+    _text="To add a host: on it, run ./maia-setup and choose \"Join a Maia of these containers that already works\" (or ./maia-setup --join). It asks for
+  - the database: $_kind, at $_db; database ${_name:-maia}, account ${_user:-maia}, and that account's password (MAIA_DB_PASSWORD in this host's .env);
+  - $_say_pass
+
+It is kept in $share_conf, for root only.$_db_note"
+    if [ "$mode" = none ]; then
+        say ""
+        show_text "$_text"
+    else
+        ui_note "Sharing is on" "$_text"
+        say ""
+        show_text "$_text"
+    fi
+    exit 0
+}
+[ "$want_share" = 1 ] && share_main
+
+# --------------------------------------------------------------------------
+# How this host begins
+# --------------------------------------------------------------------------
+# On a host with no Maia yet: a new one, taking over from an earlier Maia by
+# its database (with --from's files, if there are any), or joining a Maia of
+# these containers. --join chooses without asking; --from, --database-new,
+# --database-in-use, COMPOSE_PROFILES on the command line and --yes go on as
+# they always have.
+begin=""
+if [ "$want_join" = 1 ]; then
+    begin="join"
+elif [ "$state" = new ] && [ -z "$from_dir" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
+    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can take over from an earlier Maia, using its database; or it can join a Maia of these containers that already works, as one more mail server, filter or web interface." new \
+        new "A new Maia" \
+        takeover "Take over from an earlier Maia (before 1.0.6), using its database" \
+        join "Join a Maia of these containers that already works") || leave
+fi
+case "$begin" in
+    new) [ "$want_db" = ask ] && want_db=new ;;
+    takeover)
+        [ "$want_db" = ask ] && want_db=in-use
+        if [ -z "$from_dir" ] && [ "$mode" != none ]; then
+            while :; do
+                _from=$(ui_input "The earlier installation's files" "If you have copies of the earlier installation's maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php, name the folder they are in: the questions then start from what they say, and the settings that site changed go into your own files. Leave it empty to answer the questions yourself." "" optional) || leave
+                [ -z "$_from" ] && break
+                if [ -d "$_from" ]; then
+                    from_dir=$(cd "$_from" && pwd)
+                    break
+                fi
+                ui_note "That folder cannot be used" "There is no folder $_from."
+            done
+        fi
+        ;;
+    join)
+        want_db=in-use
+        parts_barred="database cron"
+        parts_barred_why="A host that joins uses the database the other hosts use, and leaves the maintenance scripts to the one host that runs them (and shares the settings)."
+        ;;
+esac
+
+# --------------------------------------------------------------------------
 # An earlier installation's files (--from)
 # --------------------------------------------------------------------------
 # setup/from-earlier.awk reads them into a folder of its own, from_out: the
@@ -955,7 +1270,7 @@ from_read() {
     done
     [ -f "$self_dir/setup/from-earlier.awk" ] || die "--from: $self_dir/setup/from-earlier.awk is missing from this checkout"
     from_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-from.XXXXXX") || die "could not make a temporary folder"
-    trap from_cleanup EXIT
+    trap cleanup_all EXIT
     trap 'exit 1' HUP INT TERM
     # shellcheck disable=SC2086 # the file names: fixed ones, without spaces
     ( cd "$from_dir" && LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v out="$from_out" \
@@ -1045,13 +1360,6 @@ from_check() {
         *) ok_secret "$2" ;;
     esac
 }
-# env_line NAME VALUE: the line for .env, quoted as write_env quotes.
-env_line() {
-    case "$2" in
-        *[!A-Za-z0-9_@%+=:,./-]*) printf "%s='%s'\n" "$1" "$2" ;;
-        *) printf '%s=%s\n' "$1" "$2" ;;
-    esac
-}
 
 # The answers, once the parts on this host are known: each becomes the value
 # offered (in place of the current .env's), unless the command line gives
@@ -1128,25 +1436,53 @@ if has_cli COMPOSE_PROFILES; then
     ok_profiles "$(cli COMPOSE_PROFILES)" || die "COMPOSE_PROFILES: $problem"
     put COMPOSE_PROFILES "$(sort_parts "$(cli COMPOSE_PROFILES)")"
 else
-    _current=$all_parts
+    # A host that joins: one more mail server and filter, unless .env says
+    # otherwise; one that takes over: all but Maia's own database.
+    case "$begin" in
+        join) _current=mx,scan ;;
+        takeover) _current=mx,scan,web,cron ;;
+        *) _current=$all_parts ;;
+    esac
     if has_old COMPOSE_PROFILES && ok_profiles "$(old COMPOSE_PROFILES)"; then
         _current=$(sort_parts "$(old COMPOSE_PROFILES)")
     fi
     if [ "$mode" = none ]; then
         put COMPOSE_PROFILES "$_current"
+    elif [ "$begin" = join ]; then
+        case "$_current" in
+            mx,scan) _layout=mxscan ;;
+            mx | scan | web) _layout=$_current ;;
+            *) _layout=pick ;;
+        esac
+        _layout=$(ui_menu "What runs on this host" "This host joins a Maia that works already. It can take mail as one more mail server (with an MX record of its own), filter mail for the mail servers, or serve the web interface. The database stays where it is, and the maintenance scripts run on one host only: the one that shares the settings." "$_layout" \
+            mxscan "Mail server and filter: one more MX" \
+            scan "Mail filter only, for mail servers on other hosts" \
+            mx "Mail server only; its filter is on another host" \
+            web "Web interface only" \
+            pick "Let me choose the parts") || leave
     else
         case "$_current" in
             "$all_parts") _layout=all ;;
             mx,scan,web,cron) _layout=own ;;
             *) _layout=pick ;;
         esac
-        _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts." "$_layout" \
-            all "Everything, on this one host" \
-            own "Everything but the database; I have a database server" \
-            pick "Let me choose the parts (one host of several, or another mix)") || leave
+        if [ "$begin" = takeover ]; then
+            _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts. Taking over, the earlier Maia's database stays on its server." "$_layout" \
+                own "Everything but the database" \
+                pick "Let me choose the parts (one host of several)") || leave
+        else
+            _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts." "$_layout" \
+                all "Everything, on this one host" \
+                own "Everything but the database; I have a database server" \
+                pick "Let me choose the parts (one host of several, or another mix)") || leave
+        fi
+    fi
+    if [ "$mode" != none ]; then
         case "$_layout" in
             all) put COMPOSE_PROFILES "$all_parts" ;;
             own) put COMPOSE_PROFILES mx,scan,web,cron ;;
+            mxscan) put COMPOSE_PROFILES mx,scan ;;
+            mx | scan | web) put COMPOSE_PROFILES "$_layout" ;;
             pick)
                 while :; do
                     if [ "$mode" = menus ]; then
@@ -1193,6 +1529,17 @@ new_password() {
 }
 generated_password=0
 db_in_use=0
+# The database on another server. Asked again, the answers before are offered.
+ask_database() {
+    choose MAIA_DB_TYPE mysql "Your database server" "Which kind of database server will Maia use? It runs somewhere else: on another Maia host, or it is a server you already have." \
+        mysql "MariaDB or MySQL (also: Maia's own database container on another host)" \
+        pgsql "PostgreSQL"
+    ask MAIA_DB_HOST ok_host "" "Database server" "The name or address of the database server."
+    settle MAIA_DB_PORT ok_port_or_empty ""
+    ask MAIA_DB_NAME ok_db_word maia "Database name" "The name of Maia's database on that server."
+    ask MAIA_DB_USER ok_db_word maia "Database account" "The account Maia logs in to the database with."
+    ask MAIA_DB_PASSWORD ok_secret_needed "" "Database password" "The password of that account. With Maia's own database container on another host, it is MAIA_DB_PASSWORD in that host's .env." secret
+}
 if here database; then
     # Maia's own database container: nothing to ask. The password is made up
     # once and then kept.
@@ -1207,14 +1554,7 @@ if here database; then
         generated_password=1
     fi
 else
-    choose MAIA_DB_TYPE mysql "Your database server" "Which kind of database server will Maia use? It runs somewhere else: on another Maia host, or it is a server you already have." \
-        mysql "MariaDB or MySQL (also: Maia's own database container on another host)" \
-        pgsql "PostgreSQL"
-    ask MAIA_DB_HOST ok_host "" "Database server" "The name or address of the database server."
-    settle MAIA_DB_PORT ok_port_or_empty ""
-    ask MAIA_DB_NAME ok_db_word maia "Database name" "The name of Maia's database on that server."
-    ask MAIA_DB_USER ok_db_word maia "Database account" "The account Maia logs in to the database with."
-    ask MAIA_DB_PASSWORD ok_secret_needed "" "Database password" "The password of that account. With Maia's own database container on another host, it is MAIA_DB_PASSWORD in that host's .env." secret
+    ask_database
     # Whether Maia uses that database already. It changes only what comes
     # next (a new database is set up, and its administrator made; one in use
     # has both), and is not written to .env.
@@ -1233,6 +1573,162 @@ else
             fi
             ;;
     esac
+fi
+
+# --------------------------------------------------------------------------
+# Joining: what the other hosts share, from the database
+# --------------------------------------------------------------------------
+# maia-share fetches it, in the image of the filter where it runs here, else
+# in maia-cron's, built now for that (nothing else is written before the
+# last question). It writes into join_out: info, env (NAME<TAB>value),
+# files.list (MODE<TAB>path) and files/. The settings this tool asks about
+# become the answers offered; the others are lines of yours in .env.
+join_pass="" join_host="" join_published="" join_answers="" join_extras="" join_skipped=""
+join_value() { printf '%s\n' "$join_report" | sed -n "s/^share $1=//p" | head -n 1; }
+join_ask_passphrase() {
+    if [ -n "$passphrase_file" ]; then
+        join_pass=$(read_passphrase "$passphrase_file") || exit 1
+        return 0
+    fi
+    [ "$mode" = none ] && die "--join with --yes needs the passphrase: --passphrase-file FILE"
+    while :; do
+        join_pass=$(ui_input "The passphrase" "The passphrase the settings are shared under: maia-setup --share showed it on the host that runs maia-cron, which keeps it in $default_dir/keys/maia-share.conf (or in its MAIA_DIR)." "" secret) || leave
+        ok_passphrase "$join_pass" && return 0
+        ui_note "That passphrase cannot be used" "$problem"
+    done
+}
+# join_image: the image maia-share runs in, and what it is built as.
+join_build() {
+    if here scan; then join_service=maia-scan; else join_service=maia-cron; fi
+    _image_name=MAIA_$(printf '%s' "${join_service#maia-}" | tr '[:lower:]' '[:upper:]')_IMAGE
+    join_image=$(cli "$_image_name")
+    [ -n "$join_image" ] || join_image=$(old "$_image_name")
+    [ -n "$join_image" ] || join_image=$join_service
+    _files=compose.yaml
+    _release=""
+    if [ "$freebsd" = 1 ]; then
+        _files="$_files:compose.freebsd.yaml"
+        # The host's own release, as below, if it is a 15.x one; else 15.1's.
+        _release=$(cli MAIA_FREEBSD_RELEASE)
+        [ -n "$_release" ] || _release=$(printf '%s' "${MAIA_SETUP_FREEBSD_RELEASE:-$(uname -r)}" | sed -n 's/^\(15\.[0-9][0-9]*\)-RELEASE.*$/\1/p')
+    fi
+    say ""
+    say "To fetch what the other hosts share, setup builds the image of $join_service now:"
+    say "  $compose_cmd build $join_service"
+    # Only the build: the database's settings are needed for Compose to read
+    # its file, not by the build.
+    # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+    if ! ( cd "$dir" && COMPOSE_FILE=$_files COMPOSE_PROFILES=${join_service#maia-} \
+            MAIA_DB_PASSWORD=$(get MAIA_DB_PASSWORD) MAIA_FREEBSD_RELEASE=$_release \
+            $compose_cmd build "$join_service" ) >&2; then
+        die "$compose_cmd build $join_service did not finish (above). Nothing was written."
+    fi
+}
+join_run() {
+    [ -n "$join_out" ] && rm -rf "$join_out"
+    join_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-join.XXXXXX") || die "could not make a temporary folder"
+    trap cleanup_all EXIT
+    trap 'exit 1' HUP INT TERM
+    _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+    say ""
+    say "Fetching what is shared: maia-share, in $join_image"
+    join_report=$(printf '%s\n' "$join_pass" | (
+        cd "$dir" && MAIA_DB_TYPE=$(get MAIA_DB_TYPE) MAIA_DB_HOST=$(get MAIA_DB_HOST) MAIA_DB_PORT=$(get MAIA_DB_PORT) \
+            MAIA_DB_NAME=$(get MAIA_DB_NAME) MAIA_DB_USER=$(get MAIA_DB_USER) MAIA_DB_PASSWORD=$(get MAIA_DB_PASSWORD) \
+            "$engine_cmd" run --rm -i --entrypoint maia-share \
+                -e MAIA_DB_TYPE -e MAIA_DB_HOST -e MAIA_DB_PORT -e MAIA_DB_NAME -e MAIA_DB_USER -e MAIA_DB_PASSWORD \
+                -v "$join_out:/share-out" "$join_image" \
+                fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report ) 2>"$_err")
+    join_status=$?
+    join_messages=$(tail -n 8 "$_err")
+    rm -f "$_err"
+}
+join_fetch() {
+    join_ask_passphrase
+    join_build
+    while :; do
+        join_run
+        case "$(join_value status)" in
+            opened) break ;;
+            none)
+                _text="Nothing is shared in that database ($(join_value where)) yet. On the host that runs maia-cron, switch sharing on:
+  ./maia-setup --share
+It shows the passphrase to give here."
+                [ "$mode" = none ] && { say ""; show_text "$_text"; die "nothing is shared in that database yet"; }
+                _how=$(ui_menu "Nothing is shared yet" "$_text" again \
+                    again "Look again (maia-setup --share has run)" \
+                    stop "Stop here; nothing is written") || leave
+                [ "$_how" = again ] || leave
+                ;;
+            wrong-passphrase)
+                [ "$mode" = none ] && die "the passphrase does not open what is shared in $(join_value where) (published by $(join_value host_row))"
+                ui_note "The passphrase does not open it" "What is shared in that database, published by $(join_value host_row) at $(join_value published_row) (UTC), does not open with that passphrase. maia-setup --share on that host shows it, or sets a new one."
+                passphrase_file=""
+                join_ask_passphrase
+                ;;
+            unreachable)
+                _text="The database did not answer:
+  $(join_value error)"
+                [ "$mode" = none ] && { say ""; show_text "$_text"; die "the database did not answer"; }
+                _how=$(ui_menu "The database does not answer" "$_text" again \
+                    again "Answer the database questions again" \
+                    stop "Stop here; nothing is written") || leave
+                [ "$_how" = again ] || leave
+                for _n in MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_NAME MAIA_DB_USER MAIA_DB_PASSWORD; do
+                    eval "o_$_n=\$(get $_n)"
+                done
+                ask_database
+                ;;
+            *)
+                say ""
+                say "maia-share could not fetch what is shared (status $join_status${join_report:+, $(join_value status)}):"
+                [ -n "$(join_value error)" ] && show_text "$(join_value error)"
+                [ -n "$join_messages" ] && printf '%s\n' "$join_messages" >&2
+                die "nothing was written"
+                ;;
+        esac
+    done
+    join_host=$(sed -n 's/^host=//p' "$join_out/info" | head -n 1)
+    join_published=$(sed -n 's/^published=//p' "$join_out/info" | head -n 1)
+    say "  shared by $join_host, published $join_published: $(join_value settings) settings, $(join_value files) files"
+}
+join_apply() {
+    _lines=""
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _name=${_line%%"$tab"*}
+        _value=${_line#*"$tab"}
+        case "$_name" in
+            "" | *[!A-Za-z0-9_]*) continue ;;
+            MAIA_* | TZ) ;;
+            *) continue ;;
+        esac
+        if has_cli "$_name"; then
+            join_skipped="$join_skipped $_name"
+            continue
+        fi
+        if is_managed "$_name"; then
+            eval "o_$_name=\$_value"
+            join_answers="$join_answers $_name"
+        else
+            other_lines=$(printf '%s' "$other_lines" | grep -v "^$_name=")
+            [ -n "$other_lines" ] && other_lines="$other_lines$nl"
+            _lines="$_lines$(env_line "$_name" "$_value")$nl"
+            join_extras="$join_extras $_name"
+        fi
+    done <"$join_out/env"
+    if [ -n "$_lines" ]; then
+        other_lines="$other_lines# Shared by the other hosts (maia-setup --join, from $join_host).$nl$_lines"
+    fi
+    if [ "$mode" != none ]; then
+        _n=0; for _x in $join_answers; do _n=$((_n + 1)); done
+        _e=0; for _x in $join_extras; do _e=$((_e + 1)); done
+        _f=$(grep -c . "$join_out/files.list" 2>/dev/null || echo 0)
+        ui_note "What the other hosts share" "Published by $join_host at $join_published: answers to $_n of the questions that follow, which they now offer; $_e more settings, which go into .env as they are; and $_f files, of which those for the parts that run here go into your own folder once the last question is answered."
+    fi
+}
+if [ "$begin" = join ]; then
+    join_fetch
+    join_apply
 fi
 
 # The names SpamAssassin files its Bayes data and sender reputation under in
@@ -1527,6 +2023,9 @@ publish=0
 if here database && ! { here mx && here scan && here web && here cron; }; then publish=1; fi
 if here scan && ! here mx; then publish=1; fi
 if here mx && ! { here scan && here web; }; then publish=1; fi
+# This host shares its settings (maia-setup --share): the hosts that join
+# reach Maia's database here.
+if here database && [ -f "$share_conf" ]; then publish=1; fi
 # The ports compose.multihost.yaml publishes here, in words: one for each of
 # these services that runs on this host.
 open_ports=""
@@ -1669,6 +2168,9 @@ compose_files=compose.yaml
 # compose.freebsd.yaml: on FreeBSD, each image built from Containerfile.freebsd.
 [ "$freebsd" = 1 ] && compose_files="$compose_files:compose.freebsd.yaml"
 [ "$publish" = 1 ] && compose_files="$compose_files:compose.multihost.yaml"
+# compose.share.yaml: this host shares its settings (maia-setup --share), and
+# maia-cron reads the other parts' folders to publish them.
+here cron && [ -f "$share_conf" ] && compose_files="$compose_files:compose.share.yaml"
 # compose.dns.yaml, in your folder: the resolvers named for the filter and the
 # mail server. maia-setup writes it, and takes it out again when none are named.
 # Not on FreeBSD: there the filter and the mail server read MAIA_DNS_RESOLVERS
@@ -1683,7 +2185,7 @@ if has_cli COMPOSE_FILE; then _extra=$(cli COMPOSE_FILE); elif has_old COMPOSE_F
 _had_override=0
 for _f in $(printf '%s' "$_extra" | tr ':' ' '); do
     case "$_f" in
-        compose.yaml | compose.freebsd.yaml | compose.multihost.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
+        compose.yaml | compose.freebsd.yaml | compose.multihost.yaml | compose.share.yaml | compose.dns.yaml | */compose.dns.yaml) ;;
         compose.override.yaml) _had_override=1 ;;
         *) compose_files="$compose_files:$_f" ;;
     esac
@@ -1939,6 +2441,10 @@ if [ "$want_print" = 1 ]; then
         from_final
         LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v mode=report -v out="$from_out" -v from="$from_dir" >&2
     fi
+    if [ "$begin" = join ]; then
+        say "maia-setup: the files $join_host shares, which would go into $(get MAIA_DIR):"
+        sed "s/^[0-7]*$tab/  /" "$join_out/files.list" >&2
+    fi
     if [ "$was_loose" = 1 ]; then
         say "maia-setup: $env_file can be read by other accounts on this host."
         say "            Run maia-setup without --print to close it, or: chmod 600 $env_file"
@@ -1965,6 +2471,10 @@ part_names() {
 }
 summary() {
     echo "On this host: $(part_names)"
+    if [ "$begin" = join ]; then
+        echo "Joins the Maia whose settings $join_host shares (published $join_published);"
+        echo "its files for the parts here go into your own folder"
+    fi
     if [ "$freebsd" = 1 ]; then
         if [ -n "$(get MAIA_FREEBSD_RELEASE)" ]; then
             echo "Images: FreeBSD $(images_release), this host's release"
@@ -2434,6 +2944,60 @@ from_write() {
 [ -n "$from_dir" ] && from_write
 
 # --------------------------------------------------------------------------
+# Joining: the shared files, for the parts that run here, and the passphrase
+# --------------------------------------------------------------------------
+# A file of yours that is there already and differs stays as it is; the
+# shared one goes beside it, as .shared.
+join_placed="" join_beside="" join_left=""
+join_write() {
+    while IFS="$tab" read -r _mode _path || [ -n "$_path" ]; do
+        [ -n "$_path" ] || continue
+        case "$_path" in
+            spamassassin/* | scan/*) _for=scan ;;
+            templates/* | web/*) _for=web ;;
+            mx/*) _for=mx ;;
+            keys/*) _for=keys ;;
+            *) continue ;;
+        esac
+        case "$_for" in
+            keys) { here scan || here web; } || { join_left="$join_left $_path"; continue; } ;;
+            *) here "$_for" || { join_left="$join_left $_path"; continue; } ;;
+        esac
+        _target=$maia_dir/$_path
+        mkdir -p "$(dirname "$_target")" 2>/dev/null || { say "Could not create the folder of $_target"; continue; }
+        if [ -e "$_target" ]; then
+            if cmp -s "$join_out/files/$_path" "$_target"; then
+                join_placed="$join_placed $_path"
+                continue
+            fi
+            _target=$_target.shared
+            join_beside="$join_beside $_path"
+        else
+            join_placed="$join_placed $_path"
+        fi
+        if ! { cp "$join_out/files/$_path" "$_target.new.$$" && chmod "$_mode" "$_target.new.$$" && mv -f "$_target.new.$$" "$_target"; }; then
+            rm -f "$_target.new.$$"
+            say "Could not write $_target"
+        fi
+    done <"$join_out/files.list"
+    write_share_conf "$maia_dir/keys/maia-share.conf" "$join_pass" \
+        || say "Could not write $maia_dir/keys/maia-share.conf"
+    say ""
+    say "From the settings $join_host shares (published $join_published):"
+    _count() { _c=0; for _x in $1; do _c=$((_c + 1)); done; echo "$_c"; }
+    say "  answers offered: $(_count "$join_answers"); lines of yours added to .env: $(_count "$join_extras")"
+    [ -n "$join_skipped" ] && say "  given on the command line instead:$join_skipped"
+    say "  files placed in $maia_dir: $(_count "$join_placed")"
+    if [ -n "$join_beside" ]; then
+        say "  yours differ, so the shared ones are beside them, as .shared (compare, and keep what you want):"
+        for _p in $join_beside; do say "    $maia_dir/$_p.shared"; done
+    fi
+    [ -n "$join_left" ] && say "  for parts that do not run here, not placed: $(_count "$join_left")"
+    say "  the passphrase is kept in $maia_dir/keys/maia-share.conf, for root only"
+}
+[ "$begin" = join ] && join_write
+
+# --------------------------------------------------------------------------
 # FreeBSD: preparing the host, after .env is written and before anything
 # starts
 # --------------------------------------------------------------------------
@@ -2601,6 +3165,21 @@ The containers can start all the same; run it yourself later:
 Either an earlier setup stopped half-way, or it is the database of a much older Maia."
             ;;
     esac
+
+    # --- hosts of these containers share their settings in it already
+    if [ "$(db_value shared)" = yes ] && [ "$begin" != join ] && [ ! -f "$share_conf" ]; then
+        _text="Maia's hosts of these containers share their settings in this database already (maia-setup --share): a host added to them joins them, and takes their settings and files from it.
+
+  cd $dir && ./maia-setup --join
+
+asks for the database and the passphrase, and starts from what they share. This setup goes on without them."
+        if [ "$(db_ask "This database is shared" "$_text" stop \
+                stop "Stop here; I will join with maia-setup --join" \
+                on "Go on without what they share")" != on ]; then
+            [ "$mode" = none ] && show_text "$_text"
+            db_stop "The database is shared by Maia's hosts of these containers: maia-setup --join adds this host to them."
+        fi
+    fi
 
     # --- the layout
     _layout=keep
@@ -2928,7 +3507,33 @@ fi
         echo "     cd $dir && $compose_cmd up -d --build"
         _n=$((_n + 1))
     fi
-    if [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then
+    if [ "$begin" = join ]; then
+        # One more host of a Maia that works: what the others need of it.
+        _me=$(get MAIA_INTERNAL_ADDRESS)
+        echo "  $_n. For this host to work with the others${_me:+ ($_me)}:"
+        echo "     - the database server lets it in: its firewall, and for the account"
+        if [ "$(get MAIA_DB_TYPE)" = pgsql ]; then
+            echo "       a line in pg_hba.conf for this host;"
+        else
+            echo "       a host part ('maia'@'%' or this host's address) that matches it;"
+        fi
+        if here mx && ! here scan; then
+            echo "     - the filter's host ($(get MAIA_SCAN_HOST)) lets this mail server in:"
+            echo "       this host's address in MAIA_TRUSTED_HOSTS in its .env;"
+        fi
+        if here scan && ! here mx; then
+            echo "     - the mail servers that use this filter name it (MAIA_SCAN_HOST in"
+            echo "       their .env), and are named in MAIA_TRUSTED_HOSTS here;"
+        fi
+        if here mx; then
+            echo "     - an MX record for $(get MAIA_MX_HOSTNAME), and the mail server mail"
+            echo "       goes on to ($(get MAIA_DELIVER_HOST)) takes mail from this host;"
+        fi
+        echo "     - then send a test message through it, and find it in the web interface."
+        echo "     The settings and files came from $join_host, which shares them; change"
+        echo "     them there."
+        _n=$((_n + 1))
+    elif [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then
         # Moving over from an earlier installation that used this database.
         echo "  $_n. If this takes over from a Maia installed before, which used this"
         echo "     database:"

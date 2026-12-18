@@ -20,6 +20,16 @@
 #   DB_BACKUP_STATUS, DB_UPGRADE_STATUS, DB_MIGRATE_STATUS, DB_INIT_STATUS
 #                     exit status of --backup, --upgrade-layout,
 #                     --migrate-names and of maia-db-init
+# and for maia-share, which maia-setup --join runs with "docker run" and
+# --share with "docker compose run":
+#   SHARE_FIXTURE     a folder as "maia-share fetch" writes it (info, env,
+#                     files.list, files/), copied to the folder it is given
+#   SHARE_PASSPHRASE  the passphrase that opens it (else "correct horse
+#                     battery"); SHARE_STATE none or unreachable: nothing
+#                     shared, no database
+#   SHARE_PUBLISH     what publishing ends in: published (the default) or
+#                     no-table
+#   CRON_RUNNING=1    "docker compose ps -q maia-cron" finds it running
 : "${stub:?the folder for the stand-ins}"
 mkdir -p "$stub"
 cat >"$stub/docker" <<'STUB'
@@ -44,6 +54,44 @@ case "$*" in
     "compose run "*"maia-db-check --upgrade-layout") exit "${DB_UPGRADE_STATUS:-0}" ;;
     "compose run "*"maia-db-check --migrate-names "*) exit "${DB_MIGRATE_STATUS:-0}" ;;
     "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
+    "run "*"--entrypoint maia-share "*" fetch "*)
+        out="" prev=""
+        for a in "$@"; do
+            [ "$prev" = -v ] && out=${a%%:*}
+            prev=$a
+        done
+        IFS= read -r pass || pass=""
+        echo "share where=maia@db.example.net:3306/maia"
+        case "${SHARE_STATE:-}" in
+            none) echo "share status=none"; echo "share error=nothing is shared (stand-in)"; exit 4 ;;
+            unreachable) echo "share status=unreachable"; echo "share error=could not connect (stand-in)"; exit 3 ;;
+        esac
+        echo "share published_row=2026-12-17 21:00:00"
+        echo "share host_row=cron1.example.net"
+        if [ "$pass" != "${SHARE_PASSPHRASE:-correct horse battery}" ]; then
+            echo "share status=wrong-passphrase"
+            exit 5
+        fi
+        cp -R "${SHARE_FIXTURE:?}/." "$out/"
+        echo "share status=opened"
+        echo "share published=$(sed -n 's/^published=//p' "$out/info")"
+        echo "share host=$(sed -n 's/^host=//p' "$out/info")"
+        echo "share settings=$(grep -c . "$out/env")"
+        echo "share files=$(grep -c . "$out/files.list")"
+        exit 0 ;;
+    "compose run "*"--entrypoint maia-share maia-cron publish"*)
+        echo "share where=maia@db.example.net:3306/maia"
+        case "${SHARE_PUBLISH:-published}" in
+            no-table)
+                echo "share sql=CREATE TABLE maia_docker_shared (name VARCHAR(32) NOT NULL PRIMARY KEY)"
+                echo "share sql=GRANT SELECT, INSERT, UPDATE, DELETE ON maia_docker_shared TO 'maia'"
+                echo "share status=no-table"
+                exit 6 ;;
+        esac
+        printf '%s\n' "share status=published" "share published=2026-12-17T21:00:00Z" "share host=cron1.example.net" \
+            "share settings=12" "share files=3"
+        exit 0 ;;
+    "compose ps -q maia-cron") [ "${CRON_RUNNING:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
 esac
 exit 0
 STUB

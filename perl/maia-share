@@ -1,0 +1,516 @@
+#!/usr/bin/perl
+# maia-share: the settings and files the hosts of one Maia share, kept in its
+# database, encrypted (README, "Adding a host").
+#
+# One host shares them: the one that runs maia-cron. maia-setup --share
+# switches it on there, with a passphrase it keeps in
+# /opt/maia/keys/maia-share.conf (/etc/maia/keys here); from then on maia-cron
+# publishes them at its start and each night. A new host joins with
+# maia-setup --join, which fetches them with the database and the passphrase.
+#
+#   maia-share publish [--if-enabled] [--take-over] [--report]
+#       Publishes what is shared, if it changed. --if-enabled: does nothing,
+#       quietly, when maia-share.conf is not there (sharing is off).
+#       --take-over: replaces what another host published, or what was
+#       published under another passphrase (maia-setup --share does).
+#   maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]
+#       Writes what is shared to DIR: info, env (NAME<TAB>value lines),
+#       files.list (MODE<TAB>path lines) and files/PATH. The passphrase is
+#       read from standard input, or from maia-share.conf.
+#   maia-share status [--report]
+#       Whether anything is shared, when and by which host; with
+#       maia-share.conf, whether its passphrase opens it.
+#   maia-share sql
+#       The SQL that makes the table, for a database account that may not.
+#   maia-share selftest
+#       Seals a bundle and opens it again, without a database (the image's
+#       build runs it).
+#
+# What is shared:
+#   - .env's settings, as this container was given them: MAIA_* and TZ, but
+#     not those of the database connection (MAIA_DB_*), nor those that belong
+#     to one host (its name, addresses, listening ports, memory, process
+#     count, images, MAIA_DIR, MAIA_FREEBSD_*); see %own below.
+#   - your files for the other parts: spamassassin/, templates/, scan/, web/
+#     and mx/ in /opt/maia, and the key of mail stored encrypted
+#     (MAIA_KEY_FILE). Not cron/ (one host runs maia-cron), nor tls/.
+#
+# How: in the table maia_docker_shared, one row ("bundle"). Its data is
+# "MAIASHR1", the PBKDF2 iteration count (4 bytes), a salt (16), an IV (12),
+# the GCM tag (16), then the payload (JSON, compressed), encrypted with
+# AES-256-GCM under a key PBKDF2-HMAC-SHA256 makes from the passphrase. The
+# header is authenticated too: a row changed by anyone without the
+# passphrase does not open. The row's other columns (when, which host) are
+# for "status" only; the payload has its own.
+#
+# Exit status: 0 done; 1 failed; 2 refused (another host's, or another
+# passphrase's: --take-over); 3 the database could not be reached; 4 nothing
+# is shared (no table, or no row); 5 the passphrase does not open it; 6 the
+# table could not be made (maia-share sql has what to run).
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value env_integer db_settings);
+use DBI;
+use Getopt::Long qw(GetOptionsFromArray);
+use POSIX qw(strftime);
+use JSON::PP;
+use MIME::Base64 qw(encode_base64 decode_base64);
+use Compress::Zlib qw(compress uncompress);
+use Crypt::KeyDerivation qw(pbkdf2);
+use Crypt::AuthEnc::GCM qw(gcm_encrypt_authenticate gcm_decrypt_verify);
+use Crypt::PRNG qw(random_bytes);
+use File::Find ();
+use File::Path qw(make_path);
+
+$| = 1;
+
+my $etc        = env_value('MAIA_ETC_DIR', '/etc/maia');
+my $conf_file  = "$etc/keys/maia-share.conf";
+my $given_file = '/run/maia-share/env';
+my $table      = 'maia_docker_shared';
+my $magic      = 'MAIASHR1';
+our $iterations = 600_000;
+my $max_bytes  = 16 * 1048576;     # the row; a server's max_allowed_packet may be 16 MB
+my $min_pass   = 12;
+
+# Settings that belong to one host, and are not shared.
+my @own = (
+    qr/^MAIA_DB_/,                  # the connection: asked on each host
+    qr/^MAIA_DIR$/,
+    qr/^MAIA_MX_(?:HOSTNAME|LISTEN|TLS_DIR)$/,
+    qr/^MAIA_(?:INTERNAL_ADDRESS|TRUSTED_HOSTS|NETWORK_SUBNET)$/,
+    qr/^MAIA_SCAN_(?:PROCESSES|MEMORY|TASK_MEMORY|RESTART_AT)$/,
+    qr/^MAIA_WEB_(?:LISTEN|HTTPS_LISTEN)$/,
+    qr/^MAIA_FREEBSD_/,
+    qr/^MAIA_\w*_IMAGE$/,
+    qr/^MAIA_START_FILTERING$/,
+    qr/^MAIA_(?:SHARE|SETUP|ETC_DIR|LIB_DIR|LOG_PIPE)/,
+);
+
+# The folders shared, as /opt/maia/NAME, and where this container has them.
+my @folders = (
+    [ spamassassin => "$etc/spamassassin" ],
+    [ templates    => "$etc/templates" ],
+    [ scan         => "$etc/shared/scan" ],
+    [ web          => "$etc/shared/web" ],
+    [ mx           => "$etc/shared/mx" ],
+);
+my $path_ok = qr{^(?:spamassassin|templates|scan|web|mx|keys)/(?:[A-Za-z0-9_+@][A-Za-z0-9._+@-]*/)*[A-Za-z0-9_+@][A-Za-z0-9._+@-]*\z};
+
+my %opt;
+my $command = shift @ARGV // '';
+GetOptionsFromArray(\@ARGV, \%opt,
+    'if-enabled', 'take-over', 'report', 'out=s', 'owner=s', 'passphrase-stdin', 'help|h')
+    or usage(1);
+usage(0) if $opt{help} || $command eq 'help';
+usage(1) if @ARGV || $command !~ /^(?:publish|fetch|status|sql|selftest)\z/;
+usage(1) if $command eq 'fetch' && !defined $opt{out};
+
+sub usage {
+    my ($status) = @_;
+    my $text = "usage: maia-share publish [--if-enabled] [--take-over] [--report]\n"
+             . "       maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]\n"
+             . "       maia-share status [--report]\n"
+             . "       maia-share sql\n"
+             . "       maia-share selftest\n";
+    if ($status) { print STDERR $text; } else { print $text; }
+    exit $status;
+}
+
+sub say_log { print STDERR "maia-share: @_\n"; }
+sub one_line { my ($s) = @_; $s //= ''; $s =~ s/\s*\n\s*/ /g; $s =~ s/\s+\z//; return $s; }
+sub report { print "share $_[0]=" . one_line($_[1]) . "\n" if $opt{report}; }
+
+# stop STATUS, WHAT, TEXT: the end, with a report line and a message.
+sub stop {
+    my ($status, $what, $text) = @_;
+    report('status', $what);
+    report('error', $text) if defined $text;
+    say_log($text) if defined $text && !$opt{report};
+    exit $status;
+}
+
+# --- the settings this container was given ---------------------------------------
+# maia-cron's entrypoint keeps them as .env gave them, before it fills in
+# defaults (/run/maia-share/env, for root only): the shared settings are
+# those, and a job started by cron, without the container's environment,
+# finds the database with them. Without that file: the environment.
+sub given_env {
+    my %given;
+    if (open(my $fh, '<', $given_file)) {
+        local $/;
+        my @parts = split /\0/, <$fh>, -1;
+        close($fh);
+        pop @parts if @parts % 2;
+        %given = @parts;
+    } else {
+        %given = map { $_ => $ENV{$_} } grep { /^(?:MAIA_\w+|TZ)\z/ } keys %ENV;
+    }
+    return \%given;
+}
+my $given = given_env();
+$ENV{$_} = $given->{$_} for grep { /^MAIA_DB_/ || !defined $ENV{$_} } keys %$given;
+
+# --- the passphrase, and this host's name ---------------------------------------------
+sub read_conf {
+    my %conf;
+    open(my $fh, '<', $conf_file) or return undef;
+    while (my $line = <$fh>) {
+        next if $line =~ /^\s*(?:#|$)/;
+        $line =~ s/\r?\n\z//;
+        $conf{$1} = $2 if $line =~ /^([a-z]+)=(.*)\z/;
+    }
+    close($fh);
+    return \%conf;
+}
+
+sub check_passphrase {
+    my ($p) = @_;
+    stop(1, 'error', "the passphrase is shorter than $min_pass characters")
+        if !defined $p || length($p) < $min_pass;
+}
+
+# --- the bundle ------------------------------------------------------------------
+sub derive {
+    my ($pass, $salt, $iter) = @_;
+    return pbkdf2($pass, $salt, $iter, 'SHA256', 32);
+}
+
+sub seal {
+    my ($pass, $payload) = @_;
+    my $salt   = random_bytes(16);
+    my $iv     = random_bytes(12);
+    my $header = $magic . pack('N', $iterations) . $salt;
+    my ($ct, $tag) = gcm_encrypt_authenticate('AES', derive($pass, $salt, $iterations), $iv, $header, compress($payload, 9));
+    return $header . $iv . $tag . $ct;
+}
+
+# open_bundle PASS, DATA: the payload as a hash reference; undef where the
+# passphrase does not open it (or the data was changed).
+sub open_bundle {
+    my ($pass, $data) = @_;
+    return undef if !defined $data || length($data) < 56 || substr($data, 0, 8) ne $magic;
+    my $iter = unpack('N', substr($data, 8, 4));
+    return undef if $iter < 10_000 || $iter > 50_000_000;
+    # Each part copied first: CryptX (0.080, at least) does not read a
+    # substr() handed to it straight.
+    my $header = substr($data, 0, 28);
+    my $salt   = substr($data, 12, 16);
+    my $iv     = substr($data, 28, 12);
+    my $tag    = substr($data, 40, 16);
+    my $ct     = substr($data, 56);
+    my $plain = gcm_decrypt_verify('AES', derive($pass, $salt, $iter), $iv, $header, $ct, $tag);
+    return undef unless defined $plain;
+    my $json = uncompress($plain);
+    return undef unless defined $json;
+    my $payload = eval { json()->decode($json) };
+    return (ref $payload eq 'HASH' && ($payload->{format} // 0) == 1) ? $payload : undef;
+}
+
+sub json { return JSON::PP->new->canonical(1)->latin1(1); }
+
+if ($command eq 'selftest') {
+    my $payload = json()->encode({ format => 1, env => { TZ => "Europe/Berlin" },
+        files => [ { path => 'keys/k', mode => '0600', data => encode_base64("\0\xff key", '') } ] });
+    local $iterations = 10_000;
+    my $sealed = seal('a passphrase for the test', $payload);
+    my $back = open_bundle('a passphrase for the test', $sealed);
+    die "maia-share: a sealed bundle does not open again\n"
+        unless $back && json()->encode($back) eq $payload;
+    die "maia-share: a sealed bundle opens with another passphrase\n"
+        if open_bundle('another passphrase, wrong', $sealed);
+    substr($sealed, 20, 1) ^= "\x01";
+    die "maia-share: a changed bundle opens\n" if open_bundle('a passphrase for the test', $sealed);
+    print "maia-share: sealing and opening work\n";
+    exit 0;
+}
+
+# --- the database -------------------------------------------------------------
+my $db       = db_settings();
+my $is_mysql = $db->{type} eq 'mysql';
+my $where    = "$db->{user}\@$db->{host}:$db->{port}/$db->{name}";
+
+sub create_sql {
+    my $user = $db->{user};
+    if ($is_mysql) {
+        return ("CREATE TABLE $table (name VARCHAR(32) NOT NULL PRIMARY KEY, "
+              . "published DATETIME NOT NULL, host VARCHAR(255) NOT NULL, data LONGBLOB NOT NULL)",
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON $table TO '$user'");
+    }
+    return ("CREATE TABLE $table (name VARCHAR(32) NOT NULL PRIMARY KEY, "
+          . "published TIMESTAMP NOT NULL, host VARCHAR(255) NOT NULL, data BYTEA NOT NULL)",
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON $table TO \"$user\"");
+}
+
+if ($command eq 'sql') {
+    my @sql = create_sql();
+    print "-- In Maia's database ($where), as an account that may make tables:\n";
+    print "$_;\n" for @sql;
+    exit 0;
+}
+
+sub connect_db {
+    my $wait     = env_integer('MAIA_DB_WAIT', 20);
+    my $deadline = time + $wait;
+    while (1) {
+        my $dbh = DBI->connect($db->{dsn}, $db->{user}, $db->{password},
+                               { PrintError => 0, RaiseError => 0, AutoCommit => 1 });
+        return $dbh if $dbh;
+        return (undef, $DBI::errstr) if time >= $deadline;
+        sleep 2;
+    }
+}
+
+# Sharing off: nothing to do, and the database is not even asked.
+my $conf;
+if ($command eq 'publish') {
+    $conf = read_conf();
+    if (!$conf) {
+        exit 0 if $opt{'if-enabled'};
+        stop(1, 'off', "sharing is off: there is no $conf_file (maia-setup --share)");
+    }
+    check_passphrase($conf->{passphrase});
+}
+
+my ($dbh, $connect_error) = connect_db();
+if (!$dbh) {
+    report('where', $where);
+    stop(3, 'unreachable', "could not connect to the database $where: " . one_line($connect_error));
+}
+$dbh->{RaiseError} = 1;
+report('where', $where);
+
+sub table_there {
+    my $rows = $dbh->selectcol_arrayref(
+        $is_mysql
+            ? "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?"
+            : "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = ANY (current_schemas(false)) AND tablename = ?",
+        undef, $table);
+    return scalar @$rows;
+}
+
+# The row: (published, host, data), or nothing.
+sub read_row {
+    return () unless table_there();
+    my $row = $dbh->selectrow_arrayref("SELECT published, host, data FROM $table WHERE name = 'bundle'");
+    return $row ? @$row : ();
+}
+
+# What is shared here now: { env => {...}, files => [ { path, mode, data } ] }.
+sub collect {
+    my %env;
+    for my $name (sort keys %$given) {
+        next if grep { $name =~ $_ } @own;
+        my $value = $given->{$name};
+        next unless defined $value;
+        if ($value =~ /[\r\n]/) {
+            say_log("$name is not shared: its value has a line break");
+            next;
+        }
+        $env{$name} = $value;
+    }
+    my @files;
+    my $total = 0;
+    my $add = sub {
+        my ($path, $file) = @_;
+        if ($path !~ $path_ok || $path =~ m{(?:^|/)\.\.?(?:/|\z)}) {
+            say_log("not shared: $path (a name these hosts do not share files by)");
+            return;
+        }
+        open(my $fh, '<:raw', $file) or do { say_log("not shared: $path: $!"); return; };
+        local $/;
+        my $data = <$fh> // '';
+        close($fh);
+        $total += length $data;
+        push @files, { path => $path, mode => sprintf('%04o', (stat $file)[2] & 07777), data => encode_base64($data, '') };
+    };
+    for my $f (@folders) {
+        my ($name, $dir) = @$f;
+        next unless -d $dir;
+        my @found;
+        File::Find::find({ no_chdir => 1, wanted => sub {
+            return if $File::Find::name eq $dir;
+            my $rel = substr($File::Find::name, length($dir) + 1);
+            my $base = $_; $base =~ s{.*/}{};
+            # Hidden files and folders, editors' copies: not shared.
+            if ($base =~ /^\./ || $base =~ /~\z/) {
+                $File::Find::prune = 1 if -d $File::Find::name;
+                return;
+            }
+            push @found, $rel if -f $File::Find::name && !-l $File::Find::name;
+        } }, $dir);
+        $add->("$name/$_", "$dir/$_") for sort @found;
+    }
+    # The key of mail stored encrypted: the file MAIA_KEY_FILE names, if it
+    # is one of /opt/maia/keys (never maia-share.conf).
+    my $key = $env{MAIA_KEY_FILE};
+    if (defined $key && $key =~ m{^\Q$etc\E/keys/([A-Za-z0-9._+@-]+)\z} && $1 ne 'maia-share.conf') {
+        my $name = $1;
+        if (-f "$etc/keys/$name") { $add->("keys/$name", "$etc/keys/$name"); }
+        else { say_log("MAIA_KEY_FILE names $key, which is not there: the key is not shared"); }
+    }
+    stop(1, 'too-big', sprintf("your files come to %.1f MB; at most %d MB are shared", $total / 1048576, $max_bytes / 1048576 * 4))
+        if $total > 4 * $max_bytes;
+    return { env => \%env, files => \@files };
+}
+
+# --- publish ------------------------------------------------------------------------
+if ($command eq 'publish') {
+    my $host = $conf->{host} // 'unknown';
+    my $now  = { %{ collect() }, format => 1, host => $host };
+    my ($old_when, $old_host, $old_data) = read_row();
+    if (defined $old_data) {
+        my $old = open_bundle($conf->{passphrase}, $old_data);
+        if (!$old) {
+            stop(2, 'other-passphrase', "what is shared in $where was published under another passphrase"
+                . " (by $old_host, $old_when). Run maia-setup --share on the host that runs maia-cron to share under this one.")
+                unless $opt{'take-over'};
+        } elsif (($old->{host} // '') ne $host) {
+            stop(2, 'other-host', "what is shared in $where was published by another host, $old->{host},"
+                . " at $old->{published}: only one host shares, the one that runs maia-cron."
+                . " If this host took over from it, run maia-setup --share here.")
+                unless $opt{'take-over'};
+        } else {
+            my %was = %$old;
+            delete $was{published};
+            if (json()->encode(\%was) eq json()->encode($now)) {
+                report('status', 'unchanged');
+                report('published', $old->{published});
+                report('settings', scalar keys %{ $now->{env} });
+                report('files', scalar @{ $now->{files} });
+                say_log("the shared settings are unchanged since $old->{published}") unless $opt{report};
+                exit 0;
+            }
+        }
+    }
+    my $when = strftime('%Y-%m-%d %H:%M:%S', gmtime);
+    $now->{published} = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
+    my $data = seal($conf->{passphrase}, json()->encode($now));
+    stop(1, 'too-big', sprintf("the shared settings come to %.1f MB, more than the %d MB a row may hold",
+        length($data) / 1048576, $max_bytes / 1048576)) if length($data) > $max_bytes;
+
+    if (!table_there()) {
+        my ($create) = create_sql();
+        if (!eval { $dbh->do($create); 1 }) {
+            my $why = one_line($DBI::errstr // $@);
+            report('sql', $_) for create_sql();
+            stop(6, 'no-table', "the table $table could not be made in $where ($why). "
+                . "Run this once as an account that may make tables, then publish again:\n"
+                . join('', map { "  $_;\n" } create_sql()));
+        }
+        say_log("made the table $table in $where") unless $opt{report};
+    }
+    my $ok = eval {
+        $dbh->begin_work;
+        $dbh->do("DELETE FROM $table WHERE name = 'bundle'");
+        my $sth = $dbh->prepare("INSERT INTO $table (name, published, host, data) VALUES ('bundle', ?, ?, ?)");
+        $sth->bind_param(1, $when);
+        $sth->bind_param(2, substr($host, 0, 255));
+        if ($is_mysql) { $sth->bind_param(3, $data, DBI::SQL_BLOB()); }
+        else { $sth->bind_param(3, $data, { pg_type => DBD::Pg::PG_BYTEA() }); }
+        $sth->execute;
+        $dbh->commit;
+        1;
+    };
+    if (!$ok) {
+        my $why = one_line($DBI::errstr // $@);
+        eval { $dbh->rollback };
+        report('sql', $_) for (create_sql())[1];
+        stop(1, 'not-written', "could not write to $table in $where: $why");
+    }
+    report('status', 'published');
+    report('published', $now->{published});
+    report('host', $host);
+    report('settings', scalar keys %{ $now->{env} });
+    report('files', scalar @{ $now->{files} });
+    say_log(sprintf("published %d settings and %d files in %s", scalar keys %{ $now->{env} },
+        scalar @{ $now->{files} }, $where)) unless $opt{report};
+    exit 0;
+}
+
+# --- status, fetch -----------------------------------------------------------------
+my ($when, $host, $data) = read_row();
+if (!defined $data) {
+    stop(4, 'none', table_there()
+        ? "nothing is shared in $where yet"
+        : "nothing is shared in $where: it has no table $table (maia-setup --share, on the host that runs maia-cron)");
+}
+report('published_row', "$when");
+report('host_row', $host);
+
+my $pass;
+if ($opt{'passphrase-stdin'}) {
+    $pass = <STDIN>;
+    $pass = '' unless defined $pass;
+    $pass =~ s/\r?\n\z//;
+} else {
+    $conf = read_conf();
+    $pass = $conf->{passphrase} if $conf;
+}
+if (!defined $pass) {
+    if ($command eq 'status') {
+        report('status', 'shared');
+        print "Shared in $where by $host, at $when (UTC). Without $conf_file, not opened.\n" unless $opt{report};
+        exit 0;
+    }
+    stop(5, 'no-passphrase', "no passphrase: give it on standard input (--passphrase-stdin), or in $conf_file");
+}
+
+my $payload = open_bundle($pass, $data);
+stop(5, 'wrong-passphrase', "the passphrase does not open what is shared in $where (by $host, at $when UTC)")
+    unless $payload;
+my %env   = %{ $payload->{env} // {} };
+my @files = @{ $payload->{files} // [] };
+report('status', 'opened');
+report('published', $payload->{published});
+report('host', $payload->{host});
+report('settings', scalar keys %env);
+report('files', scalar @files);
+
+if ($command eq 'status') {
+    printf "Shared in %s by %s, at %s: %d settings, %d files.\n", $where, $payload->{host},
+        $payload->{published}, scalar keys %env, scalar @files unless $opt{report};
+    exit 0;
+}
+
+# fetch
+my ($uid, $gid) = (0, 0);
+if (defined $opt{owner}) {
+    stop(1, 'error', "--owner is UID:GID") unless $opt{owner} =~ /^(\d+):(\d+)\z/;
+    ($uid, $gid) = ($1, $2);
+}
+my $out = $opt{out};
+stop(1, 'error', "$out is not a folder") unless -d $out;
+umask(0077);
+sub put_file {
+    my ($path, $content, $mode) = @_;
+    open(my $fh, '>:raw', $path) or stop(1, 'error', "cannot write $path: $!");
+    print $fh $content;
+    close($fh) or stop(1, 'error', "cannot write $path: $!");
+    chmod($mode, $path);
+    chown($uid, $gid, $path) if defined $opt{owner};
+}
+for my $name (sort keys %env) {
+    stop(1, 'error', "a shared setting has an odd name or value: $name")
+        if $name !~ /^(?:MAIA_\w+|TZ)\z/ || $env{$name} =~ /[\r\n]/;
+}
+put_file("$out/info", "format=1\npublished=$payload->{published}\nhost=$payload->{host}\n", 0600);
+put_file("$out/env", join('', map { "$_\t$env{$_}\n" } sort keys %env), 0600);
+my $list = '';
+for my $f (@files) {
+    my $path = $f->{path} // '';
+    stop(1, 'error', "a shared file has a name these hosts do not use: $path")
+        if $path !~ $path_ok || $path =~ m{(?:^|/)\.\.?(?:/|\z)};
+    my $mode = oct($f->{mode} // '0644') & 0777;
+    my $dir = "$out/files/$path";
+    $dir =~ s{/[^/]+\z}{};
+    make_path($dir, { mode => 0700 });
+    put_file("$out/files/$path", decode_base64($f->{data} // ''), $mode);
+    $list .= sprintf("%04o\t%s\n", $mode, $path);
+}
+put_file("$out/files.list", $list, 0600);
+if (defined $opt{owner}) {
+    File::Find::find({ no_chdir => 1, wanted => sub { chown($uid, $gid, $File::Find::name) if -d $File::Find::name } }, $out);
+}
+exit 0;

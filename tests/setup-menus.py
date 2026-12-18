@@ -200,6 +200,7 @@ def main():
     first = [
         ("Maia Mailguard setup", ""),                       # the screen is up
         (OK, ENTER),                                    # the opening note
+        ("How this host begins", ENTER),                    # a new Maia
         ("What runs on this host", ENTER),                  # everything
         ("Name of this mail server", "mx.example.net" + ENTER),
         ("Your mail domain", ENTER),
@@ -317,7 +318,7 @@ def main():
     status, drawn, missing = drive([setup, "--dir", fresh, f"MAIA_DIR={fresh}/opt"], [
         ("Maia Mailguard setup", ""),
         (OK, ENTER),
-        ("What runs on this host", ESC),
+        ("How this host begins", ESC),
     ])
     if not missing and status == 1 and "Nothing was written" in drawn and not os.path.exists(os.path.join(fresh, ".env")) \
             and not os.path.exists(os.path.join(fresh, "opt")):
@@ -325,6 +326,70 @@ def main():
     else:
         fail(f"Esc at the first question: status {status}, missing screen: {missing}")
         print(drawn[-800:])
+
+    # --- 3b. joining a Maia that works -------------------------------------------
+    # What the stand-in for maia-share hands over: a setting asked about, one
+    # that is not, the time zone, and a file for the filter.
+    shared = os.path.join(work, "menus-shared")
+    shutil.rmtree(shared, ignore_errors=True)
+    os.makedirs(os.path.join(shared, "files", "spamassassin"))
+    with open(os.path.join(shared, "info"), "w") as handle:
+        handle.write("format=1\npublished=2026-12-17T21:00:00Z\nhost=cron1.example.net\n")
+    with open(os.path.join(shared, "env"), "w") as handle:
+        handle.write("MAIA_MAIL_DOMAIN\texample.net\nMAIA_DELIVER_HOST\tmail.example.net\nTZ\tEurope/Berlin\nMAIA_SA_CHANNELS\tkam\n")
+    with open(os.path.join(shared, "files", "spamassassin", "local.cf"), "w") as handle:
+        handle.write("score MAIA_SHARED_RULE 1.0\n")
+    with open(os.path.join(shared, "files.list"), "w") as handle:
+        handle.write("0644\tspamassassin/local.cf\n")
+    joined = os.path.join(work, "menus-join")
+    shutil.rmtree(joined, ignore_errors=True)
+    os.makedirs(joined)
+    for file in ("compose.yaml", "compose.multihost.yaml"):
+        shutil.copy(os.path.join(root, file), joined)
+    os.environ["SHARE_FIXTURE"] = shared
+    status, drawn, missing = drive([setup, "--dir", joined, f"MAIA_DIR={joined}/opt"], [
+        ("Maia Mailguard setup", ""),
+        (OK, ENTER),
+        ("How this host begins", DOWN + DOWN + ENTER),      # join
+        ("What runs on this host", ENTER),                  # one more MX: mail server and filter
+        ("Your database server", ENTER),
+        ("Database server", "db.example.net" + ENTER),
+        ("Database name", ENTER),
+        ("Database account", ENTER),
+        ("Database password", "dbpw" + ENTER),
+        ("The passphrase", "not the passphrase" + ENTER),
+        ("does not open", ENTER),                           # asked again
+        ("The passphrase", "correct horse battery" + ENTER),
+        ("What the other hosts share", ENTER),
+        ("Name of this mail server", "mx2.example.net" + ENTER),
+        ("Your mail domain", ENTER),                        # the one shared
+        ("Where filtered mail goes", ENTER),
+        ("Port on that server", ENTER),
+        ("DNS resolvers for the blocklists", ENTER),
+        ("Memory ceiling for the mail filter", ENTER),
+        ("Messages filtered at the same time", ENTER),
+        ("address for the other hosts", "192.0.2.2" + ENTER),
+        ("Who may connect", ENTER),
+        ("Keep Europe/Berlin", ENTER),                      # the time zone shared
+        ("Write these answers?", ENTER),
+        ("Build the images and start Maia now?", ENTER),
+    ], seconds=30)
+    del os.environ["SHARE_FIXTURE"]
+    got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
+    conf = os.path.join(joined, "opt", "keys", "maia-share.conf")
+    if missing:
+        fail(f"joining: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("COMPOSE_PROFILES") == "mx,scan" and got.get("MAIA_MAIL_DOMAIN") == "example.net" \
+            and got.get("MAIA_SA_CHANNELS") == "kam" and got.get("TZ") == "Europe/Berlin" \
+            and os.path.exists(os.path.join(joined, "opt", "spamassassin", "local.cf")) \
+            and os.path.exists(conf) and "passphrase=correct horse battery" in open(conf).read() \
+            and "Joins the Maia whose settings cron1.example.net shares" in drawn \
+            and "For this host to work with the others (192.0.2.2)" in drawn:
+        ok("joining through the menus: a wrong passphrase is asked again, the shared answers are offered, the file and the passphrase are kept")
+    else:
+        fail(f"joining through the menus: status {status}, .env {got}")
+        print(drawn[-1500:])
 
     # --- 4. an .env in the checkout, moved to the folder ---------------------------
     def host_with(name, checkout_env=None, folder_env=None):
