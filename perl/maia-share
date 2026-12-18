@@ -12,14 +12,25 @@
 #       Publishes what is shared, if it changed. --if-enabled: does nothing,
 #       quietly, when maia-share.conf is not there (sharing is off).
 #       --take-over: replaces what another host published, or what was
-#       published under another passphrase (maia-setup --share does).
+#       published under another passphrase (maia-setup --share does); with
+#       --old-passphrase-stdin, the list of hosts, sealed under the old one,
+#       is kept.
 #   maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]
 #       Writes what is shared to DIR: info, env (NAME<TAB>value lines),
-#       files.list (MODE<TAB>path lines) and files/PATH. The passphrase is
+#       files.list (MODE<TAB>path lines), files/PATH, and hosts (the list:
+#       NAME, ROLE, PARTS, ADDRESS, MX, SEEN, by tabs). The passphrase is
 #       read from standard input, or from maia-share.conf.
 #   maia-share status [--report]
 #       Whether anything is shared, when and by which host; with
 #       maia-share.conf, whether its passphrase opens it.
+#   maia-share register [--name NAME] [--parts P] [--address A] [--mx M]
+#       This host in the list of hosts, as one that joined (maia-setup --join
+#       and --sync); its name from maia-share.conf unless given.
+#   maia-share hosts
+#       The list: each host, what it is (shares, joined, shared before), its
+#       parts, its address for the others, and when it was last heard from.
+#   maia-share forget NAME
+#       A host taken out of the list.
 #   maia-share sql
 #       The SQL that makes the table, for a database account that may not.
 #   maia-share selftest
@@ -29,13 +40,15 @@
 # What is shared:
 #   - .env's settings, as this container was given them: MAIA_* and TZ, but
 #     not those of the database connection (MAIA_DB_*), nor those that belong
-#     to one host (its name, addresses, listening ports, memory, process
-#     count, images, MAIA_DIR, MAIA_FREEBSD_*); see %own below.
+#     to one host (its name, addresses, listening ports, the filter its mail
+#     server uses, memory, process count, images, MAIA_DIR, MAIA_FREEBSD_*);
+#     see @own below.
 #   - your files for the other parts: spamassassin/, templates/, scan/, web/
 #     and mx/ in /opt/maia, and the key of mail stored encrypted
 #     (MAIA_KEY_FILE). Not cron/ (one host runs maia-cron), nor tls/.
 #
-# How: in the table maia_docker_shared, one row ("bundle"). Its data is
+# How: in the table maia_docker_shared, the row "bundle" (and "hosts", the
+# list of hosts, sealed the same way). Its data is
 # "MAIASHR1", the PBKDF2 iteration count (4 bytes), a salt (16), an IV (12),
 # the GCM tag (16), then the payload (JSON, compressed), encrypted with
 # AES-256-GCM under a key PBKDF2-HMAC-SHA256 makes from the passphrase. The
@@ -80,7 +93,7 @@ my @own = (
     qr/^MAIA_DIR$/,
     qr/^MAIA_MX_(?:HOSTNAME|LISTEN|TLS_DIR)$/,
     qr/^MAIA_(?:INTERNAL_ADDRESS|TRUSTED_HOSTS|NETWORK_SUBNET)$/,
-    qr/^MAIA_SCAN_(?:PROCESSES|MEMORY|TASK_MEMORY|RESTART_AT)$/,
+    qr/^MAIA_SCAN_(?:HOST|PORT|PROCESSES|MEMORY|TASK_MEMORY|RESTART_AT)$/,
     qr/^MAIA_WEB_(?:LISTEN|HTTPS_LISTEN)$/,
     qr/^MAIA_FREEBSD_/,
     qr/^MAIA_\w*_IMAGE$/,
@@ -101,17 +114,23 @@ my $path_ok = qr{^(?:spamassassin|templates|scan|web|mx|keys)/(?:[A-Za-z0-9_+@][
 my %opt;
 my $command = shift @ARGV // '';
 GetOptionsFromArray(\@ARGV, \%opt,
-    'if-enabled', 'take-over', 'report', 'out=s', 'owner=s', 'passphrase-stdin', 'help|h')
+    'if-enabled', 'take-over', 'report', 'out=s', 'owner=s', 'passphrase-stdin', 'old-passphrase-stdin',
+    'name=s', 'parts=s', 'address=s', 'mx=s', 'help|h')
     or usage(1);
 usage(0) if $opt{help} || $command eq 'help';
-usage(1) if @ARGV || $command !~ /^(?:publish|fetch|status|sql|selftest)\z/;
+my $forget = $command eq 'forget' ? shift @ARGV : undef;
+usage(1) if @ARGV || $command !~ /^(?:publish|fetch|status|register|hosts|forget|sql|selftest)\z/;
 usage(1) if $command eq 'fetch' && !defined $opt{out};
+usage(1) if $command eq 'forget' && !defined $forget;
 
 sub usage {
     my ($status) = @_;
-    my $text = "usage: maia-share publish [--if-enabled] [--take-over] [--report]\n"
+    my $text = "usage: maia-share publish [--if-enabled] [--take-over [--old-passphrase-stdin]] [--report]\n"
              . "       maia-share fetch --out DIR [--owner UID:GID] [--passphrase-stdin] [--report]\n"
              . "       maia-share status [--report]\n"
+             . "       maia-share register [--name NAME] [--parts P] [--address A] [--mx M] [--passphrase-stdin] [--report]\n"
+             . "       maia-share hosts [--passphrase-stdin] [--report]\n"
+             . "       maia-share forget NAME [--passphrase-stdin] [--report]\n"
              . "       maia-share sql\n"
              . "       maia-share selftest\n";
     if ($status) { print STDERR $text; } else { print $text; }
@@ -145,7 +164,7 @@ sub given_env {
         pop @parts if @parts % 2;
         %given = @parts;
     } else {
-        %given = map { $_ => $ENV{$_} } grep { /^(?:MAIA_\w+|TZ)\z/ } keys %ENV;
+        %given = map { $_ => $ENV{$_} } grep { /^(?:MAIA_\w+|TZ|COMPOSE_PROFILES)\z/ } keys %ENV;
     }
     return \%given;
 }
@@ -290,7 +309,7 @@ sub table_there {
     return scalar @$rows;
 }
 
-# The row: (published, host, data), or nothing.
+# The row of what is shared: (published, host, data), or nothing.
 sub read_row {
     return () unless table_there();
     my $row = $dbh->selectrow_arrayref("SELECT published, host, data FROM $table WHERE name = 'bundle'");
@@ -301,6 +320,7 @@ sub read_row {
 sub collect {
     my %env;
     for my $name (sort keys %$given) {
+        next unless $name =~ /^(?:MAIA_\w+|TZ)\z/;
         next if grep { $name =~ $_ } @own;
         my $value = $given->{$name};
         next unless defined $value;
@@ -355,11 +375,100 @@ sub collect {
     return { env => \%env, files => \@files };
 }
 
+# --- rows -----------------------------------------------------------------------------
+# write_row NAME, HOST, DATA: in place of the row NAME, in the transaction
+# the caller has open (or one of its own).
+sub write_row {
+    my ($name, $host, $data) = @_;
+    $dbh->do("DELETE FROM $table WHERE name = ?", undef, $name);
+    my $sth = $dbh->prepare("INSERT INTO $table (name, published, host, data) VALUES (?, ?, ?, ?)");
+    $sth->bind_param(1, $name);
+    $sth->bind_param(2, strftime('%Y-%m-%d %H:%M:%S', gmtime));
+    $sth->bind_param(3, substr($host, 0, 255));
+    if ($is_mysql) { $sth->bind_param(4, $data, DBI::SQL_BLOB()); }
+    else { $sth->bind_param(4, $data, { pg_type => DBD::Pg::PG_BYTEA() }); }
+    $sth->execute;
+}
+
+sub read_line_stdin {
+    my $line = <STDIN>;
+    $line = '' unless defined $line;
+    $line =~ s/\r?\n\z//;
+    return $line;
+}
+
+# --- the hosts ----------------------------------------------------------------------
+my $conf_host;      # the host that writes the list (for the row's plain column)
+# The row "hosts", sealed under the same passphrase: each host's name, what
+# it is to the others (shares, joined, shared before), its parts, its address
+# for them, its mail server's name, and when it was last heard from.
+# update_hosts PASS, OLDPASS, CODE: CODE changes the list (a hash reference,
+# name => entry), in a transaction that holds the row; a list that does not
+# open with PASS (nor OLDPASS) starts anew. Returns the list, or undef with a
+# warning when it could not be written.
+sub update_hosts {
+    my ($pass, $old_pass, $code) = @_;
+    for my $attempt (1, 2) {
+        my $hosts;
+        my $ok = eval {
+            $dbh->begin_work;
+            my $row = $dbh->selectrow_arrayref("SELECT data FROM $table WHERE name = 'hosts' FOR UPDATE");
+            my $list;
+            if ($row) {
+                $list = open_bundle($pass, $row->[0]);
+                $list = open_bundle($old_pass, $row->[0]) if !$list && defined $old_pass;
+            }
+            $hosts = ($list && ref $list->{hosts} eq 'HASH') ? $list->{hosts} : {};
+            $code->($hosts);
+            write_row('hosts', $conf_host // 'unknown',
+                seal($pass, json()->encode({ format => 1, kind => 'hosts', hosts => $hosts })));
+            $dbh->commit;
+            1;
+        };
+        return $hosts if $ok;
+        my $why = one_line($DBI::errstr // $@);
+        eval { $dbh->rollback };
+        # Two hosts that made the row at once: the second tries again.
+        next if $attempt == 1 && $why =~ /duplicate|unique/i;
+        say_log("the list of hosts could not be written: $why");
+        return undef;
+    }
+}
+
+sub read_hosts {
+    my ($pass) = @_;
+    return {} unless table_there();
+    my $row = $dbh->selectrow_arrayref("SELECT data FROM $table WHERE name = 'hosts'");
+    return {} unless $row;
+    my $list = open_bundle($pass, $row->[0]);
+    return ($list && ref $list->{hosts} eq 'HASH') ? $list->{hosts} : {};
+}
+
+sub host_line {
+    my ($name, $e) = @_;
+    return join("\t", $name, map { my $v = $e->{$_} // ''; $v =~ s/[\t\r\n]/ /g; $v } qw(role parts address mx seen));
+}
+
+sub now_utc { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime); }
+
+# This host's entry, from what it was given (or the command line).
+sub own_entry {
+    my ($role) = @_;
+    my %e = (role => $role, seen => now_utc());
+    $e{parts}   = $opt{parts}   // $given->{COMPOSE_PROFILES} // '';
+    $e{address} = $opt{address} // $given->{MAIA_INTERNAL_ADDRESS} // '';
+    $e{mx}      = $opt{mx}      // $given->{MAIA_MX_HOSTNAME} // '';
+    return \%e;
+}
+
 # --- publish ------------------------------------------------------------------------
 if ($command eq 'publish') {
     my $host = $conf->{host} // 'unknown';
+    $conf_host = $host;
+    my $old_pass = $opt{'old-passphrase-stdin'} ? read_line_stdin() : undef;
     my $now  = { %{ collect() }, format => 1, host => $host };
     my ($old_when, $old_host, $old_data) = read_row();
+    my $unchanged;
     if (defined $old_data) {
         my $old = open_bundle($conf->{passphrase}, $old_data);
         if (!$old) {
@@ -374,50 +483,55 @@ if ($command eq 'publish') {
         } else {
             my %was = %$old;
             delete $was{published};
-            if (json()->encode(\%was) eq json()->encode($now)) {
-                report('status', 'unchanged');
-                report('published', $old->{published});
-                report('settings', scalar keys %{ $now->{env} });
-                report('files', scalar @{ $now->{files} });
-                say_log("the shared settings are unchanged since $old->{published}") unless $opt{report};
-                exit 0;
+            $unchanged = $old->{published} if json()->encode(\%was) eq json()->encode($now);
+        }
+    }
+    if (!defined $unchanged) {
+        $now->{published} = now_utc();
+        my $data = seal($conf->{passphrase}, json()->encode($now));
+        stop(1, 'too-big', sprintf("the shared settings come to %.1f MB, more than the %d MB a row may hold",
+            length($data) / 1048576, $max_bytes / 1048576)) if length($data) > $max_bytes;
+        if (!table_there()) {
+            my ($create) = create_sql();
+            if (!eval { $dbh->do($create); 1 }) {
+                my $why = one_line($DBI::errstr // $@);
+                report('sql', $_) for create_sql();
+                stop(6, 'no-table', "the table $table could not be made in $where ($why). "
+                    . "Run this once as an account that may make tables, then publish again:\n"
+                    . join('', map { "  $_;\n" } create_sql()));
             }
+            say_log("made the table $table in $where") unless $opt{report};
         }
-    }
-    my $when = strftime('%Y-%m-%d %H:%M:%S', gmtime);
-    $now->{published} = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
-    my $data = seal($conf->{passphrase}, json()->encode($now));
-    stop(1, 'too-big', sprintf("the shared settings come to %.1f MB, more than the %d MB a row may hold",
-        length($data) / 1048576, $max_bytes / 1048576)) if length($data) > $max_bytes;
-
-    if (!table_there()) {
-        my ($create) = create_sql();
-        if (!eval { $dbh->do($create); 1 }) {
+        my $ok = eval {
+            $dbh->begin_work;
+            write_row('bundle', $host, $data);
+            $dbh->commit;
+            1;
+        };
+        if (!$ok) {
             my $why = one_line($DBI::errstr // $@);
-            report('sql', $_) for create_sql();
-            stop(6, 'no-table', "the table $table could not be made in $where ($why). "
-                . "Run this once as an account that may make tables, then publish again:\n"
-                . join('', map { "  $_;\n" } create_sql()));
+            eval { $dbh->rollback };
+            report('sql', $_) for (create_sql())[1];
+            stop(1, 'not-written', "could not write to $table in $where: $why");
         }
-        say_log("made the table $table in $where") unless $opt{report};
     }
-    my $ok = eval {
-        $dbh->begin_work;
-        $dbh->do("DELETE FROM $table WHERE name = 'bundle'");
-        my $sth = $dbh->prepare("INSERT INTO $table (name, published, host, data) VALUES ('bundle', ?, ?, ?)");
-        $sth->bind_param(1, $when);
-        $sth->bind_param(2, substr($host, 0, 255));
-        if ($is_mysql) { $sth->bind_param(3, $data, DBI::SQL_BLOB()); }
-        else { $sth->bind_param(3, $data, { pg_type => DBD::Pg::PG_BYTEA() }); }
-        $sth->execute;
-        $dbh->commit;
-        1;
-    };
-    if (!$ok) {
-        my $why = one_line($DBI::errstr // $@);
-        eval { $dbh->rollback };
-        report('sql', $_) for (create_sql())[1];
-        stop(1, 'not-written', "could not write to $table in $where: $why");
+    # This host in the list of hosts, as the one that shares; one that shared
+    # before it (a take-over) is no longer that.
+    my $hosts = update_hosts($conf->{passphrase}, $old_pass, sub {
+        my ($hosts) = @_;
+        for my $name (keys %$hosts) {
+            $hosts->{$name}{role} = 'shared before' if $name ne $host && ($hosts->{$name}{role} // '') eq 'shares';
+        }
+        $hosts->{$host} = own_entry('shares');
+    }) // {};
+    report('host_entry', host_line($_, $hosts->{$_})) for sort keys %$hosts;
+    if (defined $unchanged) {
+        report('status', 'unchanged');
+        report('published', $unchanged);
+        report('settings', scalar keys %{ $now->{env} });
+        report('files', scalar @{ $now->{files} });
+        say_log("the shared settings are unchanged since $unchanged") unless $opt{report};
+        exit 0;
     }
     report('status', 'published');
     report('published', $now->{published});
@@ -429,7 +543,7 @@ if ($command eq 'publish') {
     exit 0;
 }
 
-# --- status, fetch -----------------------------------------------------------------
+# --- status, fetch, register, hosts, forget --------------------------------------------
 my ($when, $host, $data) = read_row();
 if (!defined $data) {
     stop(4, 'none', table_there()
@@ -440,12 +554,10 @@ report('published_row', "$when");
 report('host_row', $host);
 
 my $pass;
+$conf = read_conf();
 if ($opt{'passphrase-stdin'}) {
-    $pass = <STDIN>;
-    $pass = '' unless defined $pass;
-    $pass =~ s/\r?\n\z//;
+    $pass = read_line_stdin();
 } else {
-    $conf = read_conf();
     $pass = $conf->{passphrase} if $conf;
 }
 if (!defined $pass) {
@@ -462,7 +574,7 @@ stop(5, 'wrong-passphrase', "the passphrase does not open what is shared in $whe
     unless $payload;
 my %env   = %{ $payload->{env} // {} };
 my @files = @{ $payload->{files} // [] };
-report('status', 'opened');
+report('status', 'opened') if $command eq 'status' || $command eq 'fetch';
 report('published', $payload->{published});
 report('host', $payload->{host});
 report('settings', scalar keys %env);
@@ -471,6 +583,38 @@ report('files', scalar @files);
 if ($command eq 'status') {
     printf "Shared in %s by %s, at %s: %d settings, %d files.\n", $where, $payload->{host},
         $payload->{published}, scalar keys %env, scalar @files unless $opt{report};
+    exit 0;
+}
+
+# register: this host in the list, as one that joined. forget NAME: a host
+# taken out of it. hosts: the list.
+if ($command eq 'register' || $command eq 'forget') {
+    my $name = $command eq 'register' ? ($opt{name} // $conf->{host}) : $forget;
+    stop(1, 'error', "give the host's name (--name)") unless defined $name && $name =~ /^[A-Za-z0-9._-]{1,253}\z/;
+    $conf_host = $name;
+    my $hosts = update_hosts($pass, undef, sub {
+        my ($hosts) = @_;
+        if ($command eq 'register') { $hosts->{$name} = own_entry('joined'); }
+        else { delete $hosts->{$name}; }
+    });
+    stop(1, 'not-written', "the list of hosts could not be written") unless $hosts;
+    report('status', $command eq 'register' ? 'registered' : 'forgotten');
+    report('host_entry', host_line($_, $hosts->{$_})) for sort keys %$hosts;
+    say_log($command eq 'register' ? "$name is in the list of hosts" : "$name is out of the list of hosts") unless $opt{report};
+    exit 0;
+}
+if ($command eq 'hosts') {
+    my $hosts = read_hosts($pass);
+    if ($opt{report}) {
+        report('host_entry', host_line($_, $hosts->{$_})) for sort keys %$hosts;
+    } else {
+        printf "%-28s %-14s %-26s %-16s %s\n", 'Host', 'Is', 'Parts', 'Address', 'Last heard from';
+        for my $name (sort keys %$hosts) {
+            my $e = $hosts->{$name};
+            printf "%-28s %-14s %-26s %-16s %s\n", $name, $e->{role} // '', $e->{parts} // '',
+                $e->{address} // '', $e->{seen} // '';
+        }
+    }
     exit 0;
 }
 
@@ -510,6 +654,9 @@ for my $f (@files) {
     $list .= sprintf("%04o\t%s\n", $mode, $path);
 }
 put_file("$out/files.list", $list, 0600);
+# The list of hosts: NAME<TAB>ROLE<TAB>PARTS<TAB>ADDRESS<TAB>MX<TAB>SEEN
+my $hosts = read_hosts($pass);
+put_file("$out/hosts", join('', map { host_line($_, $hosts->{$_}) . "\n" } sort keys %$hosts), 0600);
 if (defined $opt{owner}) {
     File::Find::find({ no_chdir => 1, wanted => sub { chown($uid, $gid, $File::Find::name) if -d $File::Find::name } }, $out);
 }

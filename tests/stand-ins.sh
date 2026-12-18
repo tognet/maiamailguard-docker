@@ -28,13 +28,29 @@
 #                     battery"); SHARE_STATE none or unreachable: nothing
 #                     shared, no database
 #   SHARE_PUBLISH     what publishing ends in: published (the default) or
-#                     no-table
-#   CRON_RUNNING=1    "docker compose ps -q maia-cron" finds it running
+#                     no-table; with --old-passphrase-stdin, the line it
+#                     reads goes to DOCKER_LOG as "old passphrase: ..."
+#   SHARE_HOSTS       a file: the list of hosts (NAME, ROLE, PARTS, ADDRESS,
+#                     MX, SEEN, by tabs) that publishing, registering and
+#                     fetching find (else cron1.example.net alone); "fetch"
+#                     writes it to its folder as hosts
+#   SHARE_REGISTER    exit status of "maia-share register" (its passphrase
+#                     goes to DOCKER_LOG as "register passphrase: ...")
+#   CRON_RUNNING=1    "docker compose ps -q maia-cron" and "docker compose
+#                     ps -q" find the containers running
 : "${stub:?the folder for the stand-ins}"
 mkdir -p "$stub"
 cat >"$stub/docker" <<'STUB'
 #!/bin/sh
 echo "docker $* (in $PWD)" >>"${DOCKER_LOG:-/dev/null}"
+tab=$(printf '\t')
+hosts() {
+    if [ -n "${SHARE_HOSTS:-}" ]; then
+        cat "$SHARE_HOSTS"
+    else
+        echo "cron1.example.net${tab}shares${tab}database,web,cron${tab}10.0.0.1${tab}${tab}2026-12-17T21:00:00Z"
+    fi
+}
 case "$*" in
     "compose version") [ "${DOCKER_COMPOSE:-}" = missing ] && exit 1; exit 0 ;;
     "compose up -d --build" | "compose up -d") exit "${DOCKER_UP:-0}" ;;
@@ -73,13 +89,26 @@ case "$*" in
             exit 5
         fi
         cp -R "${SHARE_FIXTURE:?}/." "$out/"
+        hosts >"$out/hosts"
         echo "share status=opened"
         echo "share published=$(sed -n 's/^published=//p' "$out/info")"
         echo "share host=$(sed -n 's/^host=//p' "$out/info")"
         echo "share settings=$(grep -c . "$out/env")"
         echo "share files=$(grep -c . "$out/files.list")"
         exit 0 ;;
+    "run "*"--entrypoint maia-share "*" register "*)
+        IFS= read -r pass || pass=""
+        echo "register passphrase: $pass" >>"${DOCKER_LOG:-/dev/null}"
+        [ "${SHARE_REGISTER:-0}" = 0 ] || { echo "share status=unreachable"; exit "$SHARE_REGISTER"; }
+        echo "share status=registered"
+        hosts | sed 's/^/share host_entry=/'
+        exit 0 ;;
     "compose run "*"--entrypoint maia-share maia-cron publish"*)
+        case "$*" in
+            *--old-passphrase-stdin*)
+                IFS= read -r pass || pass=""
+                echo "old passphrase: $pass" >>"${DOCKER_LOG:-/dev/null}" ;;
+        esac
         echo "share where=maia@db.example.net:3306/maia"
         case "${SHARE_PUBLISH:-published}" in
             no-table)
@@ -90,8 +119,9 @@ case "$*" in
         esac
         printf '%s\n' "share status=published" "share published=2026-12-17T21:00:00Z" "share host=cron1.example.net" \
             "share settings=12" "share files=3"
+        hosts | sed 's/^/share host_entry=/'
         exit 0 ;;
-    "compose ps -q maia-cron") [ "${CRON_RUNNING:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
+    "compose ps -q maia-cron" | "compose ps -q") [ "${CRON_RUNNING:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
 esac
 exit 0
 STUB
