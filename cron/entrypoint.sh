@@ -9,10 +9,11 @@ set -e
 maia_kernel_check
 
 # The settings as .env gave them, before the steps below fill in defaults:
-# maia-share publishes these, and the nightly job finds the database with
-# them (README, "Adding a host"). For root only.
+# maia-share publishes these (and this host's parts and address in the list
+# of hosts), and the nightly job finds the database with them (README,
+# "Adding a host"). For root only.
 install -d -m 0700 /run/maia-share
-( umask 077; perl -e 'print map { "$_\0$ENV{$_}\0" } grep { /^(?:MAIA_\w+|TZ)\z/ } sort keys %ENV' >/run/maia-share/env )
+( umask 077; perl -e 'print map { "$_\0$ENV{$_}\0" } grep { /^(?:MAIA_\w+|TZ|COMPOSE_PROFILES)\z/ } sort keys %ENV' >/run/maia-share/env )
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env

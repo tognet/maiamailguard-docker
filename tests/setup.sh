@@ -1479,16 +1479,25 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "maia-share.conf: $(stat -c %a "$conf" 2>&1) $(cat "$conf" 2>&1 | tr '\n' '|')"
     fi
     if grep -q 'docker run --rm -i --entrypoint maia-share .* maia-scan fetch --out /share-out .*--passphrase-stdin' "$host/log" \
-            && grep -q 'docker compose build maia-scan' "$host/log" && ! grep -q 'correct horse' "$host/log" "$host/out"; then
+            && grep -q 'docker compose build maia-scan' "$host/log" && ! grep -q 'correct horse' "$host/out" \
+            && ! grep -v '^register passphrase: ' "$host/log" | grep -q 'correct horse'; then
         ok "fetched with maia-share in the filter's image, the passphrase on its input, never on a command line or the screen"
     else
         fail "how it was fetched: $(cat "$host/log")"
     fi
     if grep -q 'For this host to work with the others (192.0.2.2)' "$host/out" && grep -q 'an MX record for mx2.example.net' "$host/out" \
-            && ! grep -q 'If this takes over from a Maia installed before' "$host/out"; then
-        ok "the next steps say what the other hosts need of this one"
+            && ! grep -q 'If this takes over from a Maia installed before' "$host/out" \
+            && grep -q 'of the other hosts (cron1.example.net), those whose filter' <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+        ok "the next steps say what the other hosts need of this one, by name"
     else
         fail "next steps of a host that joined:"; sed -n '/What comes next/,$p' "$host/out"
+    fi
+    expect "who may hand mail to this host: the other hosts' addresses, from the list of hosts" "$env" MAIA_TRUSTED_HOSTS 10.0.0.1
+    if grep -q 'docker run --rm -i --entrypoint maia-share .* maia-scan register --name mx2.example.net --parts mx,scan --address 192.0.2.2 --mx mx2.example.net --passphrase-stdin' "$host/log" \
+            && grep -q -x 'register passphrase: correct horse battery' "$host/log" && grep -q 'this host is in the list of hosts, as mx2.example.net' "$host/out"; then
+        ok "it puts this host in the list of hosts: its name, parts, address and mail server"
+    else
+        fail "registering the host: $(grep register "$host/log")"
     fi
     # A web interface: its files and the key; the filter's are not placed.
     host=$(new_host join-web)
@@ -1552,6 +1561,90 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "taking over as plain text:"; head -n 40 "$host/out"
     fi
+    # --sync, on the host that joined: what changed since, shown, then taken.
+    host=$work/join
+    later=$work/shared-later
+    rm -rf "$later"
+    cp -R "$shared" "$later"
+    printf 'score MAIA_SHARED 2.0\n' >"$later/files/spamassassin/local.cf"
+    printf 'new\n' >"$later/files/spamassassin/new.cf"
+    printf '0644\tspamassassin/new.cf\n' >>"$later/files.list"
+    awk -F '\t' -v OFS='\t' '$1 == "MAIA_SA_CHANNELS" { $2 = "kam sought" } $1 == "MAIA_SMTP_PASSWORD" { $2 = "new secret" } { print }' \
+        "$shared/env" >"$later/env"
+    printf 'MAIA_NEW_SETTING\tyes\n' >>"$later/env"
+    printf '# mine\n' >"$host/opt/spamassassin/mine.cf"
+    cp "$host/opt/.env" "$host/env-before"
+    if out=$(SHARE_FIXTURE=$later setup --dir "$host" --sync --print 2>&1) \
+            && grep -q 'MAIA_SA_CHANNELS: kam -> kam sought' <<<"$out" && grep -q 'MAIA_NEW_SETTING (new): yes' <<<"$out" \
+            && grep -q '^ *-score MAIA_SHARED 1.0$' <<<"$out" && grep -q '^ *+score MAIA_SHARED 2.0$' <<<"$out" \
+            && grep -q 'spamassassin/new.cf: new' <<<"$out" && grep -q -A1 'Only here, not shared' <<<"$out" \
+            && grep -q 'spamassassin/mine.cf' <<<"$out" && grep -q 'cron1.example.net: shares' <<<"$out" \
+            && ! grep -q -e MAIA_SMTP_PASSWORD -e MAIA_BASE_URL <<<"$out" \
+            && cmp -s "$host/env-before" "$host/opt/.env" && [ ! -e "$host/opt/spamassassin/new.cf" ] && [ ! -e "$host/opt/backups" ]; then
+        ok "--sync --print shows the settings and files that differ, and the list of hosts, and changes nothing"
+    else
+        fail "--sync --print:"; printf '%s\n' "$out" | tail -n 30
+    fi
+    if DOCKER_LOG="$host/log-sync" CRON_RUNNING=1 SHARE_FIXTURE=$later setup --dir "$host" --sync --yes >"$host/out" 2>&1; then
+        ok "maia-setup --sync --yes"
+    else
+        fail "--sync --yes"; tail -n 15 "$host/out"
+    fi
+    expect "--sync took a changed setting" "$host/opt/.env" MAIA_SA_CHANNELS "kam sought"
+    expect "and a new one" "$host/opt/.env" MAIA_NEW_SETTING yes
+    backup=$(find "$host/opt/backups" -mindepth 1 -maxdepth 1 -name 'sync-*' 2>/dev/null | head -n 1)
+    if cmp -s "$later/files/spamassassin/local.cf" "$host/opt/spamassassin/local.cf" && [ -f "$host/opt/spamassassin/new.cf" ] \
+            && [ -f "$host/opt/spamassassin/mine.cf" ] && [ -n "$backup" ] && cmp -s "$host/env-before" "$backup/.env" \
+            && cmp -s "$shared/files/spamassassin/local.cf" "$backup/spamassassin/local.cf" \
+            && [ "$(stat -c %a "$backup")" = 700 ] && ! grep -q -e '^MAIA_SMTP_PASSWORD=' "$host/opt/.env"; then
+        ok "the files are taken, a file only this host has stays, and what was replaced is in backups/sync-DATE (for root only)"
+    else
+        fail "after --sync: $(ls -R "$host/opt/backups" 2>&1 | tr '\n' ' ')"
+    fi
+    if grep -q -x 'docker compose up -d (in .*)' "$host/log-sync" && grep -q -x 'docker compose restart maia-scan (in .*)' "$host/log-sync" \
+            && grep -q 'maia-scan register --name mx2.example.net' "$host/log-sync"; then
+        ok "the containers concerned start again, and the host is heard from in the list of hosts"
+    else
+        fail "--sync's steps: $(cat "$host/log-sync")"
+    fi
+    if out=$(DOCKER_LOG="$host/log-again" SHARE_FIXTURE=$later setup --dir "$host" --sync --yes 2>&1) \
+            && grep -q 'This host has what is shared' <<<"$out" && ! grep -q -e 'compose up' -e restart "$host/log-again"; then
+        ok "run again, there is nothing to take, and nothing starts again"
+    else
+        fail "--sync with nothing new:"; printf '%s\n' "$out" | tail -n 10
+    fi
+    # As plain text, one by one: the settings yes, the first file kept, the
+    # second taken; starting again left for later.
+    printf 'score MAIA_SHARED 3.0\n' >"$later/files/spamassassin/local.cf"
+    printf 'newer\n' >"$later/files/spamassassin/new.cf"
+    awk -F '\t' -v OFS='\t' '$1 == "MAIA_SA_CHANNELS" { $2 = "kam" } { print }' "$later/env" >"$later/env.new" && mv "$later/env.new" "$later/env"
+    if printf '%s\n' 2 y 2 1 n | DOCKER_LOG="$host/log-each" CRON_RUNNING=1 SHARE_FIXTURE=$later setup --dir "$host" --sync >"$host/out" 2>&1 \
+            && grep -q '^MAIA_SA_CHANNELS=kam$' "$host/opt/.env" && grep -q 'MAIA_SHARED 2.0' "$host/opt/spamassassin/local.cf" \
+            && grep -q newer "$host/opt/spamassassin/new.cf" && ! grep -q -e 'compose up' -e restart "$host/log-each" \
+            && grep -q 'For what was taken to count: cd .* docker compose up -d; then docker compose restart maia-scan' "$host/out"; then
+        ok "as plain text, one by one: the settings and one file taken, the other kept; what to start again is said"
+    else
+        fail "--sync one by one:"; tail -n 40 "$host/out"
+    fi
+    # A new passphrase on the host that shares: --yes stops; asked, it is kept.
+    if out=$(SHARE_PASSPHRASE="a new passphrase" SHARE_FIXTURE=$later setup --dir "$host" --sync --yes 2>&1); then
+        fail "--sync --yes went on with a passphrase that does not open it"
+    elif grep -q 'does not open what is shared.*--passphrase-file' <<<"$out"; then
+        ok "--sync --yes with a passphrase that no longer opens it: it stops, and says how to give the new one"
+    else
+        fail "--sync with an old passphrase: $(tail -n 3 <<<"$out")"
+    fi
+    if printf '%s\n' "a new passphrase" 3 | SHARE_PASSPHRASE="a new passphrase" SHARE_FIXTURE=$later setup --dir "$host" --sync >"$host/out" 2>&1 \
+            && grep -q 'A new passphrase?' "$host/out" && grep -q '^passphrase=a new passphrase$' "$host/opt/keys/maia-share.conf" \
+            && grep -q '^host=mx2.example.net$' "$host/opt/keys/maia-share.conf" && grep -q 'Nothing was taken' "$host/out"; then
+        ok "as plain text, the new passphrase is asked and kept, even when nothing is taken"
+    else
+        fail "--sync with a new passphrase:"; tail -n 20 "$host/out"
+    fi
+    mv "$host/opt/keys/maia-share.conf" "$host/conf-aside"
+    refused "--sync on a host that did not join" "is for a host that joined" --dir "$host" --sync --yes
+    mv "$host/conf-aside" "$host/opt/keys/maia-share.conf"
+    refused "--sync with --join" "does only that" --dir "$host" --sync --join --yes
     unset SHARE_FIXTURE MAIA_SETUP_HOSTNAME
 
     # --share, on the host that runs maia-cron
@@ -1576,10 +1669,16 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     if [ "$(stat -c %a "$host/opt/.env")" = 600 ] && [ -d "$host/opt/scan" ] && [ -d "$host/opt/web" ] && [ -d "$host/opt/mx" ] \
             && grep -q 'docker compose run --rm --no-deps -T --entrypoint maia-share maia-cron publish --take-over --report' "$host/log" \
             && grep -q 'docker compose up -d maia-cron' "$host/log" && grep -q 'Shared: 12 settings and 3 files' "$host/out" \
-            && grep -q "other hosts cannot reach it yet" <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+            && grep -q "other hosts cannot reach it yet" <<<"$(tr -s ' \n' '  ' <"$host/out")" \
+            && ! grep -q '^MAIA_INTERNAL_ADDRESS=' "$host/opt/.env"; then
         ok "it publishes in maia-cron, starts maia-cron again with the other folders, and says the database is not reachable yet"
     else
         fail "--share's steps: $(cat "$host/log")"; tail -n 20 "$host/out"
+    fi
+    if grep -q 'The hosts of this Maia:' "$host/out" && grep -q -- '- cron1.example.net: shares; database,web,cron; at 10.0.0.1' "$host/out"; then
+        ok "it shows the hosts of this Maia"
+    else
+        fail "the list of hosts:"; tail -n 8 "$host/out"
     fi
     # Run again: the passphrase is kept; maia-setup keeps compose.share.yaml,
     # and publishes the database's port for the hosts that join.
@@ -1595,11 +1694,16 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "maia-setup on the host that shares"; tail -n 10 "$host/out"
     fi
-    if setup --dir "$host" --share --passphrase-file "$work/passphrase" >"$host/out" 2>&1 \
+    if DOCKER_LOG="$host/log2" setup --dir "$host" --share --passphrase-file "$work/passphrase" >"$host/out" 2>&1 \
             && grep -q '^passphrase=correct horse battery$' "$conf" && ! grep -q 'correct horse' "$host/out"; then
         ok "--share with --passphrase-file: that passphrase, not shown"
     else
         fail "--share with a passphrase file"; tail -n 5 "$host/out"
+    fi
+    if grep -q -- 'maia-cron publish --take-over --old-passphrase-stdin --report' "$host/log2" && grep -q -x -F "old passphrase: $pass" "$host/log2"; then
+        ok "a new passphrase: the old one goes to maia-share on its input, to keep the list of hosts"
+    else
+        fail "the old passphrase: $(cat "$host/log2")"
     fi
     if SHARE_PUBLISH=no-table setup --dir "$host" --share --yes >"$host/out" 2>&1 \
             && grep -q '  CREATE TABLE maia_docker_shared' "$host/out" && grep -q '  GRANT SELECT, INSERT, UPDATE, DELETE' "$host/out"; then
@@ -1610,6 +1714,59 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     refused "--share where maia-cron does not run" "runs on the host that runs maia-cron" --dir "$work/join" --share --yes
     refused "--share on a host not set up" "no .env yet" --dir "$(new_host share-new)" --share --yes
     refused "--share with --print" "has no --print" --dir "$host" --share --print
+    refused "--sync on the host that shares" "runs maia-cron and shares" --dir "$host" --sync --yes
+    share_host() {
+        setup --yes --no-up --dir "$1" MAIA_DIR="$1/opt" MAIA_MX_HOSTNAME=mx1.example.net MAIA_DELIVER_HOST=mail.example.net \
+            MAIA_SMTP_HOST=mail.example.net MAIA_BASE_URL=https://maia.example.net/maia >/dev/null 2>&1 \
+            || fail "setting up the host that shares its database"
+    }
+    # With the address given, --share publishes the database's port itself.
+    host=$(new_host share-db)
+    share_host "$host"
+    if DOCKER_LOG="$host/log" CRON_RUNNING=1 setup --dir "$host" --share --yes MAIA_INTERNAL_ADDRESS=10.0.0.1 >"$host/out" 2>&1; then
+        expect "--share with an address: the database's port published" "$host/opt/.env" COMPOSE_FILE \
+            compose.yaml:compose.multihost.yaml:compose.share.yaml
+        expect "and the address kept" "$host/opt/.env" MAIA_INTERNAL_ADDRESS 10.0.0.1
+    else
+        fail "--share with the address"; tail -n 15 "$host/out"
+    fi
+    flat=$(tr -s ' \n' '  ' <"$host/out")
+    if grep -q -x 'docker compose up -d (in .*)' "$host/log" && ! grep -q 'up -d maia-cron' "$host/log" \
+            && grep -q 'the database: MariaDB or MySQL (Maia.s own database container), at 10.0.0.1, port 3306' <<<"$flat" \
+            && grep -q 'let only your server subnets reach 10.0.0.1 on 3306, 10024 and 10025' <<<"$flat" \
+            && ! grep -q 'cannot reach it yet' <<<"$flat"; then
+        ok "it starts the containers again with the ports published, and says where the database is and what to let through"
+    else
+        fail "--share publishing the database: $(cat "$host/log")"; tail -n 25 "$host/out"
+    fi
+    cp "$host/opt/.env" "$host/env-before"
+    if setup --yes --no-up --dir "$host" >"$host/out" 2>&1 \
+            && diff <(grep -v '^#' "$host/env-before" | grep . | sort) <(grep -v '^#' "$host/opt/.env" | grep . | sort) >/dev/null; then
+        ok "maia-setup run again afterwards keeps what --share wrote"
+    else
+        fail "maia-setup after --share changed: $(diff <(grep -v '^#' "$host/env-before" | grep . | sort) <(grep -v '^#' "$host/opt/.env" | grep . | sort) | tr '\n' ' ')"
+    fi
+    # As plain text: the passphrase made up, then the address; then whether
+    # to start the containers again (not now: what to run is said).
+    host=$(new_host share-db-plain)
+    share_host "$host"
+    if printf '%s\n' "" "not an address" "10.0.0.5" 2 | DOCKER_LOG="$host/log" CRON_RUNNING=1 setup --dir "$host" --share >"$host/out" 2>&1 \
+            && grep -q 'is not an IP address' "$host/out" && grep -q '^MAIA_INTERNAL_ADDRESS=10.0.0.5$' "$host/opt/.env" \
+            && ! grep -q 'compose up -d' "$host/log" \
+            && grep -q 'Other hosts reach the database once the containers start again: docker compose up -d' <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+        ok "as plain text: the address asked (again after one that cannot be used), and starting again left for later"
+    else
+        fail "--share as plain text: $(cat "$host/log" 2>/dev/null)"; tail -n 30 "$host/out"
+    fi
+    host=$(new_host share-db-none)
+    share_host "$host"
+    if printf '%s\n' "" "-" | setup --dir "$host" --share >"$host/out" 2>&1 \
+            && ! grep -q '^MAIA_INTERNAL_ADDRESS=' "$host/opt/.env" && grep -q '^COMPOSE_FILE=compose.yaml:compose.share.yaml$' "$host/opt/.env" \
+            && grep -q 'other hosts cannot reach it yet' <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
+        ok "as plain text: no address given, nothing is published, and how to do it later is said"
+    else
+        fail "--share without an address:"; tail -n 20 "$host/out"
+    fi
     unset MAIA_SETUP_HOSTNAME
 
     note "[${shell[*]}] the questions as plain text, answered through a pipe"

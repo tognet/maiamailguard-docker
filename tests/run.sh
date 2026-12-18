@@ -4376,14 +4376,16 @@ fi
 # that on), encrypted under a passphrase; a host that joins fetches them with
 # maia-share in the filter's image (maia-setup --join). Here, with this
 # database: what is published, that it opens only with the passphrase and
-# unchanged, that only one host publishes, and maia-cron publishing at its
-# start and from its nightly line.
+# unchanged, that only one host publishes, the list of hosts (maia-setup
+# --join and --sync put a host in it; a new passphrase keeps it), and
+# maia-cron publishing at its start and from its nightly line.
 note "maia-share: the settings hosts share, through the database"
 share_work=$(mktemp -d)
 chmod 0777 "$share_work"
 share_pass="correct horse battery staple"
 mkdir -p "$share_work/keys" "$share_work/nokeys" "$share_work/spamassassin/channel.d" "$share_work/templates" \
-    "$share_work/shared/scan" "$share_work/shared/web" "$share_work/shared/mx" "$share_work/out" "$share_work/out2" "$share_work/out3"
+    "$share_work/shared/scan" "$share_work/shared/web" "$share_work/shared/mx" "$share_work/out" "$share_work/out2" "$share_work/out3" \
+    "$share_work/out4"
 printf 'score MAIA_SHARE_TEST 1.0\n' >"$share_work/spamassassin/local.cf"
 printf 'channel kam\n' >"$share_work/spamassassin/channel.d/KAM_channel.conf"
 printf 'not shared\n' >"$share_work/spamassassin/.hidden"
@@ -4398,7 +4400,8 @@ share_mounts=(-v "$share_work/keys:/etc/maia/keys:ro" -v "$share_work/spamassass
               -v "$share_work/templates:/etc/maia/templates:ro" -v "$share_work/shared/scan:/etc/maia/shared/scan:ro"
               -v "$share_work/shared/web:/etc/maia/shared/web:ro" -v "$share_work/shared/mx:/etc/maia/shared/mx:ro")
 share_env=(-e MAIA_MAIL_DOMAIN=example.net -e MAIA_KEY_FILE=/etc/maia/keys/blowfish.key -e TZ=Europe/Berlin
-           -e MAIA_MX_HOSTNAME=mx1.example.net -e MAIA_SCAN_PROCESSES=4)
+           -e MAIA_MX_HOSTNAME=mx1.example.net -e MAIA_SCAN_PROCESSES=4 -e MAIA_SCAN_HOST=filter1.example.net
+           -e COMPOSE_PROFILES=web,cron -e MAIA_INTERNAL_ADDRESS=10.0.0.1)
 # share ARGS... IMAGE COMMAND...: maia-share in a container of its own, as
 # maia-setup runs it.
 share() {
@@ -4409,7 +4412,7 @@ share_value() { sed -n "s/^share $2=//p" <<<"$1" | head -n 1; }
 status=0; out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || status=$?
 if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = published ] && [ "$(share_value "$out" settings)" = 3 ] \
         && [ "$(share_value "$out" files)" = 6 ]; then
-    ok "published: three settings (not the database's, the server name or the process count) and six files (not the hidden one)"
+    ok "published: three settings (not the database's, the server name, the filter it uses or the process count) and six files (not the hidden one)"
 else
     fail "maia-share publish (status $status): $(tr '\n' '|' <<<"$out")"
 fi
@@ -4425,6 +4428,27 @@ else
 fi
 out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || true
 if [ "$(share_value "$out" status)" = unchanged ]; then ok "published again with nothing changed: left as it is"; else fail "publish again: $(tr '\n' '|' <<<"$out")"; fi
+if grep -q $'^share host_entry=cron1.example.net\tshares\tweb,cron\t10.0.0.1\tmx1.example.net\t20' <<<"$out"; then
+    ok "the host that publishes is in the list of hosts: its parts, address and mail server"
+else
+    fail "the publisher in the list of hosts: $(grep host_entry <<<"$out" | tr '\n' '|')"
+fi
+# A host that joins puts itself in the list, in the filter's image, with the
+# passphrase on its input.
+status=0; out=$(printf '%s\n' "$share_pass" | share "$SCAN_IMAGE" register --name mx2.example.net --parts mx,scan \
+          --address 192.0.2.2 --mx mx2.example.net --passphrase-stdin --report) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = registered ] && [ "$(grep -c '^share host_entry=' <<<"$out")" = 2 ] \
+        && grep -q $'^share host_entry=mx2.example.net\tjoined\tmx,scan\t192.0.2.2\tmx2.example.net\t' <<<"$out"; then
+    ok "a host that joins is put in the list of hosts"
+else
+    fail "maia-share register (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+status=0; out=$(printf 'not the passphrase\n' | share "$SCAN_IMAGE" register --name mx3.example.net --passphrase-stdin --report) || status=$?
+if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ]; then
+    ok "without the passphrase, no host goes into the list"
+else
+    fail "register with a wrong passphrase (status $status): $(tr '\n' '|' <<<"$out")"
+fi
 
 # Fetched as a host that joins does: in the filter's image, the passphrase on
 # its input, written as this account.
@@ -4436,8 +4460,9 @@ if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && [ "$(cat 
         && cmp -s "$share_work/shared/scan/maiad.local.conf" "$share_work/out/files/scan/maiad.local.conf" \
         && cmp -s "$share_work/spamassassin/channel.d/KAM_channel.conf" "$share_work/out/files/spamassassin/channel.d/KAM_channel.conf" \
         && [ "$(ls -ln "$share_work/out/files/keys/blowfish.key" | awk '{ print $3 }')" = "$(id -u)" ] \
-        && grep -q $'^0644\tweb/config.local.php$' "$share_work/out/files.list" && grep -q '^host=cron1.example.net$' "$share_work/out/info"; then
-    ok "fetched in the filter's image: the settings, and each file as it was, for the account that asked"
+        && grep -q $'^0644\tweb/config.local.php$' "$share_work/out/files.list" && grep -q '^host=cron1.example.net$' "$share_work/out/info" \
+        && [ "$(cut -f1,2 "$share_work/out/hosts" | tr '\t\n' ' |')" = "cron1.example.net shares|mx2.example.net joined|" ]; then
+    ok "fetched in the filter's image: the settings, each file as it was, and the list of hosts, for the account that asked"
 else
     fail "maia-share fetch (status $status): $(tr '\n' '|' <<<"$out") env: $(tr '\t\n' ' |' <"$share_work/out/env" 2>&1)"
 fi
@@ -4465,7 +4490,35 @@ if [ "$(share_value "$out" status)" = published ] && [ "$share_row" = cron2.exam
 else
     fail "--take-over: row '$share_row', $(tr '\n' '|' <<<"$out")"
 fi
+out=$(share "${share_mounts[@]}" "$CRON_IMAGE" hosts </dev/null) || true
+if grep -q '^cron2.example.net  *shares ' <<<"$out" && grep -q '^cron1.example.net  *shared before ' <<<"$out" \
+        && grep -q '^mx2.example.net  *joined  *mx,scan  *192.0.2.2 ' <<<"$out"; then
+    ok "the list of hosts: the one that took over shares, the other shared before, the one that joined stays"
+else
+    fail "maia-share hosts: $(tr '\n' '|' <<<"$out")"
+fi
+out=$(share "${share_mounts[@]}" "$CRON_IMAGE" forget cron1.example.net --report </dev/null) || true
+if [ "$(share_value "$out" status)" = forgotten ] && ! grep -q 'host_entry=cron1' <<<"$out" && grep -q 'host_entry=mx2' <<<"$out"; then
+    ok "a host is taken out of the list"
+else
+    fail "maia-share forget: $(tr '\n' '|' <<<"$out")"
+fi
+# A new passphrase (maia-setup --share): the old one, on its input, keeps the list.
+cp "$share_work/keys/maia-share.conf" "$share_work/keys/maia-share.conf.cron2"
+sed -i 's/^passphrase=.*/passphrase=another passphrase here/' "$share_work/keys/maia-share.conf"
+out=$(printf '%s\n' "$share_pass" | share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --old-passphrase-stdin --report) || true
+status=0; out2=$(printf 'another passphrase here\n' | share -v "$share_work/out4:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
+if [ "$(share_value "$out" status)" = published ] && grep -q 'host_entry=mx2.example.net' <<<"$out" \
+        && [ "$status" = 0 ] && grep -q '^mx2.example.net' "$share_work/out4/hosts"; then
+    ok "a new passphrase: with the old one given, the list of hosts is kept, sealed under the new one"
+else
+    fail "a new passphrase (fetch status $status): $(tr '\n' '|' <<<"$out") / $(tr '\n' '|' <<<"$out2")"
+fi
+mv "$share_work/keys/maia-share.conf.cron2" "$share_work/keys/maia-share.conf"
 mv "$share_work/keys/maia-share.conf.bak" "$share_work/keys/maia-share.conf"
+# Back to the first host and passphrase, for what follows.
+share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --report </dev/null >/dev/null || true
 
 # Changed in the database by someone without the passphrase: it does not open.
 if [ "$db_type" = mysql ]; then

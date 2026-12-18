@@ -9,6 +9,8 @@ screen's title has been drawn and then presses keys.
      the region and city lists, and "yes" to building and starting.
   2. A second run that keeps every answer, and "no" to building and starting.
   3. Esc at the first question: nothing is written.
+     3b. Joining a Maia that works, through the menus; 3c. then --sync on
+     that host: the differences in a box to scroll, chosen one by one.
   4. An .env that is a plain file in the checkout, readable by everyone: "yes"
      to moving it to the folder for your own files.
   5. Two .env files that differ: the one in the folder is chosen.
@@ -53,6 +55,9 @@ if PROGRAM == "bsddialog":
     LEFT, DOWN = "\x1bOD", "\x1bOB"
 else:
     LEFT, DOWN = "\x1b[D", "\x1b[B"
+# A box of text to scroll: whiptail's arrow keys scroll it, and Tab reaches
+# its button; bsddialog's Enter leaves it.
+TEXT_DONE = ENTER if PROGRAM == "bsddialog" else TAB + ENTER
 failures = 0
 
 
@@ -389,6 +394,35 @@ def main():
         ok("joining through the menus: a wrong passphrase is asked again, the shared answers are offered, the file and the passphrase are kept")
     else:
         fail(f"joining through the menus: status {status}, .env {got}")
+        print(drawn[-1500:])
+
+    # --- 3c. --sync on that host: what changed, one by one --------------------------
+    with open(os.path.join(shared, "env"), "w") as handle:
+        handle.write("MAIA_MAIL_DOMAIN\texample.net\nMAIA_DELIVER_HOST\tmail.example.net\nTZ\tEurope/Berlin\nMAIA_SA_CHANNELS\tkam sought\n")
+    with open(os.path.join(shared, "files", "spamassassin", "local.cf"), "w") as handle:
+        handle.write("score MAIA_SHARED_RULE 2.0\n")
+    os.environ["SHARE_FIXTURE"] = shared
+    status, drawn, missing = drive([setup, "--dir", joined, "--sync"], [
+        ("What changed", TEXT_DONE),                        # the differences, in a box
+        ("Take what is shared", DOWN + ENTER),              # one by one
+        ("The settings", ENTER),                            # yes
+        ("differs from this host", DOWN + DOWN + ENTER),    # the differences again
+        ("What changed", TEXT_DONE),
+        ("differs from this host", ENTER),                  # take it
+    ], seconds=30)
+    del os.environ["SHARE_FIXTURE"]
+    got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
+    backups = os.path.join(joined, "opt", "backups")
+    if missing:
+        fail(f"--sync: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("MAIA_SA_CHANNELS") == "kam sought" \
+            and "2.0" in open(os.path.join(joined, "opt", "spamassassin", "local.cf")).read() \
+            and os.path.isdir(backups) and len(os.listdir(backups)) == 1 \
+            and "+score MAIA_SHARED_RULE 2.0" in drawn:
+        ok("--sync through the menus: the differences shown in a box, the settings and the file taken one by one, a backup kept")
+    else:
+        fail(f"--sync through the menus: status {status}, .env {got}")
         print(drawn[-1500:])
 
     # --- 4. an .env in the checkout, moved to the folder ---------------------------

@@ -778,7 +778,8 @@ with nothing but the standard tools every Linux has.
   [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs
   `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
-  host, takes them from there. See [Adding a host](#adding-a-host).
+  host, takes them from there, and `--sync` later takes what changed. See
+  [Adding a host](#adding-a-host).
 - **A database on another server.** It asks whether Maia already uses it,
   which decides the next steps it prints. One in use is looked at before
   the start, and an upgrade of its layout or a move of SpamAssassin's data
@@ -1412,12 +1413,13 @@ through Maia's database, so that it filters as they do.
   `--share` keeps it or sets a new one.
 - **What is shared:** `.env`'s settings, but not the database connection
   (each host is asked for it) nor what belongs to one host (its name and
-  addresses, listening ports, memory and process count, `MAIA_DIR`); and
+  addresses, listening ports, the filter its mail server uses, memory and
+  process count, `MAIA_DIR`); and
   your files in `/opt/maia`: `spamassassin/`, `templates/`, `scan/`, `web/`,
   `mx/`, and the key of mail stored encrypted (`MAIA_KEY_FILE`). Not
   `cron/` (one host runs `maia-cron`), nor the TLS certificate in `tls/`.
-- **Where:** in the table `maia_docker_shared` of Maia's database, one row,
-  encrypted under the passphrase (AES-256-GCM, with a key PBKDF2 makes from
+- **Where:** in the table `maia_docker_shared` of Maia's database, a row
+  (and one for the list of hosts), encrypted under the passphrase (AES-256-GCM, with a key PBKDF2 makes from
   it). Maia itself never reads that table. A row changed by anyone without
   the passphrase does not open. Anyone with both the database and the
   passphrase can read it, the mail key with it.
@@ -1430,9 +1432,19 @@ through Maia's database, so that it filters as they do.
   `CREATE TABLE` and `GRANT` to run once as the database's administrator;
   `maia-share sql` in `maia-cron` prints them too.
 - **Maia's own database container on that host:** the hosts that join reach
-  it there. With sharing on, `maia-setup` (run once more) publishes its port
-  3306 and asks for the host's address for the others (see
-  [Running part of it, or on several hosts](#running-part-of-it-or-on-several-hosts)).
+  it there, so `--share` asks for the host's address for the others
+  (`MAIA_INTERNAL_ADDRESS`; with `--yes`, given as
+  `MAIA_INTERNAL_ADDRESS=10.0.0.1`) and publishes the database's port 3306
+  on it, with [`compose.multihost.yaml`](compose.multihost.yaml), and the
+  filter's and mail server's ports where they run there too (those refuse
+  all but `MAIA_TRUSTED_HOSTS`). It starts the containers again for that
+  (not with `--no-up`). Let only your server subnets through to these ports
+  in a firewall ([Ports: public and internal](#ports-public-and-internal)).
+  Left empty, nothing is published, and `--share` says how to do it later.
+- **The list of hosts** comes last: each host, what it is (shares, joined,
+  shared before), its parts and address, and when it was last heard from.
+  It is kept beside what is shared, under the same passphrase. A new
+  passphrase keeps it.
 
 **On the new host,** run `./maia-setup` and choose "Join a Maia of these
 containers that already works", or `./maia-setup --join`:
@@ -1452,10 +1464,13 @@ containers that already works", or `./maia-setup --join`:
   yours that is there already and differs stays; the shared one goes beside
   it, as `.shared`. The passphrase is kept in
   `/opt/maia/keys/maia-share.conf`, for root only.
+- **The other hosts' addresses,** from the list of hosts, are offered as
+  `MAIA_TRUSTED_HOSTS` (where a filter or mail server runs on the new host),
+  and the new host goes into the list.
 - **The next steps** name what the others need of the new host: the database
-  server letting it in, `MAIA_TRUSTED_HOSTS` where a filter or mail server
-  of another host works with it, an MX record, and the mail server mail goes
-  on to taking mail from it.
+  server letting it in, its address in `MAIA_TRUSTED_HOSTS` on the other
+  hosts (named) whose filter or mail server works with it, an MX record, and
+  the mail server mail goes on to taking mail from it.
 
 `--passphrase-file FILE` gives the passphrase without asking, for `--yes`:
 
@@ -1465,8 +1480,29 @@ containers that already works", or `./maia-setup --join`:
     MAIA_MX_HOSTNAME=mx2.example.com MAIA_INTERNAL_ADDRESS=10.0.0.3
 ```
 
+**Later, on a host that joined,** take what changed on the host that shares:
+
+```sh
+./maia-setup --sync
+```
+
+It fetches what is shared again, with the passphrase the host keeps, and
+shows how it differs from this host: each setting (passwords not shown) and
+each file (as `diff -u`; the mail key only by name), the files only this
+host has (left as they are), and the list of hosts. Then take all of it,
+choose one by one (the settings together, each file apart), or change
+nothing. What it replaces goes first into
+`/opt/maia/backups/sync-DATE/` (for root only), and the containers
+concerned start again: `up -d` for settings, a restart of the filter, web
+interface or mail server for their files. `--sync --print` only shows the
+differences; `--sync --yes` takes all of it. When the passphrase no longer
+opens it (a new one was set with `--share`), it asks for the new one and
+keeps it (`--passphrase-file FILE` with `--yes`).
+
 To stop sharing, remove `/opt/maia/keys/maia-share.conf` on the host that
-runs `maia-cron`, and the row (`DELETE FROM maia_docker_shared`) if you like.
+runs `maia-cron`, and the rows (`DELETE FROM maia_docker_shared`) if you
+like. `maia-share hosts` in a container there shows the list of hosts, and
+`maia-share forget NAME` takes a host out of it.
 
 ### A database server of your own
 
@@ -2332,8 +2368,10 @@ fresh database and exercises the images against it:
   the row), left alone when nothing changed, fetched in the filter's image
   byte for byte, refused with another passphrase and when one byte of the
   row is changed, another host's publishing refused unless it takes over,
-  nothing done with sharing off, and `maia-cron` publishing at its start
-  and from its nightly line as cron runs it;
+  the list of hosts (the publisher in it, a host that joins put in it, none
+  without the passphrase, one taken out, kept through a take-over and a new
+  passphrase), nothing done with sharing off, and `maia-cron` publishing at
+  its start and from its nightly line as cron runs it;
 - `maia-db-check` on a database with SpamAssassin's data under several
   names: its report, a database that does not answer, a complete backup,
   and the names moved to one, with the counts of shared tokens and senders
@@ -2380,11 +2418,16 @@ PHP made to be awkward. `tests/run.sh` checks `setup/maia-defaults.txt`
 against the Maia source of the images, and starts a filter with the
 `maiad.local.conf` it writes. With a stand-in for `maia-share`, it checks
 `--share` (the passphrase made up, kept and shown once, `COMPOSE_FILE`, the
-SQL for an account that may not make the table) and `--join` (the shared
+SQL for an account that may not make the table, the database's port
+published on the address given and the containers started again, the old
+passphrase handed on to keep the list of hosts), `--join` (the shared
 answers offered, the lines of yours, the files placed for the parts that run
-there and beside one of yours, the passphrase kept and never shown, the
-refusals, nothing shared yet), and the first question of a new host as plain
-text and in the menus. With a stand-in for `maia-db-check`'s report, it checks what happens to a
+there and beside one of yours, the passphrase kept and never shown,
+`MAIA_TRUSTED_HOSTS` from the list of hosts, the host put in it, the
+refusals, nothing shared yet) and `--sync` (the differences shown, all, one
+by one or nothing taken, the backups, the containers started again, a new
+passphrase asked for), and the first question of a new host as plain text
+and in the menus. With a stand-in for `maia-db-check`'s report, it checks what happens to a
 database in use before the start: the questions about an older layout and
 SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
 backup before a change and what follows when it fails, and a database that
