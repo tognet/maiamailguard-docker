@@ -809,6 +809,46 @@ else
     ok "a second maia-create-admin is refused"
 fi
 
+# The public statistics page (public.php) is off unless config.php enables
+# it, and draws without PHP warnings when it is. It is turned on in the copy
+# of config.local.php that maia-web reads on every request, and that copy is
+# put back as it was afterwards. Sources from before the change skip this.
+if docker exec "$web" grep -q 'enable_public_stats' /var/www/maia/public.php 2>/dev/null; then
+    got=$(curl -s -o /dev/null -w '%{http_code}' "$base/hosted-mail/public.php" || true)
+    if [ "$got" = 404 ]; then
+        ok "public.php answers 404 while config.php does not enable it"
+    else
+        fail "public.php answered HTTP $got with \$enable_public_stats not set"
+    fi
+    local_conf=/var/lib/maia/config.local.php
+    had_local=$(docker exec "$web" sh -c "if [ -e $local_conf ]; then echo yes; fi")
+    if [ "$had_local" = yes ]; then
+        docker exec "$web" cp -p "$local_conf" "$local_conf.public-test"
+        docker exec "$web" sh -c "printf '\n<?php \$enable_public_stats = true;\n' >>$local_conf"
+    else
+        docker exec "$web" sh -c "printf '<?php\n\$enable_public_stats = true;\n' >$local_conf && chmod 0644 $local_conf"
+    fi
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    page=$(curl -s -w '\n%{http_code}' "$base/hosted-mail/public.php" || true)
+    sleep 1
+    php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$page")" = 200 ] && grep -q 'Statistics for All Users' <<<"$page" && ! grep -q 'list-cache.php' <<<"$page" \
+            && [ -z "$php_lines" ]; then
+        ok "with \$enable_public_stats = true, public.php shows the statistics of all users, with no links into mail lists and no PHP warnings"
+    else
+        fail "public.php with \$enable_public_stats = true: HTTP $(tail -n 1 <<<"$page"), $(grep -c 'list-cache.php' <<<"$page") links into mail lists, $(grep -c . <<<"$php_lines") PHP log lines"
+        head -n 10 <<<"$php_lines" | sed 's/^/       /'
+    fi
+    if [ "$had_local" = yes ]; then
+        docker exec "$web" mv "$local_conf.public-test" "$local_conf"
+    else
+        docker exec "$web" rm -f "$local_conf"
+    fi
+else
+    skipped "this Maia source shows public.php to anyone, with no setting"
+fi
+
 if docker exec "$web" maia-web-healthcheck; then ok "health check passes"; else fail "health check fails"; fi
 
 web_log=$(docker logs "$web" 2>&1)
