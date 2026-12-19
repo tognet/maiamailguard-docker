@@ -1407,6 +1407,98 @@ else
     skipped "this Maia source's reminder gives the number of items with broken headers as their size"
 fi
 
+# A digest is due by the database's clock alone. It used to be written by
+# the host's clock and counted by the database's: on PostgreSQL a maia-cron
+# in New York time made every digest look five hours older than it was, so an
+# 8-hour interval sent one every 3 hours. Here maia-cron runs in New York time
+# under a full host name, and the administrator's interval is 4 hours: a
+# second run right away sends nothing, nor does one when 239 minutes have
+# passed by the database's clock; one when 241 have, does. The digests and a
+# reminder carry a Date header as RFC 5322 has it, with New York's offset
+# (the template's own was "04:10:01 19-Dec-2026", and the reminder had none),
+# and greet the mail server with that host name, not localhost.localdomain.
+if cron_has 'quarantine_digest_interval <= $minutes_since' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+    case "$db_type" in
+        pgsql) minutes_ago() { echo "LOCALTIMESTAMP(0) - INTERVAL '$1 minutes'"; } ;;
+        *) minutes_ago() { echo "NOW() - INTERVAL $1 MINUTE"; } ;;
+    esac
+    admin_interval=$(echo "SELECT quarantine_digest_interval FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    sql <<SQL
+UPDATE maia_users SET quarantine_digest_interval = 0;
+UPDATE maia_users SET quarantine_digest_interval = 240, last_digest_sent = NULL WHERE id = $admin_id;
+SQL
+    clock_item=$(put_item "Maia regression digest clock" clock@example.net 300 12 x S "$admin_id")
+    cron_extra=(-e TZ=America/New_York --hostname cron.maia.test)
+    # digests_now: runs the digest script, and prints how many digests the
+    # administrator got from it.
+    digests_now() {
+        local from
+        from=$(sink_lines)
+        cron maia-cron-run send-quarantine-digests.pl </dev/null >/dev/null 2>&1 || true
+        sleep 2
+        sink_pick "$from" "$admin" 'Quarantine Digest' count
+    }
+    clock_from=$(sink_lines)
+    first=$(digests_now)
+    right_away=$(digests_now)
+    echo "UPDATE maia_users SET last_digest_sent = $(minutes_ago 239) WHERE id = $admin_id;" | sql
+    before_due=$(digests_now)
+    echo "UPDATE maia_users SET last_digest_sent = $(minutes_ago 241) WHERE id = $admin_id;" | sql
+    after_due=$(digests_now)
+    if [ "$first" = 1 ] && [ "$right_away" = 0 ] && [ "$before_due" = 0 ] && [ "$after_due" = 1 ]; then
+        ok "with maia-cron in New York time and a 4-hour interval, a digest goes out once, then not again until 4 hours have passed by the database's clock"
+    else
+        fail "digests with maia-cron in New York time and a 4-hour interval: $first at first, $right_away right after, $before_due after 239 minutes, $after_due after 241 (expected 1 0 0 1)"
+    fi
+    # The reminder, from the same maia-cron.
+    read -r threshold_count threshold_size <<<"$(echo "SELECT reminder_threshold_count, reminder_threshold_size FROM maia_config WHERE id = 0;" | sql | tr -s '[:space:]' ' ')"
+    admin_reminders=$(echo "SELECT reminders FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    sql <<SQL
+UPDATE maia_config SET reminder_threshold_count = 1, reminder_threshold_size = 1;
+UPDATE maia_users SET reminders = 'Y' WHERE id = $admin_id;
+SQL
+    cron maia-cron-run send-quarantine-reminders.pl </dev/null >/dev/null 2>&1 || true
+    sleep 2
+    cron_extra=()
+    sql <<SQL
+UPDATE maia_config SET reminder_threshold_count = ${threshold_count:-0}, reminder_threshold_size = ${threshold_size:-0};
+UPDATE maia_users SET reminders = '${admin_reminders:-N}', quarantine_digest_interval = ${admin_interval:-0},
+                      last_digest_sent = NULL WHERE id = $admin_id;
+DELETE FROM maia_mail_recipients WHERE mail_id = $clock_item;
+DELETE FROM maia_mail WHERE id = $clock_item;
+SQL
+    rfc_date='^Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-3][0-9] (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-2][0-9]:[0-5][0-9]:[0-6][0-9] -0[45]00$'
+    if cron_has 'sub with_date_header' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        for what in 'Quarantine Digest' 'Quarantine Reminder'; do
+            headers=$(sink_pick "$clock_from" "$admin" "$what" header | tr -d '\r')
+            sent=$(sink_pick "$clock_from" "$admin" "$what" count)
+            dates=$(grep -i '^Date:' <<<"$headers" || true)
+            if [ "${sent:-0}" -ge 1 ] && [ "$(grep -c . <<<"$dates")" = "$sent" ] \
+                    && [ "$(grep -c -E "$rfc_date" <<<"$dates")" = "$sent" ]; then
+                first_date=${dates%%$'\n'*}
+                ok "the $what has one Date header, as RFC 5322 has it, with New York's offset: ${first_date#Date: }"
+            else
+                fail "the $what's Date header ($sent sent): $(head -n 2 <<<"${dates:-none}" | tr '\n' ' ')"
+            fi
+        done
+    else
+        skipped "this Maia source's digest has a Date header no mail program can read, and its reminder none"
+    fi
+    if cron_has 'Hello => smtp_hello()' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        greetings=$({ sink_pick "$clock_from" "$admin" 'Quarantine Digest' helo
+                      sink_pick "$clock_from" "$admin" 'Quarantine Reminder' helo; } | sort -u | tr '\n' ' ')
+        if [ "$greetings" = "cron.maia.test " ]; then
+            ok "the digest and the reminder greet the mail server as the host they come from, cron.maia.test"
+        else
+            fail "the digest and the reminder greet the mail server as: ${greetings:-nothing}"
+        fi
+    else
+        skipped "this Maia source's scripts greet the mail server as localhost.localdomain"
+    fi
+else
+    skipped "this Maia source counts the time since the last digest against the host's clock: in New York time an 8-hour interval sends one every 3 hours on PostgreSQL"
+fi
+
 # The quarantine list in the web interface escapes the envelope sender and
 # the names of banned attachments, which come from the mail as they are.
 # (all on one page: the login takes the number of items per page along)
