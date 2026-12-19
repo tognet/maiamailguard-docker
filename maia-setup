@@ -2077,8 +2077,11 @@ from_check() {
         MAIA_SCAN_PROCESSES) ok_processes "$2" ;;
         MAIA_BASE_URL) ok_web "$2" ;;
         MAIA_AUTH_METHOD)
-            case "$2" in internal | imap | pop3 | ldap | exchange | sql | external) return 0 ;; esac
-            problem="'$2' is not a way of logging in that Maia has"
+            case "$2" in internal | imap | pop3 | ldap | sql | external) return 0 ;; esac
+            case "$2" in
+                exchange) problem="Maia no longer has the exchange login method (removed in 1.0.6): use imap, with MAIA_IMAP_HOST naming the Exchange server" ;;
+                *) problem="'$2' is not a way of logging in that Maia has" ;;
+            esac
             return 1 ;;
         MAIA_IMAP_HOST | MAIA_POP3_HOST) ok_imap_host "$2" ;;
         MAIA_ADDRESS_REWRITING_TYPE | MAIA_SESSION_TIMEOUT)

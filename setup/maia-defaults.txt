@@ -508,9 +508,6 @@ K	maiad	@warnvirusrecip_maps
 K	maiad	@whitelist_sender_acl
 K	maiad	@whitelist_sender_maps
 K	web	$address_rewriting_type
-K	web	$auth_exchange_nt_domain
-K	web	$auth_exchange_only_one_domain
-K	web	$auth_exchange_params
 K	web	$auth_external
 K	web	$auth_imap_allow_plaintext
 K	web	$auth_imap_host

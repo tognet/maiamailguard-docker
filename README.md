@@ -1306,7 +1306,7 @@ without a reverse proxy.
 | `imap` | with your mail server, over IMAP: people use their e-mail address and mailbox password. What `maia-setup` proposes and `.env.example` uses |
 | `pop3` | with your mail server, over POP3 |
 | `internal` | against passwords Maia keeps itself, and mails to each new account |
-| others | LDAP, an SQL table, Exchange: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist` |
+| others | LDAP, an SQL table: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist`. Microsoft Exchange Server: `imap` |
 
 With `imap` and `pop3`, anyone whose login the mail server accepts can log in,
 and Maia creates their account at that first login. The first account to log

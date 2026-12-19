@@ -96,8 +96,8 @@ $purifier_cache = '/var/www/cache';
 
 // --- Authentication --------------------------------------------------------
 // internal (Maia's own passwords, upstream's default) | imap | pop3 | ldap |
-// exchange | sql | external. Anything beyond imap and pop3 needs its settings
-// in config.local.php.
+// sql | external. Anything beyond imap and pop3 needs its settings in
+// config.local.php. (Microsoft Exchange Server: imap.)
 $auth_method = $maia_env('MAIA_AUTH_METHOD', $auth_method);
 
 // How the e-mail address typed at the login page becomes the mail server login:
