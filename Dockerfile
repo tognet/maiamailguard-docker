@@ -27,10 +27,10 @@ ARG DEBIAN_TAG=trixie-slim
 # two values are shown, commented out, in .env.example: change them together.
 #
 # For now this is the maiad-hardening branch of the tognet fork, which holds
-# fixes that are being sent upstream to einheit/maia_mailguard_1.05 a few at a
+# fixes that are being sent upstream to einheit/maia_mailguard a few at a
 # time. It goes back to einheit's repository once that has all of them.
-ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=fc9a1df76f1d567e19194d4bcaf5329025a92078
+ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
+ARG MAIA_REF=d2d7bb1332936d3a1ca699ee578a387a0a436509
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
