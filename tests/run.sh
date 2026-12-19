@@ -4605,7 +4605,12 @@ share_line=$(docker exec "$share_cron" sed -n 's/^17 3 \* \* \* root //p' /etc/c
 share_kept=$(docker exec "$share_cron" ls -l /run/maia-share/env | cut -c1-10) || true
 if [ -n "$share_line" ] && [ "$share_kept" = "-rw-------" ]; then
     docker exec "$share_cron" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$share_line" || true
-    sleep 2
+    # Its line reaches the container's log through a pipe, which can lag
+    # (under Podman more than 2 seconds): wait up to 30.
+    for _ in $(seq 1 30); do
+        docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since' && break
+        sleep 1
+    done
     if docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since'; then
         ok "its nightly line publishes as cron starts it, without the container's settings: here, unchanged"
     else
