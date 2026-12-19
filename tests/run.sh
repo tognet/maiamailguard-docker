@@ -4502,7 +4502,10 @@ fi
 status=0; out=$(printf 'not the passphrase\n' | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
           fetch --from-file /share-in/site.maia --out /share-out --passphrase-stdin --report) || status=$?
 cp "$share_work/file/site.maia" "$share_work/file/changed.maia"
-printf 'x' | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+# One byte changed: an x there, or a y where there was an x already.
+if [ "$(dd if="$share_work/file/changed.maia" bs=1 skip=70 count=1 2>/dev/null)" = x ]; then byte=y; else byte=x; fi
+printf '%s' "$byte" | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+cmp -s "$share_work/file/site.maia" "$share_work/file/changed.maia" && fail "the file's byte 70 did not change"
 status2=0; out2=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
           fetch --from-file /share-in/changed.maia --out /share-out --passphrase-stdin --report) || status2=$?
 printf 'not one\n' >"$share_work/file/other.maia"
@@ -4605,7 +4608,12 @@ share_line=$(docker exec "$share_cron" sed -n 's/^17 3 \* \* \* root //p' /etc/c
 share_kept=$(docker exec "$share_cron" ls -l /run/maia-share/env | cut -c1-10) || true
 if [ -n "$share_line" ] && [ "$share_kept" = "-rw-------" ]; then
     docker exec "$share_cron" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$share_line" || true
-    sleep 2
+    # On FreeBSD its output reaches the container's log through a pipe and
+    # a reader: a moment, at most.
+    for _ in $(seq 1 10); do
+        docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since' && break
+        sleep 1
+    done
     if docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since'; then
         ok "its nightly line publishes as cron starts it, without the container's settings: here, unchanged"
     else

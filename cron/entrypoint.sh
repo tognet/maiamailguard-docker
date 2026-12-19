@@ -95,6 +95,12 @@ if [ "${MAIA_TXREP_SQL:-1}" != 0 ] && [ "$txrep_days" -gt 0 ]; then
     echo "maia: senders not seen for $txrep_days days leave SpamAssassin's reputation table on Sundays at 04:37 (MAIA_TXREP_EXPIRE_DAYS)" >&2
 fi
 
+# On FreeBSD, where PID 1 is not this container's, the pipe maia-cron-run
+# and the nightly maia-share write to, so their output reaches the container
+# log (nothing on Linux). Opened before "schedule from" is logged, so that
+# once that line is there, so is the pipe.
+maia_container_log_pipe
+
 crontab_file=$(maia_local cron crontab crontab)
 if [ -z "$crontab_file" ]; then
     crontab_file=/usr/share/maia/local/cron/crontab
@@ -104,10 +110,6 @@ if ! crontab -u root "$crontab_file"; then
     echo "maia: $(maia_host_path "$crontab_file") is not a schedule cron accepts (see above)" >&2
     exit 1
 fi
-
-# On FreeBSD, where PID 1 is not this container's, the pipe maia-cron-run
-# writes to so its output reaches the container log (nothing on Linux).
-maia_container_log_pipe
 
 # shellcheck disable=SC2086 # -f on Linux, -n on FreeBSD
 exec cron $MAIA_CRON_FOREGROUND
