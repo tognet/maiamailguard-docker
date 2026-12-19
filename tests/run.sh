@@ -802,6 +802,34 @@ case "$got" in
     200) ok "the administration pages open for that account" ;;
     *) fail "admindex.php returned HTTP $got for the administrator" ;;
 esac
+# The virus and rule charts are drawn with GD. They used PEAR's Image_Graph,
+# which no current install has, and ended in a fatal error (the web log is
+# checked for those below). Sources from before the change skip this.
+if docker exec "$web" test -f /var/www/maia/chart_bars.php; then
+    sql <<'SQL'
+INSERT INTO maia_viruses (virus_name, count) VALUES ('Maia.Test.Chart-Virus', 2);
+INSERT INTO maia_sa_rules (rule_name, rule_count) VALUES ('MAIA_TEST_CHART_RULE', 3);
+SQL
+    for chart in chart_virus.php chart_rules.php; do
+        for size in '?thumb=1' ''; do
+            png=$(mktemp)
+            got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/$chart$size" || true)
+            if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+                ok "$chart$size is a PNG drawn with GD"
+            else
+                fail "$chart$size answered '$got' and not a PNG"
+                head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+            fi
+            rm -f "$png"
+        done
+    done
+    sql <<'SQL'
+DELETE FROM maia_viruses WHERE virus_name = 'Maia.Test.Chart-Virus';
+DELETE FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_CHART_RULE';
+SQL
+else
+    skipped "this Maia source draws the virus and rule charts with PEAR's Image_Graph"
+fi
 rm -f "$jar"
 if docker exec "$web" maia-create-admin second@example.com >/dev/null 2>&1; then
     fail "a second maia-create-admin should be refused"
