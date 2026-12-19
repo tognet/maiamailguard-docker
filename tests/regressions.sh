@@ -1484,7 +1484,8 @@ SQL
     else
         skipped "this Maia source's digest has a Date header no mail program can read, and its reminder none"
     fi
-    if cron_has 'Hello => smtp_hello()' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+    # (the image rewrites the connect line itself: look for the function)
+    if cron_has 'sub smtp_hello()' /var/lib/maia/scripts/send-quarantine-digests.pl; then
         greetings=$({ sink_pick "$clock_from" "$admin" 'Quarantine Digest' helo
                       sink_pick "$clock_from" "$admin" 'Quarantine Reminder' helo; } | sort -u | tr '\n' ' ')
         if [ "$greetings" = "cron.maia.test " ]; then
