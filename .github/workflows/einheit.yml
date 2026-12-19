@@ -1,7 +1,7 @@
 name: einheit
 
 # The whole test suite, on Linux and on FreeBSD, against the master branch of
-# einheit/maia_mailguard_1.05, the repository this project builds from once
+# einheit/maia_mailguard, the repository this project builds from once
 # it has every fix the pinned source has. Every night, when that branch has
 # changed since it was last tested here; or by hand.
 #
@@ -43,7 +43,7 @@ jobs:
       - name: einheit's master
         id: head
         run: |
-          ref=$(git ls-remote https://github.com/einheit/maia_mailguard_1.05.git refs/heads/master | cut -f1)
+          ref=$(git ls-remote https://github.com/einheit/maia_mailguard.git refs/heads/master | cut -f1)
           printf '%s' "$ref" | grep -Eqx '[0-9a-f]{40}' || { echo "einheit's master could not be read"; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "einheit's master is $ref"
@@ -67,7 +67,7 @@ jobs:
     if: ${{ needs.which.outputs.tested != 'true' || inputs.force }}
     uses: ./.github/workflows/build.yml
     with:
-      maia_repo: https://github.com/einheit/maia_mailguard_1.05
+      maia_repo: https://github.com/einheit/maia_mailguard
       maia_ref: ${{ needs.which.outputs.ref }}
       strict: false
 
@@ -76,7 +76,7 @@ jobs:
     if: ${{ needs.which.outputs.tested != 'true' || inputs.force }}
     uses: ./.github/workflows/freebsd.yml
     with:
-      maia_repo: https://github.com/einheit/maia_mailguard_1.05
+      maia_repo: https://github.com/einheit/maia_mailguard
       maia_ref: ${{ needs.which.outputs.ref }}
       strict: false
 
@@ -99,7 +99,7 @@ jobs:
           RUN: ${{ github.run_id }}
         run: |
           {
-            echo "### einheit/maia_mailguard_1.05 master at \`${REF:0:12}\`"
+            echo "### einheit/maia_mailguard master at \`${REF:0:12}\`"
             echo
           } >>"$GITHUB_STEP_SUMMARY"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \

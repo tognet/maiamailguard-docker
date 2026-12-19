@@ -5,10 +5,10 @@
 #    A value the setting has in one of Maia's templates: maiad.conf (part
 #    maiad), maia.conf (maia) and config.php (web), of every version in the
 #    git history of Maia 1.0 (github.com/technion/maia_mailguard) and of
-#    1.05 and 1.0.6 (github.com/einheit/maia_mailguard_1.05 and its fork
-#    tognet/maia_mailguard_1.05). The value is written without its spaces and
-#    comments. A setting an old file gives one of these values is left to the
-#    new version's default.
+#    1.05 and 1.0.6 (github.com/einheit/maia_mailguard, maia_mailguard_1.05
+#    before, and its fork tognet/maia_mailguard). The value is written
+#    without its spaces and comments. A setting an old file gives one of these
+#    values is left to the new version's default.
 #
 # K  PART  SETTING
 #    A setting the current version reads: for maiad, the variables maiad
