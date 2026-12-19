@@ -51,7 +51,8 @@
 # here, and the passphrase is kept, for root only, in
 # MAIA_DIR/keys/maia-share.conf. The other hosts' addresses, from the list
 # of hosts that comes with it, are offered as MAIA_TRUSTED_HOSTS, and this
-# host goes into that list.
+# host goes into that list. --join --from-file FILE takes them from a file
+# that maia-setup --share --to FILE wrote, instead of the database.
 #
 # --share, on the host that runs maia-cron, switches sharing on: it asks for
 # a passphrase (one is made up unless you give your own), keeps it in
@@ -62,12 +63,18 @@
 # there (compose.multihost.yaml), starting the containers again. Run again,
 # it sets a new passphrase. It ends with the list of hosts.
 #
+# --share --to FILE writes the same, sealed under the same passphrase, to
+# FILE instead, and changes nothing else: for a host that joins without the
+# database. Where sharing through the database is off, the passphrase is
+# not kept (one is made up unless you give your own).
+#
 # --sync, on a host that joined, fetches what is shared again and shows how
 # it differs from this host's settings and files; you take all of it, choose
 # one by one, or change nothing (--yes takes all of it; --print only shows).
 # What it replaces is kept in MAIA_DIR/backups/sync-DATE first, and the
 # containers concerned start again. A passphrase that no longer opens it is
-# asked for anew (--passphrase-file FILE).
+# asked for anew (--passphrase-file FILE). --sync --from-file FILE takes a
+# newer file of maia-setup --share --to instead.
 #
 # Run as root, it also offers to prepare the host, if that is not done yet:
 # on Linux Docker with its Compose plugin (linux/host-setup.sh), on FreeBSD
@@ -121,6 +128,8 @@
 #   --share          on the host that runs maia-cron: share its settings with
 #                    the hosts that join (see above)
 #   --sync           on a host that joined: take what changed (see above)
+#   --to FILE        with --share: write what is shared to FILE instead
+#   --from-file FILE with --join or --sync: take what is shared from FILE
 #   --passphrase-file FILE
 #                    with --join, --share or --sync: the passphrase, from FILE,
 #                    without asking
@@ -697,7 +706,7 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_own_backup=0 want_db_check=1
-from_dir="" want_join=0 want_share=0 want_sync=0 passphrase_file=""
+from_dir="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -738,6 +747,16 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || die "--passphrase-file needs a file"
             passphrase_file=$2
             shift ;;
+        --to)
+            [ "$#" -ge 2 ] || die "--to needs the file to write"
+            share_to=$2
+            shift ;;
+        --to=*) share_to=${1#--to=} ;;
+        --from-file)
+            [ "$#" -ge 2 ] || die "--from-file needs the file maia-setup --share --to wrote"
+            share_from_file=$2
+            shift ;;
+        --from-file=*) share_from_file=${1#--from-file=} ;;
         --passphrase-file=*) passphrase_file=${1#--passphrase-file=} ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a folder"
@@ -773,6 +792,17 @@ if [ "$want_share" = 1 ]; then
 fi
 if [ "$want_sync" = 1 ]; then
     [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$from_dir" ] && die "--sync does only that: run it by itself, on a host that joined"
+fi
+if [ -n "$share_to" ]; then
+    [ "$want_share" = 1 ] || die "--to goes with --share: ./maia-setup --share --to FILE, on the host that runs maia-cron"
+    case "$share_to" in /*) ;; *) share_to=$PWD/$share_to ;; esac
+    [ -d "$share_to" ] && die "--to: $share_to is a folder; name the file to write"
+    [ -d "$(dirname "$share_to")" ] || die "--to: there is no folder $(dirname "$share_to")"
+fi
+if [ -n "$share_from_file" ]; then
+    [ "$want_join" = 1 ] || [ "$want_sync" = 1 ] || die "--from-file goes with --join or --sync"
+    case "$share_from_file" in /*) ;; *) share_from_file=$PWD/$share_from_file ;; esac
+    [ -f "$share_from_file" ] && [ -r "$share_from_file" ] || die "--from-file: there is no file $share_from_file to read"
 fi
 if [ -n "$passphrase_file" ]; then
     [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ "$want_sync" = 1 ] || die "--passphrase-file goes with --join, --share or --sync"
@@ -1081,10 +1111,12 @@ join_out=""
 cleanup_all() {
     if [ -n "${from_out:-}" ] && [ -d "$from_out" ]; then rm -rf "$from_out"; fi
     if [ -n "$join_out" ] && [ -d "$join_out" ]; then rm -rf "$join_out"; fi
+    if [ -n "${join_in:-}" ] && [ -d "$join_in" ]; then rm -rf "$join_in"; fi
+    if [ -n "${export_out:-}" ] && [ -d "$export_out" ]; then rm -rf "$export_out"; fi
 }
 
 # Fetching what is shared, for --join and --sync.
-join_pass="" join_host="" join_published="" join_answers="" join_extras="" join_skipped=""
+join_pass="" join_host="" join_published="" join_answers="" join_extras="" join_skipped="" join_in=""
 join_value() { printf '%s\n' "$join_report" | sed -n "s/^share $1=//p" | head -n 1; }
 join_ask_passphrase() {
     if [ -n "$passphrase_file" ]; then
@@ -1133,15 +1165,26 @@ join_run() {
     trap 'exit 1' HUP INT TERM
     _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
     say ""
-    say "Fetching what is shared: maia-share, in $join_image"
-    join_report=$(share_in_image "$join_out" fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report 2>"$_err")
+    if [ -n "$share_from_file" ]; then
+        # The file, in a folder of its own that the container reads.
+        [ -n "$join_in" ] && rm -rf "$join_in"
+        join_in=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-in.XXXXXX") || die "could not make a temporary folder"
+        cp "$share_from_file" "$join_in/bundle" || die "could not read $share_from_file"
+        say "Reading $share_from_file: maia-share, in $join_image"
+        join_report=$(share_in_image "$join_out" fetch --from-file /share-in/bundle --out /share-out \
+            --owner "$(id -u):$(id -g)" --passphrase-stdin --report 2>"$_err")
+    else
+        say "Fetching what is shared: maia-share, in $join_image"
+        join_report=$(share_in_image "$join_out" fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report 2>"$_err")
+    fi
     join_status=$?
     join_messages=$(tail -n 8 "$_err")
     rm -f "$_err"
 }
 # share_in_image DIR ARGS...: maia-share ARGS in $join_image, with the
 # database settings given here and the passphrase on its input; DIR, if
-# not empty, as its /share-out.
+# not empty, as its /share-out, and $join_in, if there is one, as its
+# /share-in.
 share_in_image() {
     _vol=$1
     shift
@@ -1150,7 +1193,7 @@ share_in_image() {
             MAIA_DB_NAME=$(get MAIA_DB_NAME) MAIA_DB_USER=$(get MAIA_DB_USER) MAIA_DB_PASSWORD=$(get MAIA_DB_PASSWORD) \
             "$engine_cmd" run --rm -i --entrypoint maia-share \
                 -e MAIA_DB_TYPE -e MAIA_DB_HOST -e MAIA_DB_PORT -e MAIA_DB_NAME -e MAIA_DB_USER -e MAIA_DB_PASSWORD \
-                ${_vol:+-v "$_vol:/share-out"} "$join_image" "$@" )
+                ${_vol:+-v "$_vol:/share-out"} ${join_in:+-v "$join_in:/share-in:ro"} "$join_image" "$@" )
 }
 # join_register: this host in the list of hosts, as one that joined: its
 # name, parts, address for the others and mail server's name.
@@ -1165,6 +1208,10 @@ join_register() {
     rm -f "$_err"
     if [ "$_status" = 0 ]; then
         say "  this host is in the list of hosts, as $1"
+    elif [ -n "$share_from_file" ]; then
+        # From a file: the database may share nothing, or under another
+        # passphrase. No list of hosts then.
+        :
     else
         say "  this host could not be put in the list of hosts (status $_status); maia-setup --sync does it later:"
         _e=$(printf '%s\n' "$join_reg" | sed -n 's/^share error=//p' | head -n 1)
@@ -1201,6 +1248,117 @@ share_part() {
         *) here "$_part" ;;
     esac
 }
+# --share --to FILE: what is shared, sealed, to a file; nothing else changes.
+export_out=""
+share_export() {
+    _conf_pass=""
+    [ -f "$share_conf" ] && _conf_pass=$(sed -n 's/^passphrase=//p' "$share_conf" | head -n 1)
+    _label=""
+    [ -f "$share_conf" ] && _label=$(sed -n 's/^host=//p' "$share_conf" | head -n 1)
+    [ -n "$_label" ] || _label=$(host_label)
+    _made=0 _kept=0
+    if [ -n "$passphrase_file" ]; then
+        _pass=$(read_passphrase "$passphrase_file") || exit 1
+    elif [ -n "$_conf_pass" ]; then
+        _pass=$_conf_pass _kept=1
+    elif [ "$mode" = none ]; then
+        _pass=$(new_passphrase); _made=1
+    else
+        _text="The file holds what hosts that join take from this one: .env's settings, but for the database's and those that are this host's own, and your files in $share_dir (spamassassin, templates, scan, web, mx, and the key of mail stored encrypted), sealed under a passphrase.
+
+This host does not share through the database (maia-setup --share), so the passphrase is not kept here: the host that joins asks for it."
+        _how=$(ui_menu "Write what is shared to a file" "$_text" made \
+            made "A passphrase made up for me" \
+            own "A passphrase of my own") || leave
+        if [ "$_how" = made ]; then
+            _pass=$(new_passphrase); _made=1
+        else
+            while :; do
+                _pass=$(ui_input "The passphrase" "At least 12 characters. The host that joins asks for it." "" secret) || leave
+                ok_passphrase "$_pass" && break
+                ui_note "That passphrase cannot be used" "$problem"
+            done
+        fi
+    fi
+    ok_passphrase "$_pass" || die "the passphrase${passphrase_file:+ in $passphrase_file}: $problem"
+    [ "$(printf '%s' "$_pass" | wc -c)" -ge 12 ] || die "could not make up a passphrase"
+    if [ -e "$share_to" ] && [ "$mode" != none ]; then
+        ui_yesno "Replace the file?" "There is a file $share_to already. Replace it?" yes || leave
+    fi
+
+    say ""
+    say "Building maia-cron: $compose_cmd build maia-cron"
+    # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+    ( cd "$dir" && $compose_cmd build maia-cron ) >&2 || die "$compose_cmd build maia-cron did not finish (above). Nothing was written."
+    export_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-export.XXXXXX") || die "could not make a temporary folder"
+    trap cleanup_all EXIT
+    trap 'exit 1' HUP INT TERM
+    # maia-cron reads the other parts' folders: through compose.share.yaml
+    # where sharing is on, or else mounted for this once.
+    set --
+    case ":$(old COMPOSE_FILE):" in
+        *:compose.share.yaml:*) ;;
+        *)
+            for _f in scan web mx; do
+                [ -d "$share_dir/$_f" ] && set -- "$@" -v "$share_dir/$_f:/etc/maia/shared/$_f:ro"
+            done ;;
+    esac
+    say ""
+    say "Writing what is shared: maia-share, in maia-cron"
+    _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+    # shellcheck disable=SC2086
+    _rep=$( printf '%s\n' "$_pass" | ( cd "$dir" && $compose_cmd run --rm --no-deps -T --entrypoint maia-share "$@" \
+        -v "$export_out:/share-out" maia-cron export --out /share-out/bundle --name "$_label" \
+        --owner "$(id -u):$(id -g)" --passphrase-stdin --report 2>"$_err" ) )
+    _status=$?
+    _messages=$(tail -n 8 "$_err")
+    rm -f "$_err"
+    _value() { printf '%s\n' "$_rep" | sed -n "s/^share $1=//p" | head -n 1; }
+    if [ "$(_value status)" != exported ] || [ ! -s "$export_out/bundle" ]; then
+        say "Not written (status $_status${_rep:+: $(_value status)}):"
+        [ -n "$(_value error)" ] && show_text "$(_value error)"
+        [ -n "$_messages" ] && printf '%s\n' "$_messages" >&2
+        die "nothing was written"
+    fi
+    _tmp=$share_to.new.$$
+    if ! { cp "$export_out/bundle" "$_tmp" && chmod 0600 "$_tmp" && mv -f "$_tmp" "$share_to"; }; then
+        rm -f "$_tmp"
+        die "could not write $share_to"
+    fi
+
+    _say_pass="the passphrase you gave"
+    [ "$_made" = 1 ] && _say_pass="the passphrase
+      $_pass
+(not kept on this host: note it now)"
+    [ "$_kept" = 1 ] && _say_pass="the passphrase in $share_conf (the one sharing through the database uses)"
+    _key=""
+    [ -n "$(old MAIA_KEY_FILE)" ] && _key=" It holds the key of mail stored encrypted: keep it as you keep that key, and delete it once the host has joined."
+    _db_note=""
+    case ",$(old COMPOSE_PROFILES)," in
+        *,database,*)
+            case ":$(old COMPOSE_FILE):" in
+                *:compose.multihost.yaml:*) ;;
+                *) _db_note="
+
+Maia's database runs in a container on this host, and other hosts cannot reach it yet: ./maia-setup --share publishes its port for them (and shares through the database too)." ;;
+            esac ;;
+    esac
+    _text="Written: $share_to, with $(_value settings) settings and $(_value files) files, sealed under $_say_pass
+
+To add a host: copy the file to it, and there run
+  ./maia-setup --join --from-file $(basename "$share_to")
+It asks for the database (as in this host's .env) and the passphrase.$_key$_db_note"
+    if [ "$mode" = none ]; then
+        say ""
+        show_text "$_text"
+    else
+        ui_note "The file is written" "$_text"
+        say ""
+        show_text "$_text"
+    fi
+    exit 0
+}
+
 share_main() {
     [ "$had_env" = 1 ] || die "--share: this host has no .env yet. Set it up first (./maia-setup); then share its settings."
     _profiles=$(old COMPOSE_PROFILES)
@@ -1208,6 +1366,7 @@ share_main() {
         *,cron,*) ;;
         *) die "--share runs on the host that runs maia-cron (cron in COMPOSE_PROFILES); this one runs ${_profiles:-nothing}." ;;
     esac
+    [ -n "$share_to" ] && share_export
     _had=0
     [ -f "$share_conf" ] && _had=1
     _made=0
@@ -1443,7 +1602,7 @@ In a firewall, let only your server subnets reach $_addr on $_ports_list. Docker
   - the database: $_kind, at $_db; database ${_name:-maia}, account ${_user:-maia}, and that account's password (MAIA_DB_PASSWORD in this host's .env);
   - $_say_pass
 
-It is kept in $share_conf, for root only.$_db_note"
+It is kept in $share_conf, for root only. (Without the database: ./maia-setup --share --to FILE writes the same to a file, for ./maia-setup --join --from-file FILE there.)$_db_note"
     # The list of hosts, as the database has it now.
     _list=$(printf '%s\n' "$_rep" | sed -n 's/^share host_entry=//p')
     if [ -n "$_list" ]; then
@@ -1494,13 +1653,21 @@ sync_main() {
         case "$(join_value status)" in
             opened) break ;;
             wrong-passphrase)
-                if [ "$mode" = none ] || [ -n "$passphrase_file" ]; then
-                    die "the passphrase${passphrase_file:+ in $passphrase_file} does not open what is shared in $(join_value where) (published by $(join_value host_row)): it may have a new one. Give it with --passphrase-file FILE"
+                if [ -n "$share_from_file" ]; then
+                    if [ "$mode" = none ] || [ -n "$passphrase_file" ]; then
+                        die "the passphrase${passphrase_file:+ in $passphrase_file} does not open $share_from_file: it may be under a new one. Give it with --passphrase-file FILE"
+                    fi
+                    ui_note "A new passphrase?" "$share_from_file does not open with the passphrase this host keeps: maia-setup --share --to may have used another. Give that one; it is kept in $share_conf."
+                else
+                    if [ "$mode" = none ] || [ -n "$passphrase_file" ]; then
+                        die "the passphrase${passphrase_file:+ in $passphrase_file} does not open what is shared in $(join_value where) (published by $(join_value host_row)): it may have a new one. Give it with --passphrase-file FILE"
+                    fi
+                    ui_note "A new passphrase?" "What is shared in that database, published by $(join_value host_row) at $(join_value published_row) (UTC), does not open with the passphrase this host keeps: maia-setup --share there may have set a new one, and shows it. Give the new one; it is kept in $share_conf."
                 fi
-                ui_note "A new passphrase?" "What is shared in that database, published by $(join_value host_row) at $(join_value published_row) (UTC), does not open with the passphrase this host keeps: maia-setup --share there may have set a new one, and shows it. Give the new one; it is kept in $share_conf."
                 join_ask_passphrase
                 ;;
-            none) die "nothing is shared in $(join_value where) (any more): maia-setup --share, on the host that runs maia-cron, shares it" ;;
+            not-a-bundle) die "$share_from_file is not a file of maia-setup --share --to" ;;
+            none) die "nothing is shared in $(join_value where) (any more): maia-setup --share, on the host that runs maia-cron, shares it; or take a file of maia-setup --share --to there with --sync --from-file FILE" ;;
             unreachable)
                 say ""
                 show_text "The database did not answer: $(join_value error)"
@@ -1581,7 +1748,11 @@ sync_main() {
     done
 
     {
-        echo "Shared by $join_host, published $join_published (UTC)."
+        if [ -n "$share_from_file" ]; then
+            echo "Shared by $join_host, in $share_from_file, written $join_published (UTC)."
+        else
+            echo "Shared by $join_host, published $join_published (UTC)."
+        fi
         echo "How this host, $_name, differs:"
         echo ""
         if [ -s "$_diff.settings" ]; then
@@ -1771,7 +1942,7 @@ begin=""
 if [ "$want_join" = 1 ]; then
     begin="join"
 elif [ "$state" = new ] && [ -z "$from_dir" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
-    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can take over from an earlier Maia, using its database; or it can join a Maia of these containers that already works, as one more mail server, filter or web interface." new \
+    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can take over from an earlier Maia, using its database; or it can join a Maia of these containers that already works, as one more mail server, filter or web interface, with the settings that Maia shares, from its database or a file (maia-setup --share there)." new \
         new "A new Maia" \
         takeover "Take over from an earlier Maia (before 1.0.6), using its database" \
         join "Join a Maia of these containers that already works") || leave
@@ -2145,6 +2316,20 @@ fi
 # last question). It writes into join_out: info, env (NAME<TAB>value),
 # files.list (MODE<TAB>path) and files/. The settings this tool asks about
 # become the answers offered; the others are lines of yours in .env.
+# join_ask_file: the file of maia-setup --share --to to read (status 1:
+# none given).
+join_ask_file() {
+    while :; do
+        _f=$(ui_input "The file" "The file maia-setup --share --to FILE wrote on the host that runs maia-cron, copied to this host. Leave it empty to go back." "$share_from_file" optional) || leave
+        [ -z "$_f" ] && return 1
+        case "$_f" in /*) ;; *) _f=$PWD/$_f ;; esac
+        if [ -f "$_f" ] && [ -r "$_f" ]; then
+            share_from_file=$_f
+            return 0
+        fi
+        ui_note "That file cannot be used" "There is no file $_f to read."
+    done
+}
 join_fetch() {
     join_ask_passphrase
     join_build
@@ -2155,16 +2340,31 @@ join_fetch() {
             none)
                 _text="Nothing is shared in that database ($(join_value where)) yet. On the host that runs maia-cron, switch sharing on:
   ./maia-setup --share
-It shows the passphrase to give here."
-                [ "$mode" = none ] && { say ""; show_text "$_text"; die "nothing is shared in that database yet"; }
+It shows the passphrase to give here. Or write what it shares to a file there, with ./maia-setup --share --to FILE, and copy that file here."
+                [ "$mode" = none ] && { say ""; show_text "$_text"; die "nothing is shared in that database yet (or give the file: --from-file FILE)"; }
                 _how=$(ui_menu "Nothing is shared yet" "$_text" again \
                     again "Look again (maia-setup --share has run)" \
+                    file "Read the file of maia-setup --share --to" \
                     stop "Stop here; nothing is written") || leave
-                [ "$_how" = again ] || leave
+                case "$_how" in
+                    again) ;;
+                    file) join_ask_file || true ;;
+                    *) leave ;;
+                esac
+                ;;
+            not-a-bundle)
+                [ "$mode" = none ] && die "$share_from_file is not a file of maia-setup --share --to"
+                ui_note "That is not the file" "$share_from_file is not one that maia-setup --share --to wrote."
+                join_ask_file || { share_from_file=""; }
                 ;;
             wrong-passphrase)
-                [ "$mode" = none ] && die "the passphrase does not open what is shared in $(join_value where) (published by $(join_value host_row))"
-                ui_note "The passphrase does not open it" "What is shared in that database, published by $(join_value host_row) at $(join_value published_row) (UTC), does not open with that passphrase. maia-setup --share on that host shows it, or sets a new one."
+                if [ -n "$share_from_file" ]; then
+                    [ "$mode" = none ] && die "the passphrase does not open $share_from_file"
+                    ui_note "The passphrase does not open it" "$share_from_file does not open with that passphrase: the one maia-setup --share --to used, which it showed if it made it up."
+                else
+                    [ "$mode" = none ] && die "the passphrase does not open what is shared in $(join_value where) (published by $(join_value host_row))"
+                    ui_note "The passphrase does not open it" "What is shared in that database, published by $(join_value host_row) at $(join_value published_row) (UTC), does not open with that passphrase. maia-setup --share on that host shows it, or sets a new one."
+                fi
                 passphrase_file=""
                 join_ask_passphrase
                 ;;
@@ -2192,7 +2392,11 @@ It shows the passphrase to give here."
     done
     join_host=$(sed -n 's/^host=//p' "$join_out/info" | head -n 1)
     join_published=$(sed -n 's/^published=//p' "$join_out/info" | head -n 1)
-    say "  shared by $join_host, published $join_published: $(join_value settings) settings, $(join_value files) files"
+    if [ -n "$share_from_file" ]; then
+        say "  shared by $join_host, in a file written $join_published: $(join_value settings) settings, $(join_value files) files"
+    else
+        say "  shared by $join_host, published $join_published: $(join_value settings) settings, $(join_value files) files"
+    fi
 }
 join_apply() {
     _lines=""
@@ -4054,7 +4258,9 @@ fi
             echo "       goes on to ($(get MAIA_DELIVER_HOST)) takes mail from this host;"
         fi
         echo "     - then send a test message through it, and find it in the web interface."
-        printf '%s\n' "The settings and files came from $join_host, which shares them; change them there, then run maia-setup --sync here to take them." \
+        _later="then run maia-setup --sync here to take them"
+        [ -n "$share_from_file" ] && _later="then write a new file there (--share --to FILE) and take it here: maia-setup --sync --from-file FILE"
+        printf '%s\n' "The settings and files came from $join_host, which shares them; change them there, $_later." \
             | fold -s -w 72 | sed -e 's/[[:space:]]*$//' -e 's/^/     /'
         _n=$((_n + 1))
     elif [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then

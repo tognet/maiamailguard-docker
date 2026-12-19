@@ -4376,16 +4376,18 @@ fi
 # that on), encrypted under a passphrase; a host that joins fetches them with
 # maia-share in the filter's image (maia-setup --join). Here, with this
 # database: what is published, that it opens only with the passphrase and
-# unchanged, that only one host publishes, the list of hosts (maia-setup
-# --join and --sync put a host in it; a new passphrase keeps it), and
-# maia-cron publishing at its start and from its nightly line.
+# unchanged, the same written to a file and read without the database
+# (maia-setup --share --to, --join --from-file), that only one host
+# publishes, the list of hosts (maia-setup --join and --sync put a host in
+# it; a new passphrase keeps it), and maia-cron publishing at its start and
+# from its nightly line.
 note "maia-share: the settings hosts share, through the database"
 share_work=$(mktemp -d)
 chmod 0777 "$share_work"
 share_pass="correct horse battery staple"
 mkdir -p "$share_work/keys" "$share_work/nokeys" "$share_work/spamassassin/channel.d" "$share_work/templates" \
     "$share_work/shared/scan" "$share_work/shared/web" "$share_work/shared/mx" "$share_work/out" "$share_work/out2" "$share_work/out3" \
-    "$share_work/out4"
+    "$share_work/out4" "$share_work/file" "$share_work/out5" "$share_work/out6"
 printf 'score MAIA_SHARE_TEST 1.0\n' >"$share_work/spamassassin/local.cf"
 printf 'channel kam\n' >"$share_work/spamassassin/channel.d/KAM_channel.conf"
 printf 'not shared\n' >"$share_work/spamassassin/.hidden"
@@ -4472,6 +4474,45 @@ if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ] &&
     ok "another passphrase does not open it, and nothing is written"
 else
     fail "a wrong passphrase (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+
+# The same, to a file (maia-setup --share --to), and read from it in the
+# filter's image with no database at all (--join --from-file).
+status=0; out=$(share "${share_env[@]}" "${share_mounts[@]}" -v "$share_work/file:/share-out" "$CRON_IMAGE" \
+          export --out /share-out/site.maia --owner "$(id -u):$(id -g)" --report </dev/null) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = exported ] && [ "$(share_value "$out" files)" = 6 ] \
+        && [ "$(head -c 8 "$share_work/file/site.maia")" = MAIASHR1 ] && [ "$(ls -l "$share_work/file/site.maia" | cut -c1-10)" = "-rw-------" ] \
+        && [ "$(ls -ln "$share_work/file/site.maia" | awk '{ print $3 }')" = "$(id -u)" ] && ! grep -q 'MAIA_MAIL_DOMAIN' "$share_work/file/site.maia"; then
+    ok "written to a file: sealed as in the database, for the account that asked only"
+else
+    fail "maia-share export (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+from_file() {
+    docker run --rm -i --network none --entrypoint maia-share -v "$share_work/file:/share-in:ro" "$@" 2>&1
+}
+status=0; out=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out5:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/site.maia --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && diff -r "$share_work/out/files" "$share_work/out5/files" >/dev/null \
+        && cmp -s "$share_work/out/env" "$share_work/out5/env" && cmp -s "$share_work/out/files.list" "$share_work/out5/files.list" \
+        && [ ! -s "$share_work/out5/hosts" ] && grep -q '^host=cron1.example.net$' "$share_work/out5/info"; then
+    ok "read from the file without a database: the same settings and files as fetched from it, and no list of hosts"
+else
+    fail "fetch --from-file (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+status=0; out=$(printf 'not the passphrase\n' | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/site.maia --out /share-out --passphrase-stdin --report) || status=$?
+cp "$share_work/file/site.maia" "$share_work/file/changed.maia"
+printf 'x' | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+status2=0; out2=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/changed.maia --out /share-out --passphrase-stdin --report) || status2=$?
+printf 'not one\n' >"$share_work/file/other.maia"
+status3=0; out3=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/other.maia --out /share-out --passphrase-stdin --report) || status3=$?
+if [ "$status" = 5 ] && [ "$status2" = 5 ] && [ "$status3" = 7 ] && [ "$(share_value "$out3" status)" = not-a-bundle ] \
+        && [ ! -e "$share_work/out6/env" ]; then
+    ok "the file does not open with another passphrase, nor once changed; another file is not taken for one; nothing is written"
+else
+    fail "the file refused: $status/$status2/$status3: $(tr '\n' '|' <<<"$out") / $(tr '\n' '|' <<<"$out2") / $(tr '\n' '|' <<<"$out3")"
 fi
 
 # Only one host publishes: another one is refused, unless it takes over.

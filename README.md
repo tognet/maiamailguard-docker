@@ -778,8 +778,9 @@ with nothing but the standard tools every Linux has.
   [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs
   `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
-  host, takes them from there, and `--sync` later takes what changed. See
-  [Adding a host](#adding-a-host).
+  host, takes them from there, and `--sync` later takes what changed.
+  `--share --to FILE` and `--join --from-file FILE` do the same through a
+  file. See [Adding a host](#adding-a-host).
 - **A database on another server.** It asks whether Maia already uses it,
   which decides the next steps it prints. One in use is looked at before
   the start, and an upgrade of its layout or a move of SpamAssassin's data
@@ -1399,7 +1400,8 @@ Rules for several hosts:
 A Maia that runs already can take on more hosts: one more mail server and
 filter for a second MX record, a filter for mail servers elsewhere, or a web
 interface. A new host takes the settings and your own files from the others,
-through Maia's database, so that it filters as they do.
+through Maia's database, so that it filters as they do. Or, without the
+database, from a file (see [Through a file](#through-a-file) below).
 
 **On the host that runs `maia-cron`,** switch it on once:
 
@@ -1460,6 +1462,8 @@ containers that already works", or `./maia-setup --join`:
 - **The answers** then start from what is shared, and the settings it does
   not ask about go into `.env` as they are. Only this host's own are new:
   its mail server's name, its address for the other hosts, and the like.
+- **Nothing shared in the database?** Look again once `--share` has run, or
+  read a file of `--share --to` instead ([Through a file](#through-a-file)).
 - **Your files** for the parts that run there go into `/opt/maia`. A file of
   yours that is there already and differs stays; the shared one goes beside
   it, as `.shared`. The passphrase is kept in
@@ -1503,6 +1507,35 @@ To stop sharing, remove `/opt/maia/keys/maia-share.conf` on the host that
 runs `maia-cron`, and the rows (`DELETE FROM maia_docker_shared`) if you
 like. `maia-share hosts` in a container there shows the list of hosts, and
 `maia-share forget NAME` takes a host out of it.
+
+##### Through a file
+
+The same can go from host to host as a file instead, for a site that would
+rather not keep it in the database, or whose database account may not make
+the table. On the host that runs `maia-cron`:
+
+```sh
+./maia-setup --share --to /root/site.maia
+```
+
+It writes what `--share` would publish to that file (for root only), sealed
+the same way, and changes nothing else: sharing through the database stays
+as it was. With sharing on, it uses the passphrase kept; otherwise it makes
+one up (or takes one of yours, or `--passphrase-file`), shows it, and does
+not keep it. The file holds the mail key: keep it as you keep the key, and
+delete it once the host has joined.
+
+Copy the file to the new host, and there:
+
+```sh
+./maia-setup --join --from-file site.maia
+```
+
+It asks for the database and the passphrase as above, but reads what is
+shared from the file. There is no list of hosts then. Later, a newer file
+from `--share --to` is taken with `./maia-setup --sync --from-file FILE`.
+Maia's own database container is reached by other hosts only once its port
+is published, which `--share` does.
 
 ### A database server of your own
 
@@ -2368,7 +2401,9 @@ fresh database and exercises the images against it:
   the row), left alone when nothing changed, fetched in the filter's image
   byte for byte, refused with another passphrase and when one byte of the
   row is changed, another host's publishing refused unless it takes over,
-  the list of hosts (the publisher in it, a host that joins put in it, none
+  the same written to a file and read from it with no database at all (and
+  refused with another passphrase, once changed, or for another file), the
+  list of hosts (the publisher in it, a host that joins put in it, none
   without the passphrase, one taken out, kept through a take-over and a new
   passphrase), nothing done with sharing off, and `maia-cron` publishing at
   its start and from its nightly line as cron runs it;
@@ -2420,14 +2455,16 @@ against the Maia source of the images, and starts a filter with the
 `--share` (the passphrase made up, kept and shown once, `COMPOSE_FILE`, the
 SQL for an account that may not make the table, the database's port
 published on the address given and the containers started again, the old
-passphrase handed on to keep the list of hosts), `--join` (the shared
-answers offered, the lines of yours, the files placed for the parts that run
-there and beside one of yours, the passphrase kept and never shown,
-`MAIA_TRUSTED_HOSTS` from the list of hosts, the host put in it, the
-refusals, nothing shared yet) and `--sync` (the differences shown, all, one
-by one or nothing taken, the backups, the containers started again, a new
-passphrase asked for), and the first question of a new host as plain text
-and in the menus. With a stand-in for `maia-db-check`'s report, it checks what happens to a
+passphrase handed on to keep the list of hosts), `--share --to` (the file
+written for root only and nothing else changed, the passphrase made up and
+not kept, or the one kept), `--join` (the shared answers offered, the lines
+of yours, the files placed for the parts that run there and beside one of
+yours, the passphrase kept and never shown, `MAIA_TRUSTED_HOSTS` from the
+list of hosts, the host put in it, the refusals, nothing shared yet, and
+from a file, with the database sharing nothing) and `--sync` (the
+differences shown, all, one by one or nothing taken, the backups, the
+containers started again, a new passphrase asked for, a newer file), and
+the first question of a new host as plain text and in the menus. With a stand-in for `maia-db-check`'s report, it checks what happens to a
 database in use before the start: the questions about an older layout and
 SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
 backup before a change and what follows when it fails, and a database that
