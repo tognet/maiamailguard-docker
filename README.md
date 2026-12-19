@@ -1231,7 +1231,7 @@ Maia sends two kinds of mail, by two different routes.
 | `MAIA_SMTP_TLS_VERIFY` | `1` | `0` accepts any certificate |
 | `MAIA_SMTP_CA_FILE` | | Certificate authority file, for a private one |
 | `MAIA_SMTP_TLS_PEER_NAME` | | Name expected in the certificate, if not the host name |
-| `MAIA_SMTP_HELO` | | Name Maia introduces itself with |
+| `MAIA_SMTP_HELO` | the container's host name | Name Maia introduces itself with (`localhost.localdomain` with a Maia source older than 1.0.6, or where the host name has no domain) |
 | `MAIA_SMTP_TIMEOUT` | `30` | Seconds |
 
 With `starttls`, mail is never sent unencrypted: if the server does not offer
