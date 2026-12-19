@@ -4502,7 +4502,10 @@ fi
 status=0; out=$(printf 'not the passphrase\n' | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
           fetch --from-file /share-in/site.maia --out /share-out --passphrase-stdin --report) || status=$?
 cp "$share_work/file/site.maia" "$share_work/file/changed.maia"
-printf 'x' | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+# One byte changed: an x there, or a y where there was an x already.
+if [ "$(dd if="$share_work/file/changed.maia" bs=1 skip=70 count=1 2>/dev/null)" = x ]; then byte=y; else byte=x; fi
+printf '%s' "$byte" | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+cmp -s "$share_work/file/site.maia" "$share_work/file/changed.maia" && fail "the file's byte 70 did not change"
 status2=0; out2=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
           fetch --from-file /share-in/changed.maia --out /share-out --passphrase-stdin --report) || status2=$?
 printf 'not one\n' >"$share_work/file/other.maia"
