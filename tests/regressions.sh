@@ -1559,6 +1559,32 @@ if docker exec "$web" grep -q 'isset($structure->ctype_parameters' /var/www/maia
 else
     skipped "this Maia source's mail viewer reads Content-Type parameters and headers that are not there"
 fi
+# Encoded words in a charset iconv does not know, which iconv_mime_decode()
+# leaves as they are: the viewer decodes them itself, each on its own, with
+# no PHP warnings. It never replaced a Q encoded word and so looped on it
+# until PHP's time limit; and it took two encoded words as one, losing the
+# text between them. Sources from before the fix skip this.
+if has_fix mime.php '[^?]*\?([BQ])'; then
+    qword_mail=$(put_item "Maia regression encoded words" qword@example.net 200 9 \
+        "$(printf 'From: =?x-unknown?Q?Ren=E9_Dupont?= <rene@example.net>\nTo: %s\nSubject: Re: =?x-unknown?Q?caf=E9_cr=E8me?= and =?x-unknown?B?Zmlyc3Q=?=\nContent-Type: text/plain\n\nencoded words\n' "$admin")" \
+        S "$admin_id")
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    qword_page=$(curl -s --max-time 60 -w '\n%{http_code} %{time_total}' -b "$list_jar" "$base/hosted-mail/view.php?id=$qword_mail&cache_type=spam" || true)
+    sleep 1
+    qword_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    qword_end=$(tail -n 1 <<<"$qword_page")
+    if [ "${qword_end%% *}" = 200 ] && grep -q -F 'Re: café crème and first' <<<"$qword_page" \
+            && grep -q -F 'René Dupont' <<<"$qword_page" && [ -z "$qword_log" ]; then
+        ok "the message viewer decodes Q and B encoded words in a charset iconv does not know, each on its own, without PHP warnings"
+    else
+        fail "the viewer, with encoded words iconv does not decode: HTTP ${qword_end%% *} after ${qword_end#* } s, the subject decoded $(grep -c -F 'Re: café crème and first' <<<"$qword_page") times, the sender's name $(grep -c -F 'René Dupont' <<<"$qword_page") times, $(grep -c . <<<"$qword_log") PHP log lines"
+        head -n 6 <<<"$qword_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $qword_mail; DELETE FROM maia_mail WHERE id = $qword_mail;" | sql
+else
+    skipped "this Maia source's mail viewer loops on a Q encoded word iconv does not decode"
+fi
 
 # A quarantine list comes a page at a time: as many items as the account's
 # "items per page" setting says, with links to the other pages. (Every item
