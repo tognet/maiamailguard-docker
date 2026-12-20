@@ -1585,6 +1585,30 @@ if has_fix mime.php '[^?]*\?([BQ])'; then
 else
     skipped "this Maia source's mail viewer loops on a Q encoded word iconv does not decode"
 fi
+# A message in a charset iconv does not know, as spam names "unknown-8bit":
+# the viewer shows its Latin-1 text and header words, and a header word in
+# UTF-8, with no PHP warnings. iconv() warned and gave nothing, so they came
+# out blank. Sources from before the fix skip this.
+if has_fix mime.php 'function to_utf8('; then
+    charset_mail=$(put_item "Maia regression unknown charset" charset@example.net 200 9 \
+        "$(printf 'From: =?x-unknown?B?UmVuw6k=?= <rene@example.net>\nTo: %s\nSubject: =?x-unknown?Q?na=EFve?= subject\nContent-Type: text/plain; charset=unknown-8bit\nContent-Transfer-Encoding: quoted-printable\n\nna=EFve body\n' "$admin")" \
+        S "$admin_id")
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    charset_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$charset_mail&cache_type=spam" || true)
+    sleep 1
+    charset_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$charset_page")" = 200 ] && grep -q -F 'naïve subject' <<<"$charset_page" \
+            && grep -q -F 'René' <<<"$charset_page" && grep -q -F 'naïve body' <<<"$charset_page" && [ -z "$charset_log" ]; then
+        ok "the message viewer shows a message in a charset iconv does not know, its body and headers, without PHP warnings"
+    else
+        fail "the viewer, with a charset iconv does not know: HTTP $(tail -n 1 <<<"$charset_page"), the subject shown $(grep -c -F 'naïve subject' <<<"$charset_page") times, the sender's name $(grep -c -F 'René' <<<"$charset_page") times, the body $(grep -c -F 'naïve body' <<<"$charset_page") times, $(grep -c . <<<"$charset_log") PHP log lines"
+        head -n 6 <<<"$charset_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $charset_mail; DELETE FROM maia_mail WHERE id = $charset_mail;" | sql
+else
+    skipped "this Maia source's mail viewer shows nothing, and logs PHP warnings, for text in a charset iconv does not know"
+fi
 
 # A quarantine list comes a page at a time: as many items as the account's
 # "items per page" setting says, with links to the other pages. (Every item
