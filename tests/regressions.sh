@@ -1536,6 +1536,29 @@ if ! grep -q -F '<i>mallory</i>' <<<"$view_page"; then
 else
     fail "markup in the envelope sender reaches the message viewer as markup"
 fi
+# A message with no From:, To: or Subject:, and parts whose Content-Type
+# has no parameters (no charset): the viewer shows it, with no PHP warnings
+# in maia-web's log. It read the missing parameters and headers anyway, a
+# warning for each. Sources from before the fix skip this.
+if docker exec "$web" grep -q 'isset($structure->ctype_parameters' /var/www/maia/mime.php 2>/dev/null; then
+    bare_mail=$(put_item "Maia regression bare parts" "bare@example.net" 120 9 \
+        "$(printf 'Content-Type: multipart/mixed; boundary=b1\n\n--b1\nContent-Type: text/plain\n\nbare words\n--b1\nContent-Type: application/octet-stream\n\nAAAA\n--b1--\n')" \
+        S "$admin_id")
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    bare_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$bare_mail&cache_type=spam" || true)
+    sleep 1
+    bare_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$bare_page")" = 200 ] && grep -q -F 'bare words' <<<"$bare_page" && [ -z "$bare_log" ]; then
+        ok "the message viewer shows a message with no From:, To: or Subject: and parts with no Content-Type parameters, without PHP warnings"
+    else
+        fail "the viewer, with no From:, To:, Subject: or Content-Type parameters: HTTP $(tail -n 1 <<<"$bare_page"), the text shown $(grep -c -F 'bare words' <<<"$bare_page") times, $(grep -c . <<<"$bare_log") PHP log lines"
+        head -n 6 <<<"$bare_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $bare_mail; DELETE FROM maia_mail WHERE id = $bare_mail;" | sql
+else
+    skipped "this Maia source's mail viewer reads Content-Type parameters and headers that are not there"
+fi
 
 # A quarantine list comes a page at a time: as many items as the account's
 # "items per page" setting says, with links to the other pages. (Every item
