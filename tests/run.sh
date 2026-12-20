@@ -827,6 +827,20 @@ SQL
 DELETE FROM maia_viruses WHERE virus_name = 'Maia.Test.Chart-Virus';
 DELETE FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_CHART_RULE';
 SQL
+    # The statistics chart: the administrator's own, and an account with
+    # no statistics at all, which draws the "nothing yet" text from the
+    # language files (it was a fixed Dutch sentence).
+    for query in '?thumb=1' '?id=999999'; do
+        png=$(mktemp)
+        got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/chart_stats.php$query" || true)
+        if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+            ok "chart_stats.php$query is a PNG"
+        else
+            fail "chart_stats.php$query answered '$got' and not a PNG"
+            head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+        fi
+        rm -f "$png"
+    done
 else
     skipped "this Maia source draws the virus and rule charts with PEAR's Image_Graph"
 fi
