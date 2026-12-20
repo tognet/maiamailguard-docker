@@ -1544,8 +1544,11 @@ if docker exec "$web" grep -q 'isset($structure->ctype_parameters' /var/www/maia
     bare_mail=$(put_item "Maia regression bare parts" "bare@example.net" 120 9 \
         "$(printf 'Content-Type: multipart/mixed; boundary=b1\n\n--b1\nContent-Type: text/plain\n\nbare words\n--b1\nContent-Type: application/octet-stream\n\nAAAA\n--b1--\n')" \
         S "$admin_id")
-    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    # (the wait comes first: the log is read from the start of the second
+    # the time is taken in, so it would also have what the request before
+    # this one logged in that second)
     sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
     bare_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$bare_mail&cache_type=spam" || true)
     sleep 1
     bare_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
@@ -1568,8 +1571,8 @@ if has_fix mime.php '[^?]*\?([BQ])'; then
     qword_mail=$(put_item "Maia regression encoded words" qword@example.net 200 9 \
         "$(printf 'From: =?x-unknown?Q?Ren=E9_Dupont?= <rene@example.net>\nTo: %s\nSubject: Re: =?x-unknown?Q?caf=E9_cr=E8me?= and =?x-unknown?B?Zmlyc3Q=?=\nContent-Type: text/plain\n\nencoded words\n' "$admin")" \
         S "$admin_id")
-    since=$(date -u +%Y-%m-%dT%H:%M:%S)
     sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
     qword_page=$(curl -s --max-time 60 -w '\n%{http_code} %{time_total}' -b "$list_jar" "$base/hosted-mail/view.php?id=$qword_mail&cache_type=spam" || true)
     sleep 1
     qword_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
@@ -1593,8 +1596,8 @@ if has_fix mime.php 'function to_utf8('; then
     charset_mail=$(put_item "Maia regression unknown charset" charset@example.net 200 9 \
         "$(printf 'From: =?x-unknown?B?UmVuw6k=?= <rene@example.net>\nTo: %s\nSubject: =?x-unknown?Q?na=EFve?= subject\nContent-Type: text/plain; charset=unknown-8bit\nContent-Transfer-Encoding: quoted-printable\n\nna=EFve body\n' "$admin")" \
         S "$admin_id")
-    since=$(date -u +%Y-%m-%dT%H:%M:%S)
     sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
     charset_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$charset_mail&cache_type=spam" || true)
     sleep 1
     charset_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
@@ -1608,6 +1611,30 @@ if has_fix mime.php 'function to_utf8('; then
     echo "DELETE FROM maia_mail_recipients WHERE mail_id = $charset_mail; DELETE FROM maia_mail WHERE id = $charset_mail;" | sql
 else
     skipped "this Maia source's mail viewer shows nothing, and logs PHP warnings, for text in a charset iconv does not know"
+fi
+# A message whose first line is an mbox ">From " line, with an empty
+# Subject: header: the viewer shows it, with no PHP warnings. Maia's copy of
+# Mail_mimeDecode called substring(), which PHP does not have, on the ">From "
+# line, a fatal error; and it read the first character of the empty header,
+# a warning. Modules from before the fix skip this.
+if docker exec "$web" grep -q -F -- 'substr($value, 1); // remove mbox' /usr/share/maia/vendor/maia/mail-mimedecode/Mail/mimeDecode.php 2>/dev/null; then
+    mbox_mail=$(put_item "Maia regression mbox line" mbox@example.net 200 9 \
+        "$(printf '>From mbox@example.net Sun Dec 20 08:00:00 2026\nSubject:\nFrom: mbox@example.net\nTo: %s\nContent-Type: text/plain\n\nafter an mbox line\n' "$admin")" \
+        S "$admin_id")
+    sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    mbox_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$mbox_mail&cache_type=spam" || true)
+    sleep 1
+    mbox_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$mbox_page")" = 200 ] && grep -q -F 'after an mbox line' <<<"$mbox_page" && [ -z "$mbox_log" ]; then
+        ok "the message viewer shows a message that starts with an mbox \">From \" line and has an empty Subject:, without PHP warnings"
+    else
+        fail "the viewer, with an mbox \">From \" line and an empty Subject:: HTTP $(tail -n 1 <<<"$mbox_page"), the text shown $(grep -c -F 'after an mbox line' <<<"$mbox_page") times, $(grep -c . <<<"$mbox_log") PHP log lines"
+        head -n 6 <<<"$mbox_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $mbox_mail; DELETE FROM maia_mail WHERE id = $mbox_mail;" | sql
+else
+    skipped "this Maia source's Mail_mimeDecode stops on an mbox \">From \" line, and warns on an empty header"
 fi
 
 # A quarantine list comes a page at a time: as many items as the account's
