@@ -802,6 +802,48 @@ case "$got" in
     200) ok "the administration pages open for that account" ;;
     *) fail "admindex.php returned HTTP $got for the administrator" ;;
 esac
+# The virus and rule charts are drawn with GD. They used PEAR's Image_Graph,
+# which no current install has, and ended in a fatal error (the web log is
+# checked for those below). Sources from before the change skip this.
+if docker exec "$web" test -f /var/www/maia/chart_bars.php; then
+    sql <<'SQL'
+INSERT INTO maia_viruses (virus_name, count) VALUES ('Maia.Test.Chart-Virus', 2);
+INSERT INTO maia_sa_rules (rule_name, rule_count) VALUES ('MAIA_TEST_CHART_RULE', 3);
+SQL
+    for chart in chart_virus.php chart_rules.php; do
+        for size in '?thumb=1' ''; do
+            png=$(mktemp)
+            got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/$chart$size" || true)
+            if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+                ok "$chart$size is a PNG drawn with GD"
+            else
+                fail "$chart$size answered '$got' and not a PNG"
+                head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+            fi
+            rm -f "$png"
+        done
+    done
+    sql <<'SQL'
+DELETE FROM maia_viruses WHERE virus_name = 'Maia.Test.Chart-Virus';
+DELETE FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_CHART_RULE';
+SQL
+    # The statistics chart: the administrator's own, and an account with
+    # no statistics at all, which draws the "nothing yet" text from the
+    # language files (it was a fixed Dutch sentence).
+    for query in '?thumb=1' '?id=999999'; do
+        png=$(mktemp)
+        got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/chart_stats.php$query" || true)
+        if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+            ok "chart_stats.php$query is a PNG"
+        else
+            fail "chart_stats.php$query answered '$got' and not a PNG"
+            head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+        fi
+        rm -f "$png"
+    done
+else
+    skipped "this Maia source draws the virus and rule charts with PEAR's Image_Graph"
+fi
 rm -f "$jar"
 if docker exec "$web" maia-create-admin second@example.com >/dev/null 2>&1; then
     fail "a second maia-create-admin should be refused"
@@ -865,6 +907,38 @@ else
 fi
 if grep -E 'PHP (Warning|Notice|Deprecated)' <<<"$web_log" | sort | uniq -c | head -n 20; then
     echo "note - PHP warnings in the maia-web log (above); not counted as a failure"
+fi
+
+# The Welcome page in every language, as the first administrator: no PHP
+# warnings or errors in maia-web's log for those requests. The Japanese
+# strings filled in an unset $user_name when they were loaded, two warnings
+# on every Welcome page. Sources that still have those strings skip this.
+if docker exec "$web" grep -q 'blocked_prefix.*user_name' /var/www/maia/locale/ja/welcome.php 2>/dev/null; then
+    skipped "this Maia source's Japanese Welcome strings fill in an unset \$user_name"
+else
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    languages=$(docker exec "$web" sh -c 'cd /var/www/maia/locale && for d in */; do [ -f "$d/welcome.php" ] && echo "${d%/}"; done')
+    shown=0
+    for language in $languages; do
+        ljar=$(mktemp)
+        curl -s -o /dev/null -c "$ljar" -b "$ljar" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$language" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+        if [ "$(curl -s -o /dev/null -w '%{http_code}' -b "$ljar" "$base/hosted-mail/welcome.php" || true)" = 200 ]; then
+            shown=$((shown + 1))
+        fi
+        rm -f "$ljar"
+    done
+    sleep 1
+    php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    count=$(wc -w <<<"$languages")
+    if [ "$count" -gt 1 ] && [ "$shown" = "$count" ] && [ -z "$php_lines" ]; then
+        ok "the Welcome page in all $count languages, with no PHP warnings or errors"
+    else
+        fail "the Welcome page in $count languages: $shown shown, $(grep -c . <<<"$php_lines") PHP log lines"
+        head -n 10 <<<"$php_lines" | sed 's/^/       /'
+    fi
 fi
 
 # --- outgoing mail from the web interface ------------------------------------------
@@ -1854,6 +1928,19 @@ if [ "$scan_up" = 1 ]; then
         skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
+    # On Linux, ClamAV is built from the release the Dockerfile names, and
+    # clamd, running, answers with that version.
+    if [ "$MAIA_OS" != FreeBSD ]; then
+        clamav_wanted=$(sed -n 's/^ARG CLAMAV_VERSION=//p' "$root/Dockerfile")
+        clamav_said=$(docker exec "$scan" perl -MIO::Socket::UNIX -e '
+            my $s = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or die "clamd socket: $!\n";
+            print $s "VERSION\n"; print <$s>;' 2>&1 || true)
+        if [ -n "$clamav_wanted" ] && grep -Eq "^ClamAV ${clamav_wanted//./\\.}(/|\$)" <<<"$clamav_said"; then
+            ok "clamd is ClamAV $clamav_wanted, built from its source"
+        else
+            fail "clamd is not ClamAV ${clamav_wanted:-(no CLAMAV_VERSION in the Dockerfile)}: $clamav_said"
+        fi
+    fi
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
     # text inside the RAR self-test archive, and the license text of that
     # support has to be in the image.

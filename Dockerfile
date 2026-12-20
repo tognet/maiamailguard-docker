@@ -40,16 +40,29 @@ ARG MAIA_REF=d2d7bb1332936d3a1ca699ee578a387a0a436509
 #   https://www.dcc-servers.net/dcc/LICENSE
 # MAIA_DCC_SOURCE is where its source is downloaded from: its authors' site,
 # which offers only the current release under this name.
-# ClamAV's RAR support (Debian's libclamunrar) is in the mail filter unless the
-# build is told MAIA_CLAMAV_RAR=0, and so is the unrar program where the maiad
-# being built can use it (see the maia-scan stage). Without it ClamAV does not look inside RAR
-# archives at all. It is built from RARLAB's UnRAR source, which is not free
-# software: Debian carries it in "non-free". Its license allows it to be used
-# and passed on, as long as its license text and copyright notices stay with
-# it; the build keeps them in the image and stops if they are missing:
-#   /usr/share/doc/libclamunrar*/copyright
+# ClamAV's RAR support is in the mail filter unless the build is told
+# MAIA_CLAMAV_RAR=0, and so is the unrar program where the maiad being built
+# can use it (see the maia-scan stage). Without it ClamAV does not look inside
+# RAR archives at all. ClamAV's source carries it (libclamunrar), built from
+# RARLAB's UnRAR source, which is not free software; the unrar program comes
+# from Debian's "non-free" section. Their license allows them to be used and
+# passed on, as long as the license text and copyright notices stay with
+# them; the build keeps them in the image and stops if they are missing:
+#   /usr/share/doc/clamav/COPYING/COPYING.unrar
 #   /usr/share/doc/unrar/copyright
 ARG MAIA_CLAMAV_RAR=1
+
+# ClamAV, built from its release source in the clamav stage: Debian's package
+# trails ClamAV's releases by weeks to months, and Debian 13 stays on 1.4
+# while 1.5 is current (FreeBSD's package, in Containerfile.freebsd, is 1.5).
+# CLAMAV_SHA256 is the SHA-256 of clamav-VERSION.tar.gz on ClamAV's GitHub
+# releases page, which clamav.net/downloads also offers, with a .sig made with
+# Talos's key; change the two together. CLAMAV_RUST_VERSION is the Rust that
+# builds ClamAV's Rust code, which needs 1.87 or newer, newer than Debian
+# 13's; rustup fetches it from static.rust-lang.org, for the build only.
+ARG CLAMAV_VERSION=1.5.5
+ARG CLAMAV_SHA256=90284644e5568732c15fc4f4312fd0f09ac14c14e5b29fba3909d4da4e281b1e
+ARG CLAMAV_RUST_VERSION=1.91.1
 
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
@@ -622,19 +635,123 @@ ENTRYPOINT ["maia-cron-entrypoint"]
 CMD ["cron"]
 
 # ---------------------------------------------------------------------------
+# clamav: ClamAV built from its release source, for maia-scan
+# ---------------------------------------------------------------------------
+# It goes where Debian's packages put it (programs in /usr/bin and /usr/sbin,
+# libraries in /usr/lib/<multiarch>, settings in /etc/clamav, signatures in
+# /var/lib/clamav), linked to Debian's own OpenSSL, curl, libxml2 and the
+# like, so that their security updates reach it. /out holds what maia-scan
+# copies: the programs it uses (clamd, freshclam, clamscan, clamdscan,
+# sigtool, clamconf), the libraries, ClamAV's certificate for checking
+# signature downloads, its license texts, and in
+# /usr/share/maia/clamav-runtime-packages the Debian packages of the
+# libraries it links to.
+FROM debian:${DEBIAN_TAG} AS clamav
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG CLAMAV_VERSION
+ARG CLAMAV_SHA256
+ARG CLAMAV_RUST_VERSION
+ARG MAIA_CLAMAV_RAR
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl \
+        cmake make gcc g++ libc6-dev pkg-config rustup \
+        libssl-dev libcurl4-openssl-dev zlib1g-dev libbz2-dev libxml2-dev \
+        libpcre2-dev libjson-c-dev libncurses-dev; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo; \
+    rustup toolchain install "${CLAMAV_RUST_VERSION}" --profile minimal; \
+    PATH="$(dirname "$(rustup which --toolchain "${CLAMAV_RUST_VERSION}" rustc)"):$PATH"; \
+    export PATH; \
+    rustc --version; cargo --version; \
+    curl -fsSL -o /tmp/clamav.tar.gz \
+        "https://github.com/Cisco-Talos/clamav/releases/download/clamav-${CLAMAV_VERSION}/clamav-${CLAMAV_VERSION}.tar.gz"; \
+    echo "${CLAMAV_SHA256}  /tmp/clamav.tar.gz" | sha256sum -c -; \
+    mkdir /src; \
+    tar -xzf /tmp/clamav.tar.gz -C /src --strip-components=1; \
+    rm /tmp/clamav.tar.gz; \
+    case "${MAIA_CLAMAV_RAR}" in 1) unrar=ON ;; 0) unrar=OFF ;; \
+        *) echo "maia: MAIA_CLAMAV_RAR must be 0 or 1"; exit 1 ;; esac; \
+    # No tests, milter, on-access scanner, systemd or manual pages; the
+    # bytecode signatures run in ClamAV's interpreter, as in Debian's build.
+    # Its Rust parts build from the crates that come with the source.
+    cmake -S /src -B /build \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/usr \
+        -D CMAKE_INSTALL_LIBDIR="lib/$(gcc -dumpmachine)" \
+        -D APP_CONFIG_DIRECTORY=/etc/clamav \
+        -D DATABASE_DIRECTORY=/var/lib/clamav \
+        -D CLAMAV_USER=clamav -D CLAMAV_GROUP=clamav \
+        -D ENABLE_UNRAR="$unrar" \
+        -D ENABLE_JSON_SHARED=ON \
+        -D BYTECODE_RUNTIME=interpreter \
+        -D ENABLE_TESTS=OFF -D ENABLE_MILTER=OFF -D ENABLE_CLAMONACC=OFF \
+        -D ENABLE_SYSTEMD=OFF -D ENABLE_MAN_PAGES=OFF -D ENABLE_EXAMPLES=OFF \
+        -D ENABLE_STATIC_LIB=OFF -D ENABLE_SHARED_LIB=ON; \
+    cmake --build /build -j "$(nproc)"; \
+    DESTDIR=/out cmake --install /build; \
+    # What maia-scan does not use: headers, pkg-config files, the static
+    # library and the unversioned names that only building against ClamAV
+    # needs, clamav-config, its HTML manual, the sample settings (the image
+    # has its own), and the programs that need a terminal, report to Talos or
+    # test bytecode signatures. The rest without debugging symbols, as
+    # Debian's packages have it.
+    rm -rf /out/usr/include "/out/usr/lib/$(gcc -dumpmachine)/pkgconfig" /out/usr/share/doc; \
+    rm -f /out/usr/bin/clamav-config /out/usr/bin/clamdtop /out/usr/bin/clamsubmit /out/usr/bin/clambc \
+          /out/etc/clamav/*.sample; \
+    find /out -name '*.a' -delete; \
+    find /out -type l -name 'lib*.so' -delete; \
+    find /out -type f \( -name '*.so.*' -o -perm -u+x \) -exec strip --strip-unneeded {} +; \
+    test -x /out/usr/sbin/clamd; \
+    for p in freshclam clamscan clamdscan sigtool clamconf; do test -x "/out/usr/bin/$p"; done; \
+    test -s /out/etc/clamav/certs/clamav.crt; \
+    # The license texts: ClamAV's (GPLv2), the third parties' it includes,
+    # and with RAR support UnRAR's.
+    install -d /out/usr/share/doc/clamav; \
+    cp -R /src/COPYING.txt /src/COPYING /out/usr/share/doc/clamav/; \
+    if [ "$unrar" = ON ]; then \
+        ls /out/usr/lib/*/libclamunrar.so.* /out/usr/lib/*/libclamunrar_iface.so.*; \
+        grep -q -i 'unrar' /out/usr/share/doc/clamav/COPYING/COPYING.unrar; \
+    else \
+        rm -f /out/usr/share/doc/clamav/COPYING/COPYING.unrar; \
+        if ls /out/usr/lib/*/libclamunrar* >/dev/null 2>&1; then \
+            echo "maia: libclamunrar was built although MAIA_CLAMAV_RAR=0"; exit 1; \
+        fi; \
+    fi; \
+    # The Debian packages of the libraries it is linked to, for maia-scan to
+    # install: those of ClamAV's own libraries are in /out.
+    install -d /out/usr/share/maia; \
+    find /out -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c \
+        'LD_LIBRARY_PATH="$(echo /out/usr/lib/*)" ldd "$1" 2>/dev/null' sh {} \; \
+        | awk '$2 == "=>" && $3 ~ /^\// && $3 !~ /^\/out\// { print $3 }' | sort -u \
+        | while read -r lib; do dpkg -S "$(realpath "$lib")" 2>/dev/null || dpkg -S "$lib"; done \
+        | cut -d: -f1 | sort -u >/out/usr/share/maia/clamav-runtime-packages; \
+    cat /out/usr/share/maia/clamav-runtime-packages; \
+    grep -qx -e libssl3t64 -e libssl3 /out/usr/share/maia/clamav-runtime-packages; \
+    LD_LIBRARY_PATH="$(echo /out/usr/lib/*)" /out/usr/bin/clamscan --version | grep -Eq "^ClamAV ${CLAMAV_VERSION}(/|$)"
+
+# ---------------------------------------------------------------------------
 # maia-scan: the mail filter (maiad) with ClamAV and SpamAssassin
 # ---------------------------------------------------------------------------
 FROM perl-base AS maia-scan
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG MAIA_CLAMAV_RAR
+ARG CLAMAV_VERSION
+
+# ClamAV, from the clamav stage.
+COPY --from=clamav /out/ /
 
 # What maiad needs beyond perl-base, following upstream's Debian 13 installer:
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
 #                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
 #                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
 #   pyzor          the Pyzor client SpamAssassin runs for each message
-#   ClamAV         clamd and freshclam
+#   ClamAV         the libraries the clamav stage's build is linked to
 #   unpackers      for looking inside attachments
 #   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
 # The packages in the second list are helpful but not required; Debian may not
@@ -648,7 +765,7 @@ RUN set -eux; \
         libconvert-tnef-perl libconvert-uulib-perl libunix-syslog-perl \
         libmail-spf-perl libmail-dkim-perl libnet-cidr-lite-perl \
         libencode-detect-perl libwww-perl razor pyzor \
-        clamav-daemon clamav-freshclam \
+        $(cat /usr/share/maia/clamav-runtime-packages) \
         file bzip2 cpio lzop cabextract \
         gpg gpg-agent curl; \
     for optional in liblwp-protocol-https-perl \
@@ -656,23 +773,26 @@ RUN set -eux; \
         apt-get install -y --no-install-recommends "$optional" \
             || echo "maia: optional package $optional is not available; skipped"; \
     done; \
-    # ClamAV's RAR support, from Debian's non-free section (see MAIA_CLAMAV_RAR
-    # at the top). Only this image gets that section.
+    # ClamAV's RAR support (see MAIA_CLAMAV_RAR at the top): its license asks
+    # that the license text travels with it.
     if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
-        sed -i -E 's/^(Components:[[:space:]]*main)[[:space:]]*$/\1 non-free/' \
-            /etc/apt/sources.list.d/debian.sources; \
-        grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
-            || { echo "maia: could not turn on Debian's non-free section for libclamunrar"; exit 1; }; \
-        apt-get update; \
-        # (clamav brings clamscan, which the check further down runs)
-        apt-get install -y --no-install-recommends libclamunrar clamav; \
-        # Its license asks that the license text travels with it.
-        ls /usr/share/doc/libclamunrar*/copyright >/dev/null \
-            || { echo "maia: libclamunrar's copyright file is not in the image"; exit 1; }; \
-        grep -q -i 'unrar' /usr/share/doc/libclamunrar*/copyright \
-            || { echo "maia: libclamunrar's copyright file does not carry the UnRAR terms"; exit 1; }; \
+        grep -q -i 'unrar' /usr/share/doc/clamav/COPYING/COPYING.unrar \
+            || { echo "maia: the UnRAR license of ClamAV's RAR support is not in the image"; exit 1; }; \
     fi; \
     rm -rf /var/lib/apt/lists/*; \
+    # The account clamd and freshclam run as, which Debian's packages made.
+    groupadd --system clamav; \
+    useradd --system --gid clamav --home-dir /var/lib/clamav --no-create-home \
+        --shell /usr/sbin/nologin clamav; \
+    ldconfig; \
+    # ClamAV finds every library it loads, and is the version built.
+    for f in /usr/sbin/clamd /usr/bin/freshclam /usr/bin/clamscan /usr/bin/clamdscan \
+             /usr/bin/sigtool /usr/bin/clamconf /usr/lib/*/libclam*.so.*; do \
+        [ -e "$f" ] || continue; \
+        ! ldd "$f" | grep 'not found' || { echo "maia: $f lacks a library"; exit 1; }; \
+    done; \
+    clamscan --version | grep -Eq "^ClamAV ${CLAMAV_VERSION}(/|$)" \
+        || { echo "maia: ClamAV is not ${CLAMAV_VERSION}"; exit 1; }; \
     # Signatures arrive at run time, into a volume; none ship in the image.
     rm -rf /var/lib/clamav/*; \
     install -d -o clamav -g clamav -m 0755 /var/lib/clamav /run/clamav; \
@@ -737,6 +857,11 @@ RUN set -eux; \
     # that can not would unpack nothing and still drop the archive, where
     # with unrar-free it at least hands the archive on to ClamAV.
     if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
+        # From Debian's non-free section; only this image gets that section.
+        sed -i -E 's/^(Components:[[:space:]]*main)[[:space:]]*$/\1 non-free/' \
+            /etc/apt/sources.list.d/debian.sources; \
+        grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
+            || { echo "maia: could not turn on Debian's non-free section for unrar"; exit 1; }; \
         apt-get update; \
         apt-get install -y --no-install-recommends unrar; \
         apt-get purge -y unrar-free || true; \

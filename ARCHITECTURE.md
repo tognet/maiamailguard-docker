@@ -194,28 +194,58 @@ container.
   Pyzor and DCC are described under
   [SpamAssassin: your own rules](README.md#spamassassin-your-own-rules).
 
+### ClamAV
+
+On Linux the mail filter's ClamAV is built from ClamAV's own release source,
+not taken from Debian: Debian's package trails ClamAV's releases by weeks to
+months, security fixes included, and Debian 13 stays on 1.4 while 1.5 is
+current. FreeBSD's package is current, and `Containerfile.freebsd` uses it.
+
+- **Which release.** `CLAMAV_VERSION` and `CLAMAV_SHA256` at the top of the
+  `Dockerfile`: the release, and the SHA-256 of its source archive on
+  ClamAV's GitHub releases page. The build stops if the download has another
+  checksum. A new ClamAV release is a change of those two lines.
+- **Where it goes.** Where Debian's packages put it: `clamd` in `/usr/sbin`,
+  `freshclam`, `clamscan`, `clamdscan`, `sigtool` and `clamconf` in
+  `/usr/bin`, the libraries in `/usr/lib/x86_64-linux-gnu` (or the
+  machine's), settings in `/etc/clamav`, signatures in `/var/lib/clamav`.
+- **Debian's libraries.** It is linked to Debian's OpenSSL, curl, libxml2,
+  PCRE2, json-c, zlib and bzip2, so their security updates reach it with a
+  rebuild of the image, as for any other package. The build installs those
+  libraries' packages by what the programs load.
+- **Building it.** Its Rust code needs a newer Rust than Debian 13 has, so
+  the build stage installs one (`CLAMAV_RUST_VERSION`) with Debian's
+  `rustup`, from `static.rust-lang.org`. None of it reaches the image. A
+  first build of `maia-scan` takes some minutes longer for it; later builds
+  take it from Docker's build cache.
+- **The account.** The image makes the `clamav` account that Debian's
+  packages used to. It may have another number than the earlier images'
+  account had, so at its start the filter hands what is in the signature
+  volume to the account it has now.
+
 ### RAR archives
 
-ClamAV does not look inside RAR archives by itself: the part of it that does
-is built from RARLAB's UnRAR source, which is not free software, so Debian
-ships it as a separate package, `libclamunrar`, in its "non-free" section.
-The mail filter image includes that package, because a virus inside a RAR
-attachment would otherwise not be found by its contents. The points below
-describe the Linux image; the last one says what is different on FreeBSD,
-whose ClamAV package has the RAR support built in.
+ClamAV does not look inside RAR archives by itself: the part of it that does,
+`libclamunrar`, is built from RARLAB's UnRAR source, which is not free
+software. ClamAV's source carries it, and the mail filter's ClamAV is built
+with it, because a virus inside a RAR attachment would otherwise not be found
+by its contents. The points below describe the Linux image; the last one says
+what is different on FreeBSD, whose ClamAV package has the RAR support built
+in too.
 
 - **License.** UnRAR may be used and passed on, as long as its license text
   and copyright notices stay with it, and it may not be used to build a RAR
-  compressor. The image carries the text; read it with:
+  compressor. The image carries the text, beside ClamAV's own license texts
+  in `/usr/share/doc/clamav`; read it with:
 
   ```sh
-  docker compose exec maia-scan sh -c 'cat /usr/share/doc/libclamunrar*/copyright'
+  docker compose exec maia-scan cat /usr/share/doc/clamav/COPYING/COPYING.unrar
   ```
 
   The build stops if that file is missing. If you pass the image on, pass it
   on with that file in it.
-- **Only this image.** Debian's non-free section is switched on in
-  `maia-scan` and nowhere else.
+- **Only this image.** Debian's non-free section, which has the unrar
+  program below, is switched on in `maia-scan` and nowhere else.
 - **The unrar program too, when it can be used.** `unrar`, from the same
   source and under the same license, takes the place of `unrar-free` so that
   the filter itself can unpack RAR archives, but only in an image built from
@@ -246,8 +276,8 @@ whose ClamAV package has the RAR support built in.
   MAIA_CLAMAV_RAR=0
   ```
 
-  then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
-  one opaque file.
+  then `docker compose up -d --build`. ClamAV is then built without
+  `libclamunrar`, and treats a RAR attachment as one opaque file.
 - **On FreeBSD** (`Containerfile.freebsd`). FreeBSD's ClamAV package has the
   RAR support built in, and the same setting takes it out. That package
   carries only ClamAV's own license text, so the image keeps a copy of
