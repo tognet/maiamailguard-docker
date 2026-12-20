@@ -2498,14 +2498,16 @@ at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
 `tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
-GitHub Actions (the `freebsd` workflow), with Podman, once on FreeBSD 15.1
-and once on 15.2, each with images of its own release. `groundwork.sh` checks
+GitHub Actions (the `freebsd` workflow), with Podman, on FreeBSD 15.2 with
+images of 15.2. 15.1 has the same packages and ports, and is tested by a run
+started by hand (release: 15.1). `groundwork.sh` checks
 `freebsd/host-setup.sh --show` and `maia-setup --yes` on the fresh machine,
 which must change nothing, prepares it with `maia-setup --host-setup`,
 checks that a pf of your own is never turned on or changed, and checks
 Podman, Compose, the health checks and a start at boot. It also checks that
 `maia-setup` writes the machine's release, and the start-up warning: none for
-an image of the machine's release or an older one, one for a newer one, and
+an image of the machine's release or an older one, and, on a 15.1 machine, one
+for a newer one; and
 that `maia-setup --from` reads an earlier installation's files with FreeBSD's
 own `sh` and `awk`. `menus.sh` runs
 `tests/setup-menus.py` with `bsddialog`, and the plain-text questions
