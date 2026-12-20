@@ -828,17 +828,22 @@ if docker exec "$web" grep -q 'enable_public_stats' /var/www/maia/public.php 2>/
     else
         docker exec "$web" sh -c "printf '<?php\n\$enable_public_stats = true;\n' >$local_conf && chmod 0644 $local_conf"
     fi
+    # The page is in the instance's default language (German for
+    # /hosted-mail in these tests): its heading comes from that language.
+    site_lang=$(docker exec "$web" sh -c 'printf %s "${MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE:-${MAIA_DEFAULT_LANGUAGE:-en}}"' 2>/dev/null || true)
+    heading=$(docker exec "$web" php -r '$lang = array(); include "/var/www/maia/locale/'"${site_lang:-en}"'/display.php"; echo $lang["header_systemwide"];' 2>/dev/null || true)
     since=$(date -u +%Y-%m-%dT%H:%M:%S)
     sleep 1
     page=$(curl -s -w '\n%{http_code}' "$base/hosted-mail/public.php" || true)
     sleep 1
     php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
-    if [ "$(tail -n 1 <<<"$page")" = 200 ] && grep -q 'Statistics for All Users' <<<"$page" && ! grep -q 'list-cache.php' <<<"$page" \
+    if [ "$(tail -n 1 <<<"$page")" = 200 ] && [ -n "$heading" ] && grep -qF "$heading" <<<"$page" && ! grep -q 'list-cache.php' <<<"$page" \
             && [ -z "$php_lines" ]; then
-        ok "with \$enable_public_stats = true, public.php shows the statistics of all users, with no links into mail lists and no PHP warnings"
+        ok "with \$enable_public_stats = true, public.php shows the statistics of all users ('$heading'), with no links into mail lists and no PHP warnings"
     else
-        fail "public.php with \$enable_public_stats = true: HTTP $(tail -n 1 <<<"$page"), $(grep -c 'list-cache.php' <<<"$page") links into mail lists, $(grep -c . <<<"$php_lines") PHP log lines"
+        fail "public.php with \$enable_public_stats = true: HTTP $(tail -n 1 <<<"$page"), heading '$heading' ($site_lang) found $(grep -cF "${heading:-no heading}" <<<"$page") times, $(grep -c 'list-cache.php' <<<"$page") links into mail lists, $(grep -c . <<<"$php_lines") PHP log lines"
         head -n 10 <<<"$php_lines" | sed 's/^/       /'
+        sed 's/<[^>]*>/ /g' <<<"$page" | tr -s ' \t' ' ' | grep -v '^ *$' | head -n 15 | sed 's/^/       /'
     fi
     if [ "$had_local" = yes ]; then
         docker exec "$web" mv "$local_conf.public-test" "$local_conf"
