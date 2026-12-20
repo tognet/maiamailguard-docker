@@ -16,6 +16,10 @@ name: freebsd
 # requests (workflow_call, below), with the Maia commit to test; a run
 # started by hand can name one too.
 #
+# Release: every run is on FreeBSD 15.2, with images of 15.2. 15.1 has the
+# same packages and ports, so it is tested only by a run started by hand
+# (release: 15.1), as when a site on 15.1 reports a problem.
+#
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
 # amd64 only for now; arm64 once the images are done.
@@ -101,6 +105,11 @@ on:
       maia_repo:
         description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
         default: ""
+      release:
+        description: "FreeBSD release of the virtual machines and the images"
+        type: choice
+        options: ['15.2', '15.1']
+        default: '15.2'
   # Maia's own repository runs the test suite on FreeBSD for its pull
   # requests, as it runs build.yml's on Linux: with its commit, and the tests
   # from a branch of this repository.
@@ -122,6 +131,10 @@ on:
         description: "A test left out because the Maia source lacks what it tests fails the run"
         type: boolean
         default: true
+      release:
+        description: "FreeBSD release of the virtual machines and the images"
+        type: string
+        default: '15.2'
 
 permissions:
   contents: read
@@ -149,7 +162,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1', '15.2']
+        # 15.2, or the release named for a run started by hand (see the top)
+        release: ["${{ inputs.release || '15.2' }}"]
     steps:
       - uses: actions/checkout@v5
 
@@ -251,7 +265,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1', '15.2']
+        # 15.2, or the release named for a run started by hand (see the top)
+        release: ["${{ inputs.release || '15.2' }}"]
         # Not postgres-text: a database of the PostgreSQL layout from many
         # years back is not worth most of an hour of a runner on every run
         # (build.yml leaves it out too). tests/freebsd/suite.sh postgres-text
