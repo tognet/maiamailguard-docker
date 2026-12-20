@@ -2020,6 +2020,7 @@ Build arguments:
 | `PHP_VERSION` | `8.6` | PHP version, from packages.sury.org |
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
+| `CLAMAV_VERSION`, `CLAMAV_SHA256` | `1.5.5` and its checksum | Linux only: the ClamAV release built into `maia-scan`, and the SHA-256 of its source archive; see [ClamAV](ARCHITECTURE.md#clamav) |
 | `MAIA_FREEBSD_PKG_MIRROR` | empty: `pkg.FreeBSD.org` | FreeBSD only: the package mirror, as a host name; see [On FreeBSD](#on-freebsd) |
 | `MAIA_FREEBSD_RELEASE` | `15.1`; `maia-setup` sets the host's | FreeBSD only: the release the images are of, no newer than the host's; see [On FreeBSD](#on-freebsd) |
 
@@ -2031,6 +2032,9 @@ What a build of your own can change:
   [a fork or another commit](#building-from-a-fork-or-another-commit).
 - **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
   [RAR archives](ARCHITECTURE.md#rar-archives).
+- **ClamAV** on Linux is built from ClamAV's release source, at the release
+  named in the `Dockerfile`; that build fetches a Rust compiler from
+  `static.rust-lang.org`. See [ClamAV](ARCHITECTURE.md#clamav).
 - **On FreeBSD, the package mirror** with `MAIA_FREEBSD_PKG_MIRROR`; see
   [On FreeBSD](#on-freebsd).
 

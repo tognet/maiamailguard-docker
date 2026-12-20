@@ -1808,6 +1808,19 @@ if [ "$scan_up" = 1 ]; then
         skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
+    # On Linux, ClamAV is built from the release the Dockerfile names, and
+    # clamd, running, answers with that version.
+    if [ "$MAIA_OS" != FreeBSD ]; then
+        clamav_wanted=$(sed -n 's/^ARG CLAMAV_VERSION=//p' "$root/Dockerfile")
+        clamav_said=$(docker exec "$scan" perl -MIO::Socket::UNIX -e '
+            my $s = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or die "clamd socket: $!\n";
+            print $s "VERSION\n"; print <$s>;' 2>&1 || true)
+        if [ -n "$clamav_wanted" ] && grep -Eq "^ClamAV ${clamav_wanted//./\\.}(/|\$)" <<<"$clamav_said"; then
+            ok "clamd is ClamAV $clamav_wanted, built from its source"
+        else
+            fail "clamd is not ClamAV ${clamav_wanted:-(no CLAMAV_VERSION in the Dockerfile)}: $clamav_said"
+        fi
+    fi
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
     # text inside the RAR self-test archive, and the license text of that
     # support has to be in the image.
