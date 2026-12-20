@@ -821,6 +821,38 @@ if grep -E 'PHP (Warning|Notice|Deprecated)' <<<"$web_log" | sort | uniq -c | he
     echo "note - PHP warnings in the maia-web log (above); not counted as a failure"
 fi
 
+# The Welcome page in every language, as the first administrator: no PHP
+# warnings or errors in maia-web's log for those requests. The Japanese
+# strings filled in an unset $user_name when they were loaded, two warnings
+# on every Welcome page. Sources that still have those strings skip this.
+if docker exec "$web" grep -q 'blocked_prefix.*user_name' /var/www/maia/locale/ja/welcome.php 2>/dev/null; then
+    skipped "this Maia source's Japanese Welcome strings fill in an unset \$user_name"
+else
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    languages=$(docker exec "$web" sh -c 'cd /var/www/maia/locale && for d in */; do [ -f "$d/welcome.php" ] && echo "${d%/}"; done')
+    shown=0
+    for language in $languages; do
+        ljar=$(mktemp)
+        curl -s -o /dev/null -c "$ljar" -b "$ljar" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$language" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+        if [ "$(curl -s -o /dev/null -w '%{http_code}' -b "$ljar" "$base/hosted-mail/welcome.php" || true)" = 200 ]; then
+            shown=$((shown + 1))
+        fi
+        rm -f "$ljar"
+    done
+    sleep 1
+    php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    count=$(wc -w <<<"$languages")
+    if [ "$count" -gt 1 ] && [ "$shown" = "$count" ] && [ -z "$php_lines" ]; then
+        ok "the Welcome page in all $count languages, with no PHP warnings or errors"
+    else
+        fail "the Welcome page in $count languages: $shown shown, $(grep -c . <<<"$php_lines") PHP log lines"
+        head -n 10 <<<"$php_lines" | sed 's/^/       /'
+    fi
+fi
+
 # --- outgoing mail from the web interface ------------------------------------------
 # maia-mail-check sends through the same smtp_send() the interface uses.
 note "outgoing mail from the web interface"
