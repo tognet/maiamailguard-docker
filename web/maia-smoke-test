@@ -234,8 +234,8 @@ check('Smarty loads', function () {
     expect(class_exists('Smarty'), 'class Smarty not defined');
     return 'version ' . Smarty::SMARTY_VERSION;
 });
-// The themes Maia's database schema offers. Other theme directories shipped
-// upstream (dgm) are unfinished and not selectable, so they are not tested.
+// The themes Maia's database schema offers, the two Maia ships (the
+// unfinished dgm theme, never selectable, was removed in 1.0.6).
 $themes = preg_split('/[\s,]+/', getenv('MAIA_SMOKE_THEMES') ?: 'ocean_surf desert_sand', -1, PREG_SPLIT_NO_EMPTY);
 foreach ($themes as $name) {
     $theme = "$root/themes/$name";
