@@ -814,7 +814,7 @@ fi
 # of config.local.php that maia-web reads on every request, and that copy is
 # put back as it was afterwards. Sources from before the change skip this.
 if docker exec "$web" grep -q 'enable_public_stats' /var/www/maia/public.php 2>/dev/null; then
-    got=$(curl -s -o /dev/null -w '%{http_code}' "$base/hosted-mail/public.php" || true)
+    got=$(curl -s --max-time 60 -o /dev/null -w '%{http_code}' "$base/hosted-mail/public.php" || true)
     if [ "$got" = 404 ]; then
         ok "public.php answers 404 while config.php does not enable it"
     else
@@ -834,7 +834,8 @@ if docker exec "$web" grep -q 'enable_public_stats' /var/www/maia/public.php 2>/
     heading=$(docker exec "$web" php -r '$lang = array(); include "/var/www/maia/locale/'"${site_lang:-en}"'/display.php"; echo $lang["header_systemwide"];' 2>/dev/null || true)
     since=$(date -u +%Y-%m-%dT%H:%M:%S)
     sleep 1
-    page=$(curl -s -w '\n%{http_code}' "$base/hosted-mail/public.php" || true)
+    # (a time limit: a page that never answers fails here, not at the job's)
+    page=$(curl -s --max-time 60 -w '\n%{http_code}' "$base/hosted-mail/public.php" || true)
     sleep 1
     php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
     if [ "$(tail -n 1 <<<"$page")" = 200 ] && [ -n "$heading" ] && grep -qF "$heading" <<<"$page" && ! grep -q 'list-cache.php' <<<"$page" \
