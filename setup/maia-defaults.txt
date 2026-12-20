@@ -191,6 +191,7 @@ D	web	$debuglevel	LOG_ERR
 D	web	$debuglevel	PEAR_LOG_DEBUG
 D	web	$default_display_language	"en"
 D	web	$default_session_timeout	15
+D	web	$enable_public_stats	false
 D	web	$filter_training_stale_days	60
 D	web	$filter_training_warn_days	14
 D	web	$loglevel	LOG_ERR
@@ -541,6 +542,7 @@ K	web	$debug_popup
 K	web	$debuglevel
 K	web	$default_display_language
 K	web	$default_session_timeout
+K	web	$enable_public_stats
 K	web	$html_charset
 K	web	$loglevel
 K	web	$maia_dbuser
