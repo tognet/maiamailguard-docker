@@ -201,10 +201,13 @@ Debian 13 stays on 4.0.1, without the security fixes of 4.0.3. FreeBSD's
 package is current, and `Containerfile.freebsd` uses it. The filter and
 `maia-cron` have the same one, from the stage both are built on.
 
-- **Which release.** `SPAMASSASSIN_VERSION` and `SPAMASSASSIN_RULES` at the top
-  of the `Dockerfile`, each with the SHA-256 of its archive, both from the
-  release's announcement. The build stops if a download has another checksum.
-  A new release is a change of those four lines.
+- **Which release** is Maia's to say: `files/spamassassin.pin` in its source
+  names the version, the rules released with it, the SHA-256 of both archives
+  and where to download them. Maia's own installers read the same file, so a
+  new release is one change there, and reaches the images with the next
+  `MAIA_REF`. The build stops if a download has another checksum, or if the
+  Maia source has no such file (it has since 25 December 2026). The images
+  keep a copy in `/usr/share/doc/spamassassin`.
 - **Where it goes.** Where Debian's package puts it: programs in `/usr/bin`,
   settings in `/etc/spamassassin`, rules in `/usr/share/spamassassin`, rule
   updates in `/var/lib/spamassassin`. The Perl modules it needs are Debian's.

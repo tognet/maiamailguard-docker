@@ -1928,19 +1928,21 @@ if [ "$scan_up" = 1 ]; then
         skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
-    # On Linux, SpamAssassin is the release the Dockerfile names, the same in
-    # the filter and in maia-cron, and Debian's is not there.
+    # On Linux, SpamAssassin is the release Maia's source names (its
+    # files/spamassassin.pin, which the images keep), the same in the filter
+    # and in maia-cron, and Debian's is not there.
     if [ "$MAIA_OS" != FreeBSD ]; then
-        sa_wanted=$(sed -n 's/^ARG SPAMASSASSIN_VERSION=//p' "$root/Dockerfile")
         for image in "$SCAN_IMAGE" "$CRON_IMAGE"; do
+            sa_wanted=$(docker run --rm --entrypoint sed "$image" -n 's/^VERSION=//p' \
+                /usr/share/doc/spamassassin/spamassassin.pin 2>&1) || true
             sa_said=$(docker run --rm --entrypoint sh "$image" -c '
                 perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version(), qq(\n)"
                 dpkg -s spamassassin >/dev/null 2>&1 && echo "and a package of it"
                 ls /usr/share/spamassassin/72_active.cf /usr/share/doc/spamassassin/LICENSE >/dev/null || echo "files missing"' 2>&1) || true
             if [ -n "$sa_wanted" ] && [ "$sa_said" = "$sa_wanted" ]; then
-                ok "SpamAssassin in $image is $sa_wanted, from its release archive"
+                ok "SpamAssassin in $image is $sa_wanted, the release Maia's files/spamassassin.pin names"
             else
-                fail "SpamAssassin in $image is not ${sa_wanted:-(no SPAMASSASSIN_VERSION in the Dockerfile)}: $sa_said"
+                fail "SpamAssassin in $image is not ${sa_wanted:-(no VERSION in its spamassassin.pin)}: $sa_said"
             fi
         done
     fi
