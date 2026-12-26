@@ -1,0 +1,53 @@
+#!/bin/sh
+# maia-apply-spamassassin-fixes [LIB-DIR]
+#
+# Applies SpamAssassin's own fixes that came after the release an image has
+# (LIB-DIR: the folder with Mail/SpamAssassin; by default where Perl finds
+# it). Runs once, at image build. What a fix changes is looked for in the
+# file, not told by the version: a SpamAssassin that has the fix already, or
+# is older than the mistake, is left as it is.
+#
+#   Bug 8633 - TxRep: skip the rule hit when no rule is running
+#     https://svn.apache.org/r1942282, in 4.0.3 and not in the releases before.
+#     TxRep records its score under the name of the rule being evaluated. When
+#     it learns a message that was scanned before, no rule is, so 4.0.3 gives
+#     a dozen "Use of uninitialized value $rule" warnings per message
+#     (process-quarantine.pl, sa-learn). What is learned is right either way.
+set -eu
+
+lib=${1:-}
+if [ -z "$lib" ]; then
+    lib=$(perl -MMail::SpamAssassin -e '(my $d = $INC{"Mail/SpamAssassin.pm"}) =~ s{/Mail/SpamAssassin\.pm\z}{}; print $d')
+fi
+file=$lib/Mail/SpamAssassin/Plugin/TxRep.pm
+[ -f "$file" ] || { echo "maia-fix: no $file" >&2; exit 1; }
+
+# The hit is recorded in two places. The first is in a scan alone, where a rule
+# is always running; the second, just before the message's score is added up,
+# is reached while learning as well.
+version=$(perl -I"$lib" -MMail::SpamAssassin -e 'print Mail::SpamAssassin::Version()')
+MAIA_FIX_FILE=$file MAIA_FIX_VERSION=$version perl -e '
+    use strict; use warnings;
+    my $file = $ENV{MAIA_FIX_FILE};
+    open(my $in, "<", $file) or die "maia-fix: cannot read $file: $!\n";
+    my $text = do { local $/; <$in> };
+    close($in);
+    my $hit = quotemeta(qq{\$pms->got_hit(\$rulename, "TXREP: ", ruletype => \x27eval\x27, score => sprintf("%0.3f", \$delta))});
+    my $after = qr/;(?=\n\s*\}\n\s*\$msgscore \+= \$delta;)/;
+    my $fixed = ($text =~ s/($hit)$after/$1 if defined \$rulename;/);
+    if (!$fixed) {
+        # 4.0.3 has it, unless whoever packaged it put the fix in already.
+        die "maia-fix: TxRep: this is SpamAssassin 4.0.3, but the line bug 8633 is about was not found\n"
+            if $ENV{MAIA_FIX_VERSION} eq "4.0.3" && $text !~ /$hit if defined \$rulename;/;
+        print "maia-fix: TxRep: bug 8633 is not in this SpamAssassin ($ENV{MAIA_FIX_VERSION})\n";
+        exit 0;
+    }
+    my $mode = (stat($file))[2] & 07777;
+    open(my $out, ">", "$file.new") or die "maia-fix: cannot write $file.new: $!\n";
+    print $out $text;
+    close($out) or die "maia-fix: cannot write $file.new: $!\n";
+    chmod($mode, "$file.new");
+    rename("$file.new", $file) or die "maia-fix: cannot replace $file: $!\n";
+    print "maia-fix: TxRep: bug 8633 fixed ($ENV{MAIA_FIX_VERSION})\n";
+'
+perl -I"$lib" -MMail::SpamAssassin::Plugin::TxRep -e 1
