@@ -481,18 +481,28 @@ podman ps -a --format '{{.Names}}  {{.Status}}' | grep groundwork | show
 
 # --- 8 ------------------------------------------------------------------------------------
 note "8. Podman's start at boot"
-# A container made but not started stands in for one that ran when the host
-# went down; "service podman start" is what boot runs. On a network, so that
-# cni-dnsname has to find dnsmasq from rc.d.
+# A container that ran and is stopped stands in for one that ran when the host
+# went down: after a reboot Podman has those as "exited" too. (One made and
+# never started is not started at boot, since podman-5.8.10_2.) "service
+# podman start" is what boot runs. On a network, so that cni-dnsname has to
+# find dnsmasq from rc.d.
 podman network create groundwork-boot >/dev/null
-podman create --name boot-always --restart always --network groundwork-boot "$image" sleep 600 >/dev/null
+podman run -d --name boot-always --restart always --network groundwork-boot "$image" sleep 600 >/dev/null
+podman stop boot-always >/dev/null 2>&1
+before=$(podman inspect -f '{{.State.Status}}' boot-always 2>/dev/null)
+[ "$before" = exited ] || fail "the container that is to be started as at boot is '$before', not exited"
 service podman start >"$work/boot.log" 2>&1
 sleep 3
 state=$(podman inspect -f '{{.State.Status}}' boot-always 2>/dev/null)
 if [ "$state" = running ]; then
     ok "service podman start, as at boot, starts a restart: always container on a network"
 else
+    # The service names the containers it starts, and waits for them: no
+    # name here means that it did not choose this one.
+    echo "     service podman start said:"
     show <"$work/boot.log"
+    pkg info -x '^podman-[0-9]' 2>&1 | show
+    podman ps -a --format '{{.Names}}  {{.Status}}' 2>&1 | show
     fail "after service podman start, the restart: always container is '$state'"
 fi
 podman rm -f boot-always >/dev/null 2>&1
