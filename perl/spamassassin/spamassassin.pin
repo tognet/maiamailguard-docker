@@ -8,7 +8,8 @@
 # To move to a newer release: change VERSION, SHA256, RULES and
 # RULES_SHA256, from the release's announcement
 # (https://svn.apache.org/repos/asf/spamassassin/trunk/build/announcements/),
-# and let the tests run on it.
+# take out PATCH and PATCH_REASON if that release has the fix, and let the
+# tests run on it.
 
 # The release, and the SHA-256 checksum of Mail-SpamAssassin-VERSION.tar.gz
 VERSION=4.0.3
@@ -27,7 +28,14 @@ ARCHIVE=https://archive.apache.org/dist/spamassassin/source/%s
 # Why, in a few words, for the installer's question
 REASON=fixes 60 security issues that every earlier release has
 
+# A fix of SpamAssassin's own that this release does not have yet, added to it
+# before it is built: a patch in this file's folder (patch -p1), whose first
+# lines say where it is from; and what it is for, in a few words. No lines
+# where the release needs none.
+PATCH=spamassassin-4.0.3-txrep-count.patch
+PATCH_REASON=a bug that every release so far has: it can miscount what it knows of a sender (TxRep, kept in SQL), and then scores mail far too high or too low
+
 # The systems whose own package of SpamAssassin is behind, where the
 # installer offers this release in its place: ID-MAJOR, from /etc/os-release.
 # A system leaves the list when its package has caught up.
-SYSTEMS=debian-12 debian-13 ubuntu-24 rhel-9 rocky-9 almalinux-9
+SYSTEMS=debian-12 debian-13 ubuntu-24 rhel-9 rocky-9 almalinux-9 rhel-10 rocky-10 almalinux-10 centos-10

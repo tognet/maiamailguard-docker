@@ -206,10 +206,23 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   and where to download them. Maia's own installers read the same file, so a
   new release is one change there, and reaches the images with the next
   `MAIA_REF`. A Maia source without that file, such as einheit's master or its
-  1.0.6 release, gets the release in this repository's copy,
-  `perl/spamassassin.pin`; CI checks that it is the same as the file in the
-  pinned source. The build stops if a download has another checksum. The
-  images keep the file they were built from in `/usr/share/doc/spamassassin`.
+  1.0.6 release, gets the release in this repository's copy, in
+  `perl/spamassassin`; CI checks that it is the same as in the pinned source.
+  The build stops if a download has another checksum. The images keep the file
+  they were built from in `/usr/share/doc/spamassassin`.
+- **A fix that the release does not have yet.** The same file can name a patch
+  beside it: a change of SpamAssassin's own, made since the release. The build
+  adds it, and stops if it does not fit. At present that is the fix for
+  TxRep's counts in SQL: up to 4.0.3, SpamAssassin can write the count of one
+  record into another of the same sender, and the average is wrong from then
+  on. On FreeBSD it goes into the package's modules, while the package is that
+  same release and does not have the fix itself.
+- **TxRep's settings.** `auto_welcomelist_distinguish_signed 0` and
+  `txrep_spf 0`, in the generated `10_maia_txrep.cf`, avoid the same mistake
+  without the fix: there are no records by signer that could be mixed up. All
+  hosts that share the table have to agree on them, and Maia's installers
+  write them too. Records by signer from before are not read any more, and go
+  after 120 days without mail.
 - **Where it goes.** Where Debian's package puts it: programs in `/usr/bin`,
   settings in `/etc/spamassassin`, rules in `/usr/share/spamassassin`, rule
   updates in `/var/lib/spamassassin`. The Perl modules it needs are Debian's.
