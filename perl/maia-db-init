@@ -88,7 +88,7 @@ if ($is_mysql) {
 }
 
 # --- SpamAssassin's sender reputation ------------------------------------------
-# The definitions are SpamAssassin 4.0.1's own (sql/txrep_mysql.sql and
+# The definitions are SpamAssassin's own (sql/txrep_mysql.sql and
 # sql/txrep_pg.sql in its source, Apache License 2.0).
 sub txrep_statements {
     return (<<'SQL') if $is_mysql;
