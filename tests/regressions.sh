@@ -3258,6 +3258,43 @@ Juniper ledger trellis pewter both ways quarterly lantern orchard." G "$other_id
                         else
                             fail "rspamd-compare-report.pl on a log without such lines (it ended with $empty_status): $empty"
                         fi
+
+                        # A score made of both, from the rule-by-rule lines.
+                        # The confirmed spam is SpamAssassin's by GTUBE alone:
+                        # with every rule counted all three ways have it,
+                        # with GTUBE left out none does. And of rspamd's
+                        # answers above, one or two alone lift a clean
+                        # message over a level of 5, but not once the
+                        # stand-in's symbol is left out.
+                        if cron_has 'leave-out' /var/lib/maia/scripts/rspamd-compare-report.pl; then
+                            both=$(cron /var/lib/maia/scripts/rspamd-compare-report.pl --sa-level 100 --leave-out sa:GTUBE \
+                                       <<<"$report_in" 2>&1) || true
+                            lift=$(cron /var/lib/maia/scripts/rspamd-compare-report.pl --sa-level 5 --rspamd-factor 1 \
+                                       <<<"$report_in" 2>&1) || true
+                            flat=$(cron /var/lib/maia/scripts/rspamd-compare-report.pl --sa-level 5 --rspamd-factor 1 \
+                                       --leave-out rspamd:STAND_IN_SCORE <<<"$report_in" 2>&1) || true
+                            if grep -q -E '^Worked out for [0-9]+ items with both engines. rules in the log, 1 of them$' <<<"$both" \
+                               && grep -q -E '^  SpamAssassin alone +0 / 0$' <<<"$both" \
+                               && grep -q -E '^  rspamd alone +1 / 0$' <<<"$both" \
+                               && grep -q -E '^  none +0 / 0 +0 / 0 +0 / 0$' <<<"$both" \
+                               && grep -q -E '^  sa:GTUBE +1 / 0 +1 / 0 +1 / 0$' <<<"$both"; then
+                                ok "rspamd-compare-report.pl works out a score made of both for a confirmed item, and what leaving a SpamAssassin rule out does to it"
+                            else
+                                fail "rspamd-compare-report.pl, a score made of both:"
+                                sed -n '/^A score made of both/,$p' <<<"$both" | head -n 24
+                            fi
+                            if grep -q -E '^  sum +[12] more counted as spam, 0 fewer$' <<<"$lift" \
+                               && grep -q -F '(left out: rspamd:STAND_IN_SCORE):' <<<"$flat" \
+                               && grep -q -E '^  sum +0 more counted as spam, 0 fewer$' <<<"$flat"; then
+                                ok "on all items it counts what rspamd's score adds, and nothing once the symbol behind it is left out"
+                            else
+                                fail "rspamd-compare-report.pl, a score made of both on all items:"
+                                sed -n '/^On all/,$p' <<<"$lift" | head -n 5
+                                sed -n '/^On all/,$p' <<<"$flat" | head -n 5
+                            fi
+                        else
+                            skipped "this Maia source's rspamd-compare-report.pl has no score made of both"
+                        fi
                     else
                         skipped "this Maia source has no rspamd-compare-report.pl"
                     fi
