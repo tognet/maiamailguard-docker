@@ -3,18 +3,16 @@ name: build
 # Builds the images and tests them end to end against MariaDB and PostgreSQL.
 # A change to nothing but Markdown, the license or FreeBSD's own files (the
 # trial, Containerfile.freebsd and what only it uses) builds nothing; it can
-# still be started by hand.
+# still be started by hand. A merge into main builds nothing either: the pull
+# request's run tested the same files, and daily.yml tests main once a day.
 #
 # Another repository's workflow can run it too (workflow_call), to test a Maia
 # commit of its own: the Maia fork does that for its pull requests. It then
 # names the Maia commit and repository, and the branch of this repository
 # whose tests to use.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml']
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml']
   workflow_dispatch:
     inputs:
       maia_ref:
@@ -30,13 +28,13 @@ on:
   workflow_call:
     inputs:
       maia_ref:
-        description: "Maia commit to build every image from"
+        description: "Maia commit to build every image from. Empty: the pinned source."
         type: string
-        required: true
+        default: ""
       maia_repo:
-        description: "Repository that commit is in, as https://github.com/OWNER/NAME"
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
         type: string
-        required: true
+        default: ""
       docker_ref:
         description: "Branch of maiamailguard-docker whose Dockerfile and tests to use"
         type: string
@@ -50,9 +48,9 @@ permissions:
   contents: read
 
 # Named for the workflow that runs it as well as the branch: called from
-# another workflow (einheit.yml, or the Maia repository's docker.yml), the
-# github context is that workflow's, and with the branch alone a nightly run on
-# main and a push to main would cancel each other.
+# another workflow (daily.yml, einheit.yml, or the Maia repository's
+# docker.yml), the github context is that workflow's, and with the branch
+# alone two of them on main would cancel each other.
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

@@ -1,0 +1,84 @@
+name: daily
+
+# Everything build.yml and freebsd.yml test, on main: Linux and FreeBSD, each
+# with all three kinds of database. Pull requests run less of it on FreeBSD,
+# and a merge into main runs nothing, so this is what finds a problem with one
+# kind of database on FreeBSD, and two pull requests that fail only together.
+#
+# Once a day, and only when main has changed since the last run that passed;
+# a run that failed is tried again the next day. It has no schedule of its
+# own, as GitHub starts those hours late: a scheduled task of the
+# maintainer's starts it ("gh workflow run daily.yml"). It can be started by
+# hand as well.
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run the tests even if these files passed them already"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time; a run started while another is going waits for it.
+concurrency:
+  group: daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Whether these files passed already: a cache entry is saved for each state
+  # of main that did (kept while used, at least a week). It is named for the
+  # files the tests can depend on, so a change to nothing but Markdown or the
+  # license runs nothing.
+  which:
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.files.outputs.key }}
+      passed: ${{ steps.passed.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: The files
+        id: files
+        run: |
+          sum=$(git ls-tree -r HEAD | awk -F '\t' '$2 !~ /\.md$/ && $2 != "LICENSE"' | sha256sum | cut -d ' ' -f 1)
+          echo "key=daily-passed-$sum" >> "$GITHUB_OUTPUT"
+      - name: Passed already?
+        id: passed
+        uses: actions/cache/restore@v4
+        with:
+          path: .daily-passed
+          key: ${{ steps.files.outputs.key }}
+          lookup-only: true
+      - name: Say so
+        if: ${{ steps.passed.outputs.cache-hit == 'true' }}
+        run: |
+          echo "main's files passed already$( [ "$FORCE" = true ] && echo ', and are tested again')" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          FORCE: ${{ inputs.force }}
+
+  # docker_ref: the commit this run is for, also if main moves on meanwhile.
+  linux:
+    needs: which
+    if: ${{ needs.which.outputs.passed != 'true' || inputs.force }}
+    uses: ./.github/workflows/build.yml
+    with:
+      docker_ref: ${{ github.sha }}
+
+  freebsd:
+    needs: which
+    if: ${{ needs.which.outputs.passed != 'true' || inputs.force }}
+    uses: ./.github/workflows/freebsd.yml
+    with:
+      docker_ref: ${{ github.sha }}
+
+  # Runs only when both passed.
+  remember:
+    needs: [which, linux, freebsd]
+    runs-on: ubuntu-latest
+    steps:
+      - run: mkdir .daily-passed && echo "$GITHUB_SHA" > .daily-passed/commit
+      - uses: actions/cache/save@v4
+        with:
+          path: .daily-passed
+          key: ${{ needs.which.outputs.key }}

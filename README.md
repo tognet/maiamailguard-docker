@@ -2504,6 +2504,13 @@ published ports. On the one host it also follows the folder for your own files: 
 at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
+A merge into `main` starts no tests: the pull request's run has just passed on
+the same files. Instead the `daily` workflow tests `main` once a day, when it
+has changed since the last run that passed, with everything: Linux and
+FreeBSD, each with `maia-database`, a MariaDB server and a PostgreSQL server.
+On pull requests the last two are left out on FreeBSD, where a run takes an
+hour or more of several machines. `daily` can be started by hand too.
+
 `tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
 GitHub Actions (the `freebsd` workflow), with Podman, on FreeBSD 15.2 with
 images of 15.2. 15.1 has the same packages and ports, and is tested by a run
@@ -2545,7 +2552,7 @@ of the run, so that any Maia commit can be tested by hand (Actions, "build",
 everything, a test left out counts as a failure (`MAIA_TESTS_STRICT=1`).
 
 The Maia fork runs the same build and tests on its own pull requests into
-`maiad-hardening`, and on each merge into it, by calling this repository's
+`maiad-hardening`, and once a day on that branch, by calling this repository's
 workflow with its commit. Strictly, too: a Maia change that loses something a
 test looks for fails there.
 
