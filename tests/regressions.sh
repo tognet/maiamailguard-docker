@@ -2270,6 +2270,64 @@ else
 fi
 wblist_remove "*@$wb_domain"
 
+# The Help page. With icons off, two of its headings read a variable that
+# does not exist, so their menu names were blank; English named buttons the
+# allow/block page no longer has ("select the list ( or ) and click the
+# button"); the links to its Mail Viewer section had the session ID after
+# the "#", and led nowhere; and Danish, Norwegian and Swedish lacked other
+# words of it. Each was a PHP warning too, but for the links. Danish lacked
+# the same words on the Statistics page. In every language, with icons on
+# and off, in each installed theme that has a Help page of its own.
+if has_fix help.php '. $sid . "#mail_viewer"' && has_fix locale/da/display.php '"suspected_ham"'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    hp_icons=$(echo "SELECT use_icons FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+    hp_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    hp_bad="" hp_pages=0 hp_themes=""
+    for hp_path in ocean_surf desert_sand ocean_surf_legacy desert_sand_legacy; do
+        has_fix "themes/$hp_path/templates/help.tpl" '[{$lang.menu_quarantine}]' || continue
+        hp_id=$(echo "SELECT id FROM maia_themes WHERE path = '$hp_path';" | sql | tr -d '[:space:]')
+        [ -n "$hp_id" ] || continue
+        hp_themes="$hp_themes $hp_path"
+        echo "UPDATE maia_users SET theme_id = $hp_id WHERE id = $admin_id;" | sql
+        for hp_lang in cs da de en fr hu it ja nl no pt ru sv; do
+            hp_jar=$(mktemp)
+            curl -s -o /dev/null -c "$hp_jar" -b "$hp_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d "language=$hp_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            for hp_icon in Y N; do
+                echo "UPDATE maia_config SET use_icons = '$hp_icon' WHERE id = 0;" | sql
+                hp_before=$(web_errors)
+                hp_code=$(curl -s -o "$hp_jar.page" -w '%{http_code}' -b "$hp_jar" "$base/hosted-mail/help.php" || true)
+                [ "$hp_lang" != da ] || curl -s -o /dev/null -b "$hp_jar" "$base/hosted-mail/stats.php" || true
+                hp_after=$(web_errors)
+                hp_pages=$((hp_pages + 1))
+                hp_blank=$(grep -c -e '<b></b>' -e '( *or *)' -e '^ *\[\]' "$hp_jar.page" || true)
+                if [ "$hp_code" != 200 ] || [ "$hp_after" != "$hp_before" ] || [ "$hp_blank" != 0 ]; then
+                    hp_bad="$hp_bad $hp_path/$hp_lang/icons $hp_icon (HTTP $hp_code, $((hp_after - hp_before)) PHP warnings, $hp_blank lines with blank words);"
+                fi
+                if [ "$hp_lang" = en ]; then
+                    grep -q -F 'and press <b>Allow</b> or <b>Block</b>' "$hp_jar.page" || hp_bad="$hp_bad $hp_path/en: no Allow or Block button in the text;"
+                    # (every link to the section ends with its name)
+                    hp_links=$(grep -o 'help\.php[^"]*#mail_viewer[^"]*"' "$hp_jar.page" | sort -u | tr -d '\n' || true)
+                    case "$hp_links" in
+                        *'#mail_viewer"') ;;
+                        *) hp_bad="$hp_bad $hp_path/en: the Mail Viewer links ($hp_links);" ;;
+                    esac
+                fi
+            done
+            rm -f "$hp_jar" "$hp_jar.page"
+        done
+    done
+    echo "UPDATE maia_config SET use_icons = '${hp_icons:-Y}' WHERE id = 0; UPDATE maia_users SET theme_id = ${hp_theme:-1} WHERE id = $admin_id;" | sql
+    if [ -z "$hp_bad" ] && [ "$hp_pages" -gt 0 ]; then
+        ok "the Help page has all its words and no PHP warnings in each of the 13 languages, with icons on and off ($hp_pages pages; themes:$hp_themes), and so has the Statistics page in Danish"
+    else
+        fail "the Help page ($hp_pages pages; themes:${hp_themes:- none}):${hp_bad:- none looked at}"
+    fi
+else
+    skipped "this Maia source's Help page has blank words, labels and links that lead nowhere"
+fi
+
 # A language code from outside: pages load the files of the language they
 # are given. login.php?lang=.. (or any code Maia lacks) stopped with an
 # error, and so did logging in with such a code (with a longer one, every
