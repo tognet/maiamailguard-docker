@@ -9,12 +9,14 @@
 #                     which resolver a container asked
 #   STUB_PORT         53 unless set
 #   STUB_LISTEN       the address to listen on, 0.0.0.0 unless set
+#   STUB_TCP          0: take questions over UDP alone, and refuse TCP
 #   STUB_TXT          TXT records, one "NAME TEXT" per line. A NAME that
 #                     starts with "*." stands for any name under it that has
 #                     no line of its own (as sa-update channels are asked
 #                     VERSION.CHANNEL and mirrors.CHANNEL).
 use strict;
 use warnings;
+use IO::Socket::INET;
 use Net::DNS;
 use Net::DNS::Nameserver;
 
@@ -61,6 +63,26 @@ sub reply {
     }
     return ('NOERROR', [], [], [], { aa => 1 }) if defined $address;
     return ('NXDOMAIN', [], [], [], { aa => 1 });
+}
+
+# UDP alone: Net::DNS::Nameserver always listens on both.
+if (($ENV{STUB_TCP} // 1) eq '0') {
+    my $socket = IO::Socket::INET->new(
+        LocalAddr => $ENV{STUB_LISTEN} // '0.0.0.0', LocalPort => $ENV{STUB_PORT} // 53, Proto => 'udp')
+        or die "the stub resolver could not start: $@\n";
+    print "stub resolver ($mode) is listening, on UDP alone\n";
+    while (1) {
+        my $peer = $socket->recv(my $data, 4096);
+        next unless defined $peer;
+        my $query = Net::DNS::Packet->new(\$data) or next;
+        my ($question) = $query->question or next;
+        my ($rcode, $answer) = reply($question->qname, $question->qclass, $question->qtype, $socket->peerhost);
+        my $response = $query->reply;
+        $response->header->rcode($rcode);
+        $response->header->aa(1);
+        $response->push(answer => @$answer);
+        $socket->send($response->data, 0, $peer);
+    }
 }
 
 my $server = Net::DNS::Nameserver->new(

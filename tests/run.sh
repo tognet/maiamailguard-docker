@@ -3874,7 +3874,8 @@ if [ "$scan_up" = 1 ]; then
     # get: A answers the blocklists' test entries as listed, B with the lists'
     # refusals. whoami.maia-test tells which one answered. Neither knows any
     # other name, so a name only the host's resolvers know does not resolve
-    # through them.
+    # through them. B takes UDP alone and refuses TCP, as some resolvers do:
+    # nothing here may depend on TCP.
     #
     # On Linux, Docker's "dns:" (compose.dns.yaml) gives a container a
     # resolver for everything outside Maia's network. FreeBSD has no "dns:":
@@ -3884,10 +3885,10 @@ if [ "$scan_up" = 1 ]; then
     # resolvers for the blocklists). The checks follow each system's way.
     if [ "$kind" = maia-database ]; then
         note "DNS resolvers of your own for the filter and the mail server"
-        for stub in "$dns_a good 192.0.2.10" "$dns_b refuse 192.0.2.11"; do
-            read -r name mode whoami <<<"$stub"
+        for stub in "$dns_a good 192.0.2.10 1" "$dns_b refuse 192.0.2.11 0"; do
+            read -r name mode whoami tcp <<<"$stub"
             docker run -d --name "$name" --network "$net" --entrypoint perl \
-                -e STUB_MODE="$mode" -e STUB_ADDRESS="$whoami" \
+                -e STUB_MODE="$mode" -e STUB_ADDRESS="$whoami" -e STUB_TCP="$tcp" \
                 -v "$root/tests/dns-stub.pl:/usr/local/bin/dns-stub.pl:ro" \
                 "$SCAN_IMAGE" /usr/local/bin/dns-stub.pl >/dev/null
         done

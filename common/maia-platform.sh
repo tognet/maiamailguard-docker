@@ -138,6 +138,21 @@ maia_has_ipv6() {
     fi
 }
 
+# maia_addresses_of NAME
+#   The addresses NAME resolves to, on one line; nothing when there are none.
+#   Up to 5 seconds, on FreeBSD 10. FreeBSD's "getent hosts" asks DNS over TCP
+#   alone, and a resolver, or a firewall on the way to it, may not take that.
+#   When it finds nothing, "route get" there asks over UDP, as programs
+#   usually do, and gives one IPv4 address. (It only looks the address up in
+#   the routing table, so it finds none in a container with no way out.)
+maia_addresses_of() {
+    _maia_found=$(timeout 5 getent hosts "$1" 2>/dev/null | awk '{ print $1 }' | sort -u | tr '\n' ' ') || true
+    if [ -z "$_maia_found" ] && [ "$MAIA_OS" = FreeBSD ]; then
+        _maia_found=$(timeout 5 route -n get "$1" 2>/dev/null | awk '$1 == "route" && $2 == "to:" { print $3 }') || true
+    fi
+    echo "${_maia_found% }"
+}
+
 # maia_container_log_target
 #   Where a process that is not on a terminal writes to reach the container's
 #   log: on Linux the standard output of PID 1, the entrypoint; on FreeBSD,
