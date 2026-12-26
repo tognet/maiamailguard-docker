@@ -5,7 +5,8 @@
 #   ├─ maia-mx       inbound mail server: Postfix, driven by Maia's domain list
 #   ├─ maia-web      web interface: Apache + PHP (packages.sury.org), with the
 #   │                PEAR modules Maia loads installed by Composer
-#   └─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
+#   └─ perl-base     Debian's Perl, SpamAssassin (from its release archive),
+#      │             Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
 #      └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
 #
@@ -30,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=882c1de8323772a7fcc8dcc821673a7902532e5a
+ARG MAIA_REF=b1fb5774513135b2f17621cfe74e2ff4a5fd6de3
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -63,6 +64,19 @@ ARG MAIA_CLAMAV_RAR=1
 ARG CLAMAV_VERSION=1.5.5
 ARG CLAMAV_SHA256=90284644e5568732c15fc4f4312fd0f09ac14c14e5b29fba3909d4da4e281b1e
 ARG CLAMAV_RUST_VERSION=1.91.1
+
+# SpamAssassin, from its release archive in the spamassassin stage, for maia-cron
+# and maia-scan: Debian 13 stays on 4.0.1, without the security fixes of 4.0.3
+# (FreeBSD's package is 4.0.3). SPAMASSASSIN_SHA256 is the SHA-256 of
+# Mail-SpamAssassin-VERSION.tar.gz. The rules come in an archive of their own,
+# Mail-SpamAssassin-rules-SPAMASSASSIN_RULES.tgz: the filter scores with them
+# until sa-update has fetched the current ones. Both checksums are in the
+# release's announcement (spamassassin.apache.org/news.html); change all four
+# together.
+ARG SPAMASSASSIN_VERSION=4.0.3
+ARG SPAMASSASSIN_SHA256=b741c964bc2a821d887cb6e18ea50f1c97756b8e28b51b92ccb50f8dc17e46fd
+ARG SPAMASSASSIN_RULES=4.0.3.r1941940
+ARG SPAMASSASSIN_RULES_SHA256=5297f4e032973e76c278971b3c93a3fcec37da15b82ee32622eab0aa5b4dda24
 
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
@@ -450,15 +464,95 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT ["maia-web-entrypoint"]
 
 # ---------------------------------------------------------------------------
+# spamassassin: SpamAssassin from its release archive, for perl-base
+# ---------------------------------------------------------------------------
+# It goes where Debian's package puts it: programs in /usr/bin, modules in
+# /usr/share/perl5, settings in /etc/spamassassin, rules in
+# /usr/share/spamassassin, rule updates in /var/lib/spamassassin. It is Perl
+# alone but for spamc, which is not used here; the Perl modules it needs are
+# Debian's (perl-base installs them). /out holds what perl-base copies.
+FROM debian:${DEBIAN_TAG} AS spamassassin
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG SPAMASSASSIN_VERSION
+ARG SPAMASSASSIN_SHA256
+ARG SPAMASSASSIN_RULES
+ARG SPAMASSASSIN_RULES_SHA256
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl \
+        gcc libc6-dev make perl \
+        libhtml-parser-perl libnet-dns-perl libnetaddr-ip-perl libmail-dkim-perl libwww-perl; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    # Apache's download servers have the current release alone; its archive has
+    # them all. The checksum says it is the right file, wherever it is from.
+    fetch() { \
+        for from in https://dlcdn.apache.org https://archive.apache.org/dist; do \
+            if curl -fsSL --retry 3 -o "$2" "$from/spamassassin/source/$1" \
+                    && echo "$3  $2" | sha256sum -c -; then return 0; fi; \
+        done; \
+        echo "maia: $1 could not be fetched, or has another checksum"; \
+        return 1; \
+    }; \
+    fetch "Mail-SpamAssassin-${SPAMASSASSIN_VERSION}.tar.gz" /tmp/sa.tar.gz "${SPAMASSASSIN_SHA256}"; \
+    rules="Mail-SpamAssassin-rules-${SPAMASSASSIN_RULES}.tgz"; \
+    fetch "$rules" "/tmp/$rules" "${SPAMASSASSIN_RULES_SHA256}"; \
+    mkdir /src /rules; \
+    tar -xzf /tmp/sa.tar.gz -C /src --strip-components=1; \
+    cd /src; \
+    perl Makefile.PL INSTALLDIRS=vendor PREFIX=/usr SYSCONFDIR=/etc \
+        CONFDIR=/etc/spamassassin DATADIR=/usr/share/spamassassin \
+        LOCALSTATEDIR=/var/lib/spamassassin \
+        ENABLE_SSL=no CONTACT_ADDRESS='the administrator of that system' </dev/null; \
+    make; \
+    make install; \
+    make install DESTDIR=/out; \
+    # The rules: SpamAssassin's own sa-update, just installed in this stage,
+    # unpacks the archive, fills in what the rules leave open and tries them.
+    # They go with the program, as in Debian's package, and not in the folder
+    # of updates, which is a volume. (It reads the rules' version from the
+    # archive's name, and wants a checksum beside it.)
+    echo "${SPAMASSASSIN_RULES_SHA256}" >"/tmp/$rules.sha256"; \
+    sa-update -v --nogpg --updatedir /rules --install "/tmp/$rules"; \
+    rm /tmp/sa.tar.gz "/tmp/$rules" "/tmp/$rules.sha256"; \
+    find /rules/updates_spamassassin_org -maxdepth 1 -type f -name '*.cf' \
+        ! -name local.cf ! -name regression_tests.cf \
+        -exec install -m 0644 {} /out/usr/share/spamassassin/ \; ; \
+    # What the images do not use: the server spamd with its client, sa-compile
+    # (which needs a C compiler), manual pages and documentation.
+    rm -rf /out/usr/bin/spamd /out/usr/bin/spamc /out/usr/bin/sa-check_spamd /out/usr/bin/sa-compile \
+           /out/usr/share/man /out/usr/share/doc /out/usr/local /out/usr/lib; \
+    install -d /out/usr/share/doc/spamassassin; \
+    cp LICENSE NOTICE CREDITS /out/usr/share/doc/spamassassin/; \
+    for f in 10_default_prefs.cf 50_scores.cf 72_active.cf languages user_prefs.template sa-update-pubkey.txt; do \
+        test -s "/out/usr/share/spamassassin/$f"; \
+    done; \
+    # v403.pre loads what reads HTML: without it, no rule sees HTML mail's text.
+    grep -q '^loadhandler Mail::SpamAssassin::Handler::HTML' /out/etc/spamassassin/v403.pre; \
+    # The folder's other name, as in Debian's package.
+    install -d /out/etc/mail /out/var/lib/spamassassin; \
+    ln -s ../spamassassin /out/etc/mail/spamassassin; \
+    ls -R /out/etc /out/usr/bin
+
+# ---------------------------------------------------------------------------
 # perl-base: what the Perl side (maia-cron and maia-scan) shares
 # ---------------------------------------------------------------------------
 FROM base AS perl-base
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG SPAMASSASSIN_VERSION
+
+# SpamAssassin, from the spamassassin stage: process-quarantine.pl,
+# load-sa-rules.pl and sa-learn use it here, and maiad in maia-scan.
+COPY --from=spamassassin /out/ /
 
 # Perl modules Maia's scripts load, all from Debian's packages:
 #   DBI + DBD::mysql, DBD::Pg   every script
-#   Mail::SpamAssassin          process-quarantine.pl, load-sa-rules.pl, sa-learn
+#   HTML::Parser, Net::DNS, NetAddr::IP, Mail::DKIM, LWP
+#                               SpamAssassin
 #   Template, Data::UUID        send-quarantine-digests.pl
 #   Text::CSV, Net::LDAP        maiadbtool.pl
 #   Crypt::Blowfish             maiad and process-quarantine.pl, only with
@@ -478,7 +572,7 @@ RUN set -eux; \
         libdbi-perl libdbd-mysql-perl libdbd-pg-perl \
         mariadb-client-core postgresql-client \
         libio-socket-ssl-perl libauthen-sasl-perl \
-        spamassassin \
+        libhtml-parser-perl libnet-dns-perl libnetaddr-ip-perl libmail-dkim-perl libwww-perl \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
         libcrypt-blowfish-perl \
@@ -501,7 +595,11 @@ RUN set -eux; \
     # /var/lib/maia already exists (the base stage put templates in it).
     chown maia:maia /var/lib/maia; \
     install -d -m 0755 /etc/maia; \
-    test -d /etc/spamassassin
+    # SpamAssassin is the version built, finds its settings and rules, and
+    # nothing brought Debian's along.
+    [ "$(perl -MMail::SpamAssassin -e 'print Mail::SpamAssassin::Version()')" = "${SPAMASSASSIN_VERSION}" ]; \
+    if dpkg -s spamassassin >/dev/null 2>&1; then echo "maia: Debian's spamassassin package is installed as well"; exit 1; fi; \
+    spamassassin -x --lint
 
 COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
@@ -801,12 +899,8 @@ RUN set -eux; \
     install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
     command -v pyzor; \
     # sa-update verifies rule updates against SpamAssassin's signing key.
-    if [ -f /usr/share/spamassassin/GPG.KEY ]; then \
-        sa-update --import /usr/share/spamassassin/GPG.KEY; \
-        gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true; \
-    else \
-        echo "maia: SpamAssassin's GPG.KEY was not found; sa-update will not be able to verify updates"; \
-    fi
+    sa-update --import /usr/share/spamassassin/sa-update-pubkey.txt; \
+    gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true
 
 # maiad is started as root, so it goes where only root can change it, not in
 # /var/lib/maia, the home of the maia user it runs as, where upstream's
