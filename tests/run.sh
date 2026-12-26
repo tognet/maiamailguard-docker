@@ -3762,6 +3762,28 @@ if [ "$scan_up" = 1 ]; then
         else
             fail "maia-mx's message_size_limit without MAIA_MESSAGE_SIZE_LIMIT: $out"
         fi
+        # The kinds of database this Postfix can read, listed slowly. The list
+        # went through a pipe to grep -q, which stops at the line it looks
+        # for: when the list was not all written by then, maia-mx said it was
+        # built for another database, and did not start.
+        # shellcheck disable=SC2016  # expanded in the container
+        out=$(docker run --rm --network none --entrypoint bash \
+            -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+            -e MAIA_DELIVER_HOST=mail.example.com "$MX_IMAGE" -c '
+                printf() {
+                    if [ -n "${lookup_types:-}" ] && [ "${2:-}" = "$lookup_types" ]; then
+                        while IFS= read -r line; do builtin printf "%s\n" "$line"; sleep 0.05; done <<<"$2"
+                    else
+                        builtin printf "$@"
+                    fi
+                }
+                export -f printf
+                maia-mx-configure 2>&1 >/dev/null; echo "exit $?"' 2>&1) || true
+        if grep -q -x 'exit 0' <<<"$out"; then
+            ok "maia-mx finds its kind of database in Postfix's list, however slowly the list is written"
+        else
+            fail "maia-mx, with Postfix's list of databases written slowly: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+        fi
         out=$(mx_rbls "zen.spamhaus.org bl.example.net") || true
         if grep -q -x 'permit_mynetworks, reject_rbl_client zen.spamhaus.org=127.0.0.\[2..11\], reject_rbl_client bl.example.net' <<<"$out" \
                 && grep -q 'zen.spamhaus.org is asked as zen.spamhaus.org=127.0.0.\[2..11\]' <<<"$out"; then

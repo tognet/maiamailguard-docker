@@ -82,7 +82,8 @@ for domain in $(printf '%s' "$domains" | tr ',' ' '); do
     # TRANSPORT:NEXTHOP; an empty TRANSPORT means the usual one. Without a
     # colon, the whole value is taken as the TRANSPORT.
     transport=${value%%:*}
-    if [ -z "$transport" ] || printf '%s\n' "$services" | grep -q -x -F -- "$transport"; then
+    # (not through a pipe: see maia-mx-configure)
+    if [ -z "$transport" ] || grep -q -x -F -- "$transport" <<<"$services"; then
         good=$((good + 1))
         continue
     fi
