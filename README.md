@@ -2542,6 +2542,12 @@ through `maia-mx` and `maia-scan`. After them:
 - `setup.sh` runs `maia-setup` and starts all of Maia with `podman compose`,
   with resolvers of its own for the mail server, and sends mail through it.
 
+The suite of the Linux images runs there as well (`suite.sh`), in a machine of
+its own for each kind of database. When it has printed nothing for six
+minutes, `watch.sh` puts into the log what the machine is doing (the last
+commands, the processes, the containers, the database's sessions and locks),
+looks again a minute later, and then ends the suite as failed.
+
 In those tests the filter is kept off the Internet: `clamd` gets one hand-made
 signature and SpamAssassin runs its local tests only. `tests/live-updates.sh`
 starts all five containers the way a new installation does, with ClamAV's real
