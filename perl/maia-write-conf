@@ -178,6 +178,14 @@ if (env_bool('MAIA_BAYES_SQL', 1)) {
 # the scripts that learn from confirmed mail share it, as with Bayes. The
 # table is not part of upstream's schema; maia-db-init creates it. Its old
 # entries are removed by maia-cron (MAIA_TXREP_EXPIRE_DAYS).
+#
+# The last two settings are for SpamAssassin up to 4.0.3, which can write the
+# message count of one record into another of the same sender, when a message
+# is signed by two domains, or passes SPF only some of the time; the sender's
+# average is wrong from then on. Without records by signer there is nothing to
+# mix up. The images add SpamAssassin's own fix as well (spamassassin.pin),
+# but every host that uses the table has to have the same settings, and Maia's
+# installers write these.
 my @plugins;
 if (env_bool('MAIA_TXREP_SQL', 1)) {
     write_private($txrep_file, join("\n",
@@ -189,6 +197,8 @@ if (env_bool('MAIA_TXREP_SQL', 1)) {
         "user_awl_sql_password $sa_pass",
         'user_awl_sql_table txrep',
         "user_awl_sql_override_username $txrep_user",
+        'auto_welcomelist_distinguish_signed 0',
+        'txrep_spf 0',
         ''));
     push @plugins, 'Mail::SpamAssassin::Plugin::TxRep';
 } elsif (-e $txrep_file) {

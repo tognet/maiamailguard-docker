@@ -328,8 +328,12 @@ docker compose restart maia-scan maia-cron
 - **Bayes and sender reputation, in the database.** Bayes and TxRep are both
   on and both kept in the Maia database, so that the filter and the scripts
   that learn from confirmed mail share them. Their database settings are
-  written for you and are not in `local.cf`. Old entries are removed by
-  `maia-cron`; see
+  written for you and are not in `local.cf`. With them TxRep knows a sender
+  by address and network, not by who signed a message: SpamAssassin up to
+  4.0.3 can count signed mail wrong. Every host that uses the database needs
+  the same two settings (`auto_welcomelist_distinguish_signed 0` and
+  `txrep_spf 0`), also one that runs Maia without these images. Old entries
+  are removed by `maia-cron`; see
   [Chores on a schedule: maia-cron](ARCHITECTURE.md#chores-on-a-schedule-maia-cron).
 - **Razor and Pyzor** are in the image and asked about every message. The
   example `local.cf` shows how to score them or leave one out. A third
@@ -2034,7 +2038,7 @@ What a build of your own can change:
   [RAR archives](ARCHITECTURE.md#rar-archives).
 - **SpamAssassin** on Linux is installed from its own release archive, at the
   release Maia's source names (`files/spamassassin.pin`; without one, this
-  repository's copy, `perl/spamassassin.pin`), which the build fetches from
+  repository's copy, in `perl/spamassassin`), which the build fetches from
   Apache's servers. See [SpamAssassin](ARCHITECTURE.md#spamassassin).
 - **ClamAV** on Linux is built from ClamAV's release source, at the release
   named in the `Dockerfile`; that build fetches a Rust compiler from

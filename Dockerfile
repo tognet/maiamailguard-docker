@@ -31,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=254c68995cd861d9791d4fa62c96a8e97b5a5ba5
+ARG MAIA_REF=07e96f3b62ee5c123e54f36225be56e4fb7c1dbf
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -88,6 +88,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 
+COPY perl/spamassassin/ /copy/spamassassin/
+
 RUN set -eux; \
     mkdir -p /src /out; \
     curl -fsSL -o /tmp/maia.tar.gz "${MAIA_REPO}/archive/${MAIA_REF}.tar.gz"; \
@@ -101,9 +103,17 @@ RUN set -eux; \
         exit 1; \
     fi; \
     cp -R /src/files/composer /out/composer; \
-    # The SpamAssassin release Maia names, for the spamassassin stage. (Empty
-    # for a source without the file: that stage then uses the copy kept here.)
-    if [ -s /src/files/spamassassin.pin ]; then cp /src/files/spamassassin.pin /out/; else : >/out/spamassassin.pin; fi
+    # The SpamAssassin release Maia names, and the fix for it, if it names one:
+    # Maia's own file, or for a source without it the copy kept here.
+    pin=/src/files; \
+    if [ ! -s "$pin/spamassassin.pin" ]; then \
+        echo "maia: this Maia source has no files/spamassassin.pin; using the copy in perl/spamassassin"; \
+        pin=/copy/spamassassin; \
+    fi; \
+    mkdir /out/spamassassin; \
+    cp "$pin/spamassassin.pin" /out/spamassassin/; \
+    fix=$(sed -n 's/^PATCH=//p' "$pin/spamassassin.pin" | head -n 1); \
+    if [ -n "$fix" ]; then cp "$pin/$fix" /out/spamassassin/; fi
 
 # ---------------------------------------------------------------------------
 # web-modules: the PEAR modules the web interface loads, installed by Composer
@@ -460,13 +470,15 @@ ENTRYPOINT ["maia-web-entrypoint"]
 # of 4.0.3 (FreeBSD's package is 4.0.3). Which release is Maia's to say:
 # files/spamassassin.pin in its source, at the commit pinned above, names the
 # version, the rules released with it, both checksums and where to download
-# them. Maia's installers read the same file. A new release is a change
-# there, and reaches the images with the next pin.
+# them; and a patch, when SpamAssassin has fixed something that the release
+# does not have yet. Maia's installers read the same file. A new release is a
+# change there, and reaches the images with the next pin.
 #
-# perl/spamassassin.pin is a copy, for a Maia source without that file:
-# einheit's master, its 1.0.6 release, or a commit from before 25 December
-# 2026. CI fails when it is not the same as the file in the source pinned
-# above, so a pin that brings a new one brings the copy along.
+# perl/spamassassin has a copy of the file and the patch, for a Maia source
+# without them: einheit's master, its 1.0.6 release, or a commit from before
+# 25 December 2026 (the source stage chooses). CI fails when it is not the
+# same as in the source pinned above, so a pin that brings a new one brings
+# the copy along.
 #
 # It goes where Debian's package puts it: programs in /usr/bin, modules in
 # /usr/share/perl5, settings in /etc/spamassassin, rules in
@@ -480,18 +492,13 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl \
-        gcc libc6-dev make perl \
+        gcc libc6-dev make patch perl \
         libhtml-parser-perl libnet-dns-perl libnetaddr-ip-perl libmail-dkim-perl libwww-perl; \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=source /out/spamassassin.pin /build/spamassassin.pin
-COPY perl/spamassassin.pin /build/copy/spamassassin.pin
+COPY --from=source /out/spamassassin/ /build/
 
 RUN set -eux; \
-    if [ ! -s /build/spamassassin.pin ]; then \
-        echo "maia: this Maia source has no files/spamassassin.pin; using the copy in perl/spamassassin.pin"; \
-        cp /build/copy/spamassassin.pin /build/spamassassin.pin; \
-    fi; \
     pin() { sed -n "s/^$1=//p" /build/spamassassin.pin | head -n 1; }; \
     for name in VERSION SHA256 RULES RULES_SHA256 URL ARCHIVE; do \
         if [ -z "$(pin "$name")" ]; then echo "maia: spamassassin.pin has no $name" >&2; exit 1; fi; \
@@ -514,6 +521,11 @@ RUN set -eux; \
     mkdir /src /rules; \
     tar -xzf /tmp/sa.tar.gz -C /src --strip-components=1; \
     cd /src; \
+    fix=$(pin PATCH); \
+    if [ -n "$fix" ]; then \
+        echo "maia: $fix: $(pin PATCH_REASON)"; \
+        patch -p1 -f -N -F 0 <"/build/$fix"; \
+    fi; \
     perl Makefile.PL INSTALLDIRS=vendor PREFIX=/usr SYSCONFDIR=/etc \
         CONFDIR=/etc/spamassassin DATADIR=/usr/share/spamassassin \
         LOCALSTATEDIR=/var/lib/spamassassin \
@@ -537,7 +549,7 @@ RUN set -eux; \
     rm -rf /out/usr/bin/spamd /out/usr/bin/spamc /out/usr/bin/sa-check_spamd /out/usr/bin/sa-compile \
            /out/usr/share/man /out/usr/share/doc /out/usr/local /out/usr/lib; \
     install -d /out/usr/share/doc/spamassassin; \
-    cp LICENSE NOTICE CREDITS /build/spamassassin.pin /out/usr/share/doc/spamassassin/; \
+    cp LICENSE NOTICE CREDITS /build/* /out/usr/share/doc/spamassassin/; \
     for f in 10_default_prefs.cf 50_scores.cf 72_active.cf languages user_prefs.template sa-update-pubkey.txt; do \
         test -s "/out/usr/share/spamassassin/$f"; \
     done; \

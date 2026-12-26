@@ -1603,6 +1603,27 @@ if grep -q '^loadplugin Mail::SpamAssassin::Plugin::TxRep$' <<<"$txrep_conf" && 
 else
     fail "the generated TxRep settings:"; echo "$txrep_conf"
 fi
+# SpamAssassin counts right in that table (tests/txrep-count.pl): with the
+# settings written for it, and, where the images carry SpamAssassin's own fix
+# for its release (spamassassin.pin names it), without them too.
+txrep_count=$(cat "$root/tests/txrep-count.pl")
+if count_out=$(cron perl -e "$txrep_count" "$sa_etc" </dev/null 2>&1) \
+        && grep -q ' 0 by signer, 0 wrong$' <<<"$count_out"; then
+    ok "TxRep counts a sender's mail right, however it is signed"
+else
+    fail "TxRep's counts: $(tail -n 8 <<<"$count_out")"
+fi
+sa_fix=$(cron sh -c 'pin=/usr/share/doc/spamassassin/spamassassin.pin
+    [ "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version()")" != "$(sed -n s/^VERSION=//p $pin)" ] \
+        || echo "fix: $(sed -n s/^PATCH=//p $pin)"' </dev/null 2>/dev/null | sed -n 's/^fix: //p')
+if [ -z "$sa_fix" ]; then
+    echo "     SpamAssassin has no fix from spamassassin.pin here: its own counting is not tested"
+elif count_out=$(cron perl -e "$txrep_count" "$sa_etc" as-it-comes </dev/null 2>&1) \
+        && grep -q ' [1-9][0-9]* by signer, 0 wrong$' <<<"$count_out"; then
+    ok "with $sa_fix, SpamAssassin counts right by signer as well"
+else
+    fail "SpamAssassin's counts by signer, with $sa_fix: $(tail -n 8 <<<"$count_out")"
+fi
 cron_extra=(-e MAIA_TXREP_USER=vscan)
 names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>/dev/null)
 cron_extra=()
