@@ -845,12 +845,13 @@ print(" ".join([
     "waits" if "maia-valkey" in s.get("maia-rspamd", {}).get("depends_on", {}) else "no-wait",
     "scan=" + env("maia-scan", "MAIA_RSPAMD_URL"),
     "cron=" + env("maia-cron", "MAIA_RSPAMD_CONTROLLER_URL"),
+    "log=" + str(env("maia-scan", "MAIA_SCAN_LOG_LEVEL")),
     "pq=" + env("maia-cron", "MAIA_PQ_LOG_LEVEL"),
     "pw=" + ("yes" if env("maia-cron", "MAIA_RSPAMD_PASSWORD") == env("maia-rspamd", "MAIA_RSPAMD_PASSWORD") == "compose-test-rspamd" else "no"),
     "ui=" + ",".join("%s:%s" % (p.get("host_ip", ""), p.get("published", "")) for p in ports),
 ]))' <<<"$rspamd_config")
-    if [ "$rspamd_seen" = "rspamd valkey waits scan=http://maia-rspamd:11333/checkv2 cron=http://maia-rspamd:11334 pq=info pw=yes ui=127.0.0.1:11334" ]; then
-        ok "the overlays add maia-rspamd and maia-valkey, point maia-scan and maia-cron at rspamd, and publish the web interface on 127.0.0.1:11334"
+    if [ "$rspamd_seen" = "rspamd valkey waits scan=http://maia-rspamd:11333/checkv2 cron=http://maia-rspamd:11334 log=2 pq=info pw=yes ui=127.0.0.1:11334" ]; then
+        ok "the overlays add maia-rspamd and maia-valkey, point maia-scan and maia-cron at rspamd with the log levels the comparison needs, and publish the web interface on 127.0.0.1:11334"
     else
         fail "the overlays as Compose reads them: $rspamd_seen"
     fi

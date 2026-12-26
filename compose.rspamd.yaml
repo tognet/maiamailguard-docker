@@ -75,6 +75,10 @@ services:
   maia-scan:
     environment:
       MAIA_RSPAMD_URL: ${MAIA_RSPAMD_URL:-http://maia-rspamd:11333/checkv2}
+      # At 2, maiad also logs what each of the two found rule by rule: its
+      # "rspamd-compare: ... sa-tests=" and "... symbols=" lines. The default
+      # without this file is 1.
+      MAIA_SCAN_LOG_LEVEL: ${MAIA_SCAN_LOG_LEVEL:-2}
 
   maia-cron:
     environment:

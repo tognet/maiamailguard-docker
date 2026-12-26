@@ -2985,6 +2985,15 @@ CONF
                 fail "spam that rspamd finds nothing wrong with: ${answer:-no answer}, item ${spam_id:-none}"
                 docker logs "$scan_rspamd" 2>&1 | grep -F 'rspamd-compare' | tail -n 3
             fi
+            # SpamAssassin's own rules for that item are logged with their
+            # scores, beside the symbols rspamd gave.
+            if rspamd_logged "rspamd-compare: mail_id=$scan_spam_id sa-tests=([A-Za-z0-9_]+=-?[0-9.]+,)*GTUBE=1000(\\.0+)?(,[A-Za-z0-9_]+=-?[0-9.]+)*\$" \
+               && rspamd_logged "rspamd-compare: mail_id=$scan_spam_id symbols=.*STAND_IN_SCORE\\(-2\\.40\\)"; then
+                ok "the log has SpamAssassin's rules for the item with their scores, beside rspamd's symbols"
+            else
+                fail "no line with SpamAssassin's rules and scores for item ${scan_spam_id:-none}"
+                docker logs "$scan_rspamd" 2>&1 | grep -E 'rspamd-compare: mail_id=[0-9,]+ (sa-tests|symbols)=' | tail -n 4 | cut -c1-400 || true
+            fi
             # That spam came from the test mail server's address, as the
             # clean messages below do, and TxRep keeps a reputation for the
             # address as well: forgotten, or it pulls their scores up.
@@ -3366,8 +3375,9 @@ if [ "$kind" = maia-database ]; then
                     --xforward "ADDR=192.0.2.7 HELO=client.example NAME=host.client.example" 2>&1 || true)
                 real_line() { log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ sa=-?[0-9.]+ rspamd=-?[0-9.]+/15\.00 action="[a-z ]+" time=[0-9.]+s$'; }
                 if grep -q '^answer: 2' <<<"$answer" && wait_until 20 real_line \
-                   && log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ symbols=[A-Z]'; then
-                    ok "maia-scan, given MAIA_RSPAMD_URL, has rspamd's real score and symbols in its log beside SpamAssassin's score"
+                   && log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ symbols=[A-Z]' \
+                   && log_has "$scan_rspamd" 'rspamd-compare: mail_id=[0-9]+ sa-tests=[A-Za-z0-9_]+=-?[0-9.]+'; then
+                    ok "maia-scan, given MAIA_RSPAMD_URL, has rspamd's real score and symbols in its log beside SpamAssassin's score and rules"
                 else
                     fail "maia-scan with MAIA_RSPAMD_URL: ${answer:-no answer}"
                     docker logs "$scan_rspamd" 2>&1 | grep -E 'rspamd|SpamControl' | tail -n 4

@@ -2411,7 +2411,7 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_MEMORY` | `4G` (in `compose.yaml`) | The most memory the container may use, swap included; `0` for no ceiling |
 | `MAIA_SCAN_TASK_MEMORY` | `1G` | The most memory one maiad process, with the unpackers it runs, may address; `0` for no limit, `512M` at least |
 | `MAIA_SCAN_RESTART_AT` | a random minute between 02:00 and 05:00 | When maiad is started again each night, as `HH:MM`; `off` for never |
-| `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
+| `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5; `2` with `compose.rspamd.yaml`, for the comparison's rule-by-rule lines |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
 | `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL`, `MAIA_TXREP_USER` | `1`, `maia`, `1`, `MAIA_BAYES_USER`'s | As for maia-cron; both must agree |
 | `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
