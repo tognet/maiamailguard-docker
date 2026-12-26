@@ -59,6 +59,7 @@ sink=maia-test-$kind-smtp
 scan=maia-test-$kind-scan
 scan2=maia-test-$kind-scan2
 scan3=maia-test-$kind-scan3
+scan_pick=maia-test-$kind-scan-pick
 scan_dcc=maia-test-$kind-scan-dcc
 scan_7zip=maia-test-$kind-scan-7zip
 scan_bayes=maia-test-$kind-scan-bayes
@@ -104,7 +105,7 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$scan_pick" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
         "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" "$from_scan" "$share_cron" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" "$ch_volume" >/dev/null 2>&1 || true
@@ -1733,6 +1734,9 @@ scan_env=(
     -e MAIA_SCAN_LOG_LEVEL=2
     # The watch on maiad looks every 2 seconds here, where a host has it at 30.
     -e MAIA_SCAN_CHECK_SECONDS=2
+    # No nightly restart: a run between 02:00 and 05:00 UTC could have it in
+    # the middle of any test. The filters it is tested with set it themselves.
+    -e MAIA_SCAN_RESTART_AT=off
     -v "$signatures:/var/lib/clamav"
 )
 # wait_for_scan NAME: until clamd and maiad both answer, or the container stops.
@@ -1829,6 +1833,11 @@ if [ "$kind" = maia-database ] && [ "$(date -u +%H%M)" -lt 2355 ]; then
     docker run -d --name "$scan3" --network "$net" "${scan_env[@]}" \
         -e MAIA_SCAN_RESTART_AT="$nightly_at" "$SCAN_IMAGE" >/dev/null
 fi
+# And one that is not told a time, only to see at its start that it picks one.
+if [ "$kind" = maia-database ]; then
+    docker run -d --name "$scan_pick" --network "$net" "${scan_env[@]}" \
+        -e MAIA_SCAN_RESTART_AT= "$SCAN_IMAGE" >/dev/null
+fi
 
 # And, where an image with DCC built in was made, a filter from that image.
 dcc_tested=0
@@ -1865,6 +1874,16 @@ fi
 
 scan_up=0
 if wait_for_scan "$scan"; then scan_up=1; fi
+if [ "$kind" = maia-database ]; then
+    pick_said() { pick_log=$(docker logs "$scan_pick" 2>&1); grep -q 'nightly restart of maiad' <<<"$pick_log"; }
+    wait_until 180 pick_said || true
+    if grep -q -E 'nightly restart of maiad at 0[234]:[0-5][0-9] \(a random time' <<<"$pick_log"; then
+        ok "a time between 02:00 and 05:00 is picked for the nightly restart: $(grep -o -E 'nightly restart of maiad at [0-9:]+' <<<"$pick_log")"
+    else
+        fail "no nightly restart time between 02:00 and 05:00 in the log: $(tail -n 3 <<<"$pick_log")"
+    fi
+    docker rm -f -v "$scan_pick" >/dev/null 2>&1 || true
+fi
 if [ "$scan_up" = 1 ]; then
     ok "clamd and maiad are up"
 
@@ -2237,10 +2256,10 @@ SQL
         fail "out-of-memory preferences: $(tr '\n' ';' <<<"$processes")"
     fi
     scan_log=$(docker logs "$scan" 2>&1)
-    if grep -q -E 'nightly restart of maiad at 0[234]:[0-5][0-9] \(a random time' <<<"$scan_log"; then
-        ok "a time between 02:00 and 05:00 is picked for the nightly restart: $(grep -o -E 'nightly restart of maiad at [0-9:]+' <<<"$scan_log")"
+    if grep -q -F 'no nightly restart of maiad (MAIA_SCAN_RESTART_AT=off)' <<<"$scan_log"; then
+        ok "MAIA_SCAN_RESTART_AT=off leaves the nightly restart out"
     else
-        fail "no nightly restart time between 02:00 and 05:00 in the log"
+        fail "a filter with MAIA_SCAN_RESTART_AT=off does not say that there is no nightly restart"
     fi
 
     # --- the health check ------------------------------------------------------------
@@ -5171,8 +5190,7 @@ fi
 # --- result --------------------------------------------------------------------
 note "result for $kind"
 # Messages sent again because maiad was being restarted when they were first
-# sent (tests/send-mail.py): the maia-scan container's nightly restart, if a
-# run falls between 02:00 and 05:00 UTC.
+# sent (tests/send-mail.py).
 resent=$(docker exec "$sink" cat /tmp/send-mail-notes 2>/dev/null || true)
 if [ -n "$resent" ]; then
     echo "sent once more, because nothing listened when they were first sent:"
