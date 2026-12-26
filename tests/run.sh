@@ -1928,6 +1928,34 @@ if [ "$scan_up" = 1 ]; then
         skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
+    # On Linux, SpamAssassin is the release the Dockerfile names, the same in
+    # the filter and in maia-cron, and Debian's is not there.
+    if [ "$MAIA_OS" != FreeBSD ]; then
+        sa_wanted=$(sed -n 's/^ARG SPAMASSASSIN_VERSION=//p' "$root/Dockerfile")
+        for image in "$SCAN_IMAGE" "$CRON_IMAGE"; do
+            sa_said=$(docker run --rm --entrypoint sh "$image" -c '
+                perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version(), qq(\n)"
+                dpkg -s spamassassin >/dev/null 2>&1 && echo "and a package of it"
+                ls /usr/share/spamassassin/72_active.cf /usr/share/doc/spamassassin/LICENSE >/dev/null || echo "files missing"' 2>&1) || true
+            if [ -n "$sa_wanted" ] && [ "$sa_said" = "$sa_wanted" ]; then
+                ok "SpamAssassin in $image is $sa_wanted, from its release archive"
+            else
+                fail "SpamAssassin in $image is not ${sa_wanted:-(no SPAMASSASSIN_VERSION in the Dockerfile)}: $sa_said"
+            fi
+        done
+    fi
+    # Mail that is HTML alone: rules see its text and its links. (Since 4.0.3
+    # that hangs on one line of v403.pre; without it no rule sees any.)
+    html_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia HTML test\nMessage-ID: <maia-html-test@example.net>\nDate: Fri, 25 Dec 2026 20:00:00 -0500\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n<html><body><p>Some <b>words</b> to find</p><a href="http://html-link.example.net/x">here</a></body></html>\n'
+    html_report=$(printf '%s' "$html_message" | docker exec -i "$scan" maia-as-maia spamassassin -L -t \
+        --cf='use_bayes 0' --cf='use_txrep 0' --cf='body MAIA_TEST_HTML_TEXT /Some words to find/' \
+        --cf='uri MAIA_TEST_HTML_LINK /html-link\.example\.net/' 2>/dev/null || true)
+    if grep -q MAIA_TEST_HTML_TEXT <<<"$html_report" && grep -q MAIA_TEST_HTML_LINK <<<"$html_report"; then
+        ok "SpamAssassin's rules see the text and the links of mail that is HTML alone"
+    else
+        fail "SpamAssassin's rules do not see HTML mail: $(grep -o 'MAIA_TEST_HTML_[A-Z]*' <<<"$html_report" | sort -u | tr '\n' ' ')"
+    fi
+
     # On Linux, ClamAV is built from the release the Dockerfile names, and
     # clamd, running, answers with that version.
     if [ "$MAIA_OS" != FreeBSD ]; then
