@@ -36,7 +36,7 @@ ARG DEBIAN_TAG=trixie-slim
 # few at a time, with the rspamd comparison on top. Back to maiad-hardening
 # once that has the rspamd work.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=744e8bb5760ce497f7d299eb5588f97269d206f1
+ARG MAIA_REF=d000235db59dfa9f1be4845b9eb487dc76e9d9a3
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
