@@ -2,20 +2,16 @@ name: einheit
 
 # The whole test suite, on Linux and on FreeBSD, against the master branch of
 # einheit/maia_mailguard, the repository this project builds from once
-# it has every fix the pinned source has. Every night, when that branch has
-# changed since it was last tested here; or by hand.
+# it has every fix the pinned source has. Once a day, when that branch has
+# changed since it was last tested here; or by hand. As daily.yml, it has no
+# schedule of its own: the maintainer's scheduled task starts it, once the
+# daily run has ended, so that the two do not wait for the same machines.
 #
 # The tests run as for any Maia source named by hand: a test of something the
 # source does not have yet is left out, not failed. The run's summary lists
 # what each platform failed and left out: what einheit's master still lacks.
 
 on:
-  schedule:
-    # 07:17 UTC: 02:17 in New York, 03:17 in summer. Keep the runs, about
-    # 40 minutes, out of 02:00-05:00 UTC: there each maia-scan container
-    # restarts maiad at a time of its own, and a test that sends mail then
-    # finds no maiad to talk to.
-    - cron: '17 7 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -131,7 +127,7 @@ jobs:
           cat "$GITHUB_STEP_SUMMARY"
 
       # A run that was cancelled, or did not get to its tests, is tried again
-      # the next night; one that ran its tests is not, whatever they found.
+      # the next day; one that ran its tests is not, whatever they found.
       - name: Remember the commit as tested
         id: mark
         if: ${{ (needs.linux.result == 'success' || needs.linux.result == 'failure') && (needs.freebsd.result == 'success' || needs.freebsd.result == 'failure') }}
