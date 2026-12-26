@@ -362,6 +362,8 @@ K	maiad	$remove_existing_x_scanned_headers
 K	maiad	$replace_existing_extension
 K	maiad	$ripole
 K	maiad	$rpm2cpio
+K	maiad	$rspamd_timeout
+K	maiad	$rspamd_url
 K	maiad	$sa_auto_whitelist
 K	maiad	$sa_debug
 K	maiad	$sa_dsn_cutoff_level
