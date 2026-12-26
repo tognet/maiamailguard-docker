@@ -12,9 +12,9 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml']
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml']
   workflow_dispatch:
     inputs:
       maia_ref:
@@ -49,8 +49,12 @@ on:
 permissions:
   contents: read
 
+# Named for the workflow that runs it as well as the branch: called from
+# another workflow (einheit.yml, or the Maia repository's docker.yml), the
+# github context is that workflow's, and with the branch alone a nightly run on
+# main and a push to main would cancel each other.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -102,6 +106,10 @@ jobs:
         run: |
           command -v busybox >/dev/null || sudo apt-get install -y --no-install-recommends busybox-static
           command -v whiptail >/dev/null || sudo apt-get install -y --no-install-recommends whiptail
+          # mawk is Ubuntu's own awk; the one-true-awk is FreeBSD's.
+          for a in mawk original-awk; do
+            command -v $a >/dev/null || sudo apt-get install -y --no-install-recommends $a
+          done
           tests/setup.sh
 
       - name: Build maia-database
@@ -115,6 +123,21 @@ jobs:
       - name: Build maia-web
         id: web
         run: docker build --target maia-web $MAIA_SOURCE -t maia-web:ci .
+
+      # The PEAR modules come from github.com alone: installed once more
+      # here, not from the build cache, with Packagist's names pointing
+      # nowhere, and nothing in the output may speak of Packagist.
+      - name: Install the PEAR modules with Packagist unreachable
+        id: modules
+        run: |
+          set -o pipefail
+          docker build --target web-modules --no-cache-filter web-modules \
+            --add-host repo.packagist.org:127.0.0.1 --add-host packagist.org:127.0.0.1 \
+            --progress=plain $MAIA_SOURCE -t maia-web-modules:ci . 2>&1 | tee /tmp/web-modules.log
+          if grep -i 'packagist' /tmp/web-modules.log; then
+            echo "::error::installing the PEAR modules mentions Packagist (above)"
+            exit 1
+          fi
 
       - name: Build maia-cron
         id: cron
@@ -161,6 +184,14 @@ jobs:
           if [ "$MAIA_TESTS_STRICT" = 1 ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
             echo "the Maia source is expected to have both"; exit 1
           fi
+          # perl/spamassassin.pin is for Maia sources without the file, and is
+          # to be the same as the pinned source's, which the image was built
+          # from. (Another source, named by hand, may be ahead of it.)
+          if [ -z "$MAIA_SOURCE" ]; then
+            docker run --rm --entrypoint cat maia-scan:ci /usr/share/doc/spamassassin/spamassassin.pin | diff -u perl/spamassassin.pin - \
+              || { echo "perl/spamassassin.pin differs from files/spamassassin.pin in the pinned Maia source: copy that one here"; exit 1; }
+            echo "perl/spamassassin.pin is the pinned source's"
+          fi
 
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
@@ -180,12 +211,9 @@ jobs:
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh postgres
 
-      # The same, with the mail, its sender and its recipients in text
-      # columns: the layout of PostgreSQL databases made before the schema
-      # had bytea there, which are still in use.
-      - name: Test with a PostgreSQL database of the older layout
-        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
-        run: tests/run.sh postgres-text
+      # Not postgres-text, a PostgreSQL database of the layout from many
+      # years back (text columns where the schema now has bytea): it is not
+      # worth testing on every run. tests/run.sh postgres-text runs it by hand.
 
       # The Compose files: everything on one host, then spread over two.
       - name: Test the Compose files

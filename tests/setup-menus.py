@@ -9,6 +9,8 @@ screen's title has been drawn and then presses keys.
      the region and city lists, and "yes" to building and starting.
   2. A second run that keeps every answer, and "no" to building and starting.
   3. Esc at the first question: nothing is written.
+     3b. Joining a Maia that works, through the menus; 3c. then --sync on
+     that host: the differences in a box to scroll, chosen one by one.
   4. An .env that is a plain file in the checkout, readable by everyone: "yes"
      to moving it to the folder for your own files.
   5. Two .env files that differ: the one in the folder is chosen.
@@ -53,6 +55,9 @@ if PROGRAM == "bsddialog":
     LEFT, DOWN = "\x1bOD", "\x1bOB"
 else:
     LEFT, DOWN = "\x1b[D", "\x1b[B"
+# A box of text to scroll: whiptail's arrow keys scroll it, and Tab reaches
+# its button; bsddialog's Enter leaves it.
+TEXT_DONE = ENTER if PROGRAM == "bsddialog" else TAB + ENTER
 failures = 0
 
 
@@ -190,7 +195,8 @@ def main():
         if not os.environ.get("HOST_SETUP_STANDIN"):
             fail("MENU_PROGRAM=bsddialog needs HOST_SETUP_STANDIN")
             return
-        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_UID="0", HOST_STATE="prepared",
+        os.environ.update(MAIA_SETUP_OS="FreeBSD", MAIA_SETUP_FREEBSD_RELEASE="15.2-RELEASE",
+                          MAIA_SETUP_UID="0", HOST_STATE="prepared",
                           MAIA_SETUP_HOST_SETUP=os.environ["HOST_SETUP_STANDIN"])
     command = [setup, "--dir", host, f"MAIA_DIR={host}/opt"]
     env_file = os.path.join(host, ".env")
@@ -199,6 +205,7 @@ def main():
     first = [
         ("Maia Mailguard setup", ""),                       # the screen is up
         (OK, ENTER),                                    # the opening note
+        ("How this host begins", ENTER),                    # a new Maia
         ("What runs on this host", ENTER),                  # everything
         ("Name of this mail server", "mx.example.net" + ENTER),
         ("Your mail domain", ENTER),
@@ -316,7 +323,7 @@ def main():
     status, drawn, missing = drive([setup, "--dir", fresh, f"MAIA_DIR={fresh}/opt"], [
         ("Maia Mailguard setup", ""),
         (OK, ENTER),
-        ("What runs on this host", ESC),
+        ("How this host begins", ESC),
     ])
     if not missing and status == 1 and "Nothing was written" in drawn and not os.path.exists(os.path.join(fresh, ".env")) \
             and not os.path.exists(os.path.join(fresh, "opt")):
@@ -324,6 +331,99 @@ def main():
     else:
         fail(f"Esc at the first question: status {status}, missing screen: {missing}")
         print(drawn[-800:])
+
+    # --- 3b. joining a Maia that works -------------------------------------------
+    # What the stand-in for maia-share hands over: a setting asked about, one
+    # that is not, the time zone, and a file for the filter.
+    shared = os.path.join(work, "menus-shared")
+    shutil.rmtree(shared, ignore_errors=True)
+    os.makedirs(os.path.join(shared, "files", "spamassassin"))
+    with open(os.path.join(shared, "info"), "w") as handle:
+        handle.write("format=1\npublished=2026-12-17T21:00:00Z\nhost=cron1.example.net\n")
+    with open(os.path.join(shared, "env"), "w") as handle:
+        handle.write("MAIA_MAIL_DOMAIN\texample.net\nMAIA_DELIVER_HOST\tmail.example.net\nTZ\tEurope/Berlin\nMAIA_SA_CHANNELS\tkam\n")
+    with open(os.path.join(shared, "files", "spamassassin", "local.cf"), "w") as handle:
+        handle.write("score MAIA_SHARED_RULE 1.0\n")
+    with open(os.path.join(shared, "files.list"), "w") as handle:
+        handle.write("0644\tspamassassin/local.cf\n")
+    joined = os.path.join(work, "menus-join")
+    shutil.rmtree(joined, ignore_errors=True)
+    os.makedirs(joined)
+    for file in ("compose.yaml", "compose.multihost.yaml"):
+        shutil.copy(os.path.join(root, file), joined)
+    os.environ["SHARE_FIXTURE"] = shared
+    status, drawn, missing = drive([setup, "--dir", joined, f"MAIA_DIR={joined}/opt"], [
+        ("Maia Mailguard setup", ""),
+        (OK, ENTER),
+        ("How this host begins", DOWN + DOWN + ENTER),      # join
+        ("What runs on this host", ENTER),                  # one more MX: mail server and filter
+        ("Your database server", ENTER),
+        ("Database server", "db.example.net" + ENTER),
+        ("Database name", ENTER),
+        ("Database account", ENTER),
+        ("Database password", "dbpw" + ENTER),
+        ("The passphrase", "not the passphrase" + ENTER),
+        ("does not open", ENTER),                           # asked again
+        ("The passphrase", "correct horse battery" + ENTER),
+        ("What the other hosts share", ENTER),
+        ("Name of this mail server", "mx2.example.net" + ENTER),
+        ("Your mail domain", ENTER),                        # the one shared
+        ("Where filtered mail goes", ENTER),
+        ("Port on that server", ENTER),
+        ("DNS resolvers for the blocklists", ENTER),
+        ("Memory ceiling for the mail filter", ENTER),
+        ("Messages filtered at the same time", ENTER),
+        ("address for the other hosts", "192.0.2.2" + ENTER),
+        ("Who may connect", ENTER),
+        ("Keep Europe/Berlin", ENTER),                      # the time zone shared
+        ("Write these answers?", ENTER),
+        ("Build the images and start Maia now?", ENTER),
+    ], seconds=30)
+    del os.environ["SHARE_FIXTURE"]
+    got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
+    conf = os.path.join(joined, "opt", "keys", "maia-share.conf")
+    if missing:
+        fail(f"joining: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("COMPOSE_PROFILES") == "mx,scan" and got.get("MAIA_MAIL_DOMAIN") == "example.net" \
+            and got.get("MAIA_SA_CHANNELS") == "kam" and got.get("TZ") == "Europe/Berlin" \
+            and os.path.exists(os.path.join(joined, "opt", "spamassassin", "local.cf")) \
+            and os.path.exists(conf) and "passphrase=correct horse battery" in open(conf).read() \
+            and "Joins the Maia whose settings cron1.example.net shares" in drawn \
+            and "For this host to work with the others (192.0.2.2)" in drawn:
+        ok("joining through the menus: a wrong passphrase is asked again, the shared answers are offered, the file and the passphrase are kept")
+    else:
+        fail(f"joining through the menus: status {status}, .env {got}")
+        print(drawn[-1500:])
+
+    # --- 3c. --sync on that host: what changed, one by one --------------------------
+    with open(os.path.join(shared, "env"), "w") as handle:
+        handle.write("MAIA_MAIL_DOMAIN\texample.net\nMAIA_DELIVER_HOST\tmail.example.net\nTZ\tEurope/Berlin\nMAIA_SA_CHANNELS\tkam sought\n")
+    with open(os.path.join(shared, "files", "spamassassin", "local.cf"), "w") as handle:
+        handle.write("score MAIA_SHARED_RULE 2.0\n")
+    os.environ["SHARE_FIXTURE"] = shared
+    status, drawn, missing = drive([setup, "--dir", joined, "--sync"], [
+        ("What changed", TEXT_DONE),                        # the differences, in a box
+        ("Take what is shared", DOWN + ENTER),              # one by one
+        ("The settings", ENTER),                            # yes
+        ("differs from this host", DOWN + DOWN + ENTER),    # the differences again
+        ("What changed", TEXT_DONE),
+        ("differs from this host", ENTER),                  # take it
+    ], seconds=30)
+    del os.environ["SHARE_FIXTURE"]
+    got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
+    backups = os.path.join(joined, "opt", "backups")
+    if missing:
+        fail(f"--sync: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("MAIA_SA_CHANNELS") == "kam sought" \
+            and "2.0" in open(os.path.join(joined, "opt", "spamassassin", "local.cf")).read() \
+            and os.path.isdir(backups) and len(os.listdir(backups)) == 1 \
+            and "+score MAIA_SHARED_RULE 2.0" in drawn:
+        ok("--sync through the menus: the differences shown in a box, the settings and the file taken one by one, a backup kept")
+    else:
+        fail(f"--sync through the menus: status {status}, .env {got}")
+        print(drawn[-1500:])
 
     # --- 4. an .env in the checkout, moved to the folder ---------------------------
     def host_with(name, checkout_env=None, folder_env=None):
@@ -410,6 +510,7 @@ def main():
                           HOST_ENV=os.path.join(path, "opt", ".env"), DOCKER_LOG=calls, **extra)
         if system == "FreeBSD":
             os.environ["MAIA_SETUP_OS"] = "FreeBSD"
+            os.environ.setdefault("MAIA_SETUP_FREEBSD_RELEASE", "15.2-RELEASE")
         else:
             os.environ.pop("MAIA_SETUP_OS", None)
         try:

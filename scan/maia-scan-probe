@@ -5,61 +5,133 @@
 #
 #   clamd   PING on its socket
 #   maiad   a mail dialogue on port 10024 as far as it goes without a message:
-#           greeting, LHLO, MAIL FROM, RCPT TO, then RSET and QUIT. maiad looks
-#           nothing up and stores nothing before a message's data arrives, so
-#           this leaves no trace in the database.
+#           greeting, LHLO, MAIL FROM, RCPT TO, then RSET and QUIT. At RCPT TO
+#           maiad looks up the recipient's message size limit in the Maia
+#           database; nothing is stored before a message's data arrives, so
+#           this leaves no trace there. The recipient is a new one each time:
+#           a maiad process keeps what it looked up until its next message,
+#           and would otherwise answer from that without asking the database.
 #
-# Exit status 0 when both answer as they should; otherwise 1, with the step
-# that failed on standard error (unless --quiet).
+# When maiad fails at RCPT TO, the database's port is tried as well (a TCP
+# connection, nothing sent): a maiad that cannot reach the database is not
+# put right by starting it again.
+#
+# Exit status:
+#   0  both answer as they should
+#   1  one of them does not; the step that failed is on standard error
+#   2  maiad answers, but fails at RCPT TO, and the database does not accept
+#      connections
+# Standard error says what was found, unless --quiet.
 use strict;
 use warnings;
 use IO::Socket::UNIX;
-use IO::Socket::INET;
+use IO::Socket::IP;
+use lib '/usr/local/lib/maia';
 
 my $quiet = grep { $_ eq '--quiet' } @ARGV;
-sub bad {
+sub say_problem {
     print STDERR "maia-scan-probe: $_[0]\n" unless $quiet;
+}
+sub bad {
+    say_problem($_[0]);
     exit 1;
 }
 
-$SIG{ALRM} = sub { bad("no answer within 20 seconds (at: $main::step)") };
-our $step = 'clamd';
-alarm(20);
-
-my $clamd = IO::Socket::UNIX->new(Peer => '/run/clamav/clamd.ctl')
-    or bad("clamd does not accept connections: $!");
-print $clamd "PING\n";
-my $pong = <$clamd>;
-bad('clamd did not answer PING') unless defined $pong && $pong =~ /PONG/;
-close($clamd);
-
-$step = 'connecting to maiad';
-my $maiad = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 10024, Timeout => 5)
-    or bad("maiad does not accept connections on port 10024: $!");
-$maiad->autoflush(1);
-
-# reply(): one whole reply, which may run over several lines ("250-...").
-sub reply {
-    my $text = '';
-    while (defined(my $line = <$maiad>)) {
-        $text .= $line;
-        last if $line =~ /^\d{3} /;
+# database(): where the database is, from the container's settings (as maiad's
+# own are written), as "HOST:PORT" or a socket path; and whether it accepts a
+# connection there within a few seconds. An empty place when that cannot be
+# told.
+sub database {
+    my $db = eval { require MaiaDocker; MaiaDocker::db_settings() };
+    return ('', 0) unless $db;
+    my ($place, $accepts);
+    if (defined $db->{socket}) {
+        $place = $db->{socket};
+    } else {
+        $place = $db->{host} =~ /:/ ? "[$db->{host}]:$db->{port}" : "$db->{host}:$db->{port}";
     }
-    return $text;
+    # Looking up a host name is not covered by Timeout, hence the alarm.
+    $accepts = eval {
+        local $SIG{ALRM} = sub { die "timed out\n" };
+        alarm(8);
+        my $socket = defined $db->{socket}
+            ? IO::Socket::UNIX->new(Peer => $db->{socket})
+            : IO::Socket::IP->new(PeerHost => $db->{host}, PeerPort => $db->{port},
+                                  Proto => 'tcp', Timeout => 5);
+        alarm(0);
+        close($socket) if $socket;
+        $socket ? 1 : 0;
+    };
+    alarm(0);
+    return ($place, $accepts ? 1 : 0);
 }
-sub expect {
-    my ($what, $code, $send) = @_;
-    $step = $what;
-    print $maiad "$send\r\n" if defined $send;
-    my $got = reply();
-    $got =~ s/\s+\z//;
-    bad("maiad, $what: expected $code, got " . ($got eq '' ? 'nothing' : "'$got'"))
-        unless $got =~ /^$code/m;
+
+# rcpt_failed(DETAIL): maiad did not accept the recipient. Whether that is the
+# database's doing decides the exit status.
+sub rcpt_failed {
+    my ($detail) = @_;
+    alarm(0);
+    my ($place, $accepts) = database();
+    bad("maiad, RCPT TO: $detail") if $place eq '';
+    bad("maiad, RCPT TO: $detail (the database at $place accepts connections)") if $accepts;
+    say_problem("the database at $place does not accept connections, so maiad cannot "
+                . "look up recipients (RCPT TO: $detail)");
+    exit 2;
 }
-expect('greeting',  220);
-expect('LHLO',      250, 'LHLO maia-scan-probe');
-expect('MAIL FROM', 250, 'MAIL FROM:<>');
-expect('RCPT TO',   250, 'RCPT TO:<probe@maia-scan-probe.invalid>');
-expect('RSET',      250, 'RSET');
-print $maiad "QUIT\r\n";
-exit 0;
+
+our $step = 'clamd';
+# A daemon that closes the connection is to be reported, not to end the probe.
+$SIG{PIPE} = 'IGNORE';
+$SIG{ALRM} = sub { die "timed out\n" };
+alarm(20);
+my $done = eval {
+    my $clamd = IO::Socket::UNIX->new(Peer => '/run/clamav/clamd.ctl')
+        or bad("clamd does not accept connections: $!");
+    print $clamd "PING\n";
+    my $pong = <$clamd>;
+    bad('clamd did not answer PING') unless defined $pong && $pong =~ /PONG/;
+    close($clamd);
+
+    $step = 'connecting to maiad';
+    my $maiad = IO::Socket::IP->new(PeerHost => '127.0.0.1', PeerPort => 10024,
+                                    Proto => 'tcp', Timeout => 5)
+        or bad("maiad does not accept connections on port 10024: $!");
+    $maiad->autoflush(1);
+
+    # reply(): one whole reply, which may run over several lines ("250-...").
+    my $reply = sub {
+        my $text = '';
+        while (defined(my $line = <$maiad>)) {
+            $text .= $line;
+            last if $line =~ /^\d{3} /;
+        }
+        $text =~ s/\s+\z//;
+        return $text;
+    };
+    my $expect = sub {
+        my ($what, $code, $send) = @_;
+        $step = $what;
+        print $maiad "$send\r\n" if defined $send;
+        my $got = $reply->();
+        return if $got =~ /^$code/m;
+        my $detail = "expected $code, got " . ($got eq '' ? 'nothing' : "'$got'");
+        rcpt_failed($detail) if $what eq 'RCPT TO';
+        bad("maiad, $what: $detail");
+    };
+    $expect->('greeting',  220);
+    $expect->('LHLO',      250, 'LHLO maia-scan-probe');
+    $expect->('MAIL FROM', 250, 'MAIL FROM:<>');
+    $expect->('RCPT TO',   250, sprintf('RCPT TO:<probe-%d-%d@maia-scan-probe.invalid>', time, $$));
+    $expect->('RSET',      250, 'RSET');
+    print $maiad "QUIT\r\n";
+    1;
+};
+alarm(0);
+exit 0 if $done;
+my $err = $@;
+if ($err eq "timed out\n") {
+    rcpt_failed('no answer within 20 seconds') if $step eq 'RCPT TO';
+    bad("no answer within 20 seconds (at: $step)");
+}
+chomp($err);
+bad("$step: $err");

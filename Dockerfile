@@ -1,10 +1,12 @@
-# Maia Mailguard 1.0.5 container images, all built from one shared base.
+# Maia Mailguard 1.0.6 container images, all built from one shared base.
 #
 #   base          Debian, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
 #   ├─ maia-mx       inbound mail server: Postfix, driven by Maia's domain list
-#   ├─ maia-web      web interface: Apache + PHP (packages.sury.org)
-#   ├─ perl-base     Debian's Perl, SpamAssassin, Maia's maintenance scripts
+#   ├─ maia-web      web interface: Apache + PHP (packages.sury.org), with the
+#   │                PEAR modules Maia loads installed by Composer
+#   ├─ perl-base     Debian's Perl, SpamAssassin (from its release archive),
+#   │  │             Maia's maintenance scripts
 #   │  ├─ maia-cron     runs those scripts on a schedule
 #   │  └─ maia-scan     the mail filter: maiad, with ClamAV and SpamAssassin
 #   ├─ maia-rspamd   rspamd, for a trial beside SpamAssassin (compose.rspamd.yaml)
@@ -30,11 +32,11 @@ ARG DEBIAN_TAG=trixie-slim
 # two values are shown, commented out, in .env.example: change them together.
 #
 # On this branch of the project (rspamd), the rspamd branch of the tognet fork:
-# maiad-hardening, the fixes being sent upstream to einheit/maia_mailguard_1.05
-# a few at a time, with the rspamd comparison on top. Back to maiad-hardening
+# maiad-hardening, the fixes being sent upstream to einheit/maia_mailguard a
+# few at a time, with the rspamd comparison on top. Back to maiad-hardening
 # once that has the rspamd work.
-ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=b035900175653ab30b114a946aa1a14d1ca23af3
+ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
+ARG MAIA_REF=744e8bb5760ce497f7d299eb5588f97269d206f1
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -44,19 +46,40 @@ ARG MAIA_REF=b035900175653ab30b114a946aa1a14d1ca23af3
 #   https://www.dcc-servers.net/dcc/LICENSE
 # MAIA_DCC_SOURCE is where its source is downloaded from: its authors' site,
 # which offers only the current release under this name.
-# ClamAV's RAR support (Debian's libclamunrar) is in the mail filter unless the
-# build is told MAIA_CLAMAV_RAR=0, and so is the unrar program where the maiad
-# being built can use it (see the maia-scan stage). Without it ClamAV does not look inside RAR
-# archives at all. It is built from RARLAB's UnRAR source, which is not free
-# software: Debian carries it in "non-free". Its license allows it to be used
-# and passed on, as long as its license text and copyright notices stay with
-# it; the build keeps them in the image and stops if they are missing:
-#   /usr/share/doc/libclamunrar*/copyright
+# ClamAV's RAR support is in the mail filter unless the build is told
+# MAIA_CLAMAV_RAR=0, and so is the unrar program where the maiad being built
+# can use it (see the maia-scan stage). Without it ClamAV does not look inside
+# RAR archives at all. ClamAV's source carries it (libclamunrar), built from
+# RARLAB's UnRAR source, which is not free software; the unrar program comes
+# from Debian's "non-free" section. Their license allows them to be used and
+# passed on, as long as the license text and copyright notices stay with
+# them; the build keeps them in the image and stops if they are missing:
+#   /usr/share/doc/clamav/COPYING/COPYING.unrar
 #   /usr/share/doc/unrar/copyright
 ARG MAIA_CLAMAV_RAR=1
 
+# ClamAV, built from its release source in the clamav stage: Debian's package
+# trails ClamAV's releases by weeks to months, and Debian 13 stays on 1.4
+# while 1.5 is current (FreeBSD's package, in Containerfile.freebsd, is 1.5).
+# CLAMAV_SHA256 is the SHA-256 of clamav-VERSION.tar.gz on ClamAV's GitHub
+# releases page, which clamav.net/downloads also offers, with a .sig made with
+# Talos's key; change the two together. CLAMAV_RUST_VERSION is the Rust that
+# builds ClamAV's Rust code, which needs 1.87 or newer, newer than Debian
+# 13's; rustup fetches it from static.rust-lang.org, for the build only.
+ARG CLAMAV_VERSION=1.5.5
+ARG CLAMAV_SHA256=90284644e5568732c15fc4f4312fd0f09ac14c14e5b29fba3909d4da4e281b1e
+ARG CLAMAV_RUST_VERSION=1.91.1
+
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
+
+# Composer, which installs the PEAR modules the web interface loads (the
+# web-modules stage): its release, and the SHA-256 of that release's
+# composer.phar. github.com/composer/composer/releases and getcomposer.org
+# publish the same file. Change the two together. Maia's installers use the
+# same release (files/composer/README.txt in Maia's source).
+ARG COMPOSER_VERSION=2.11.4
+ARG COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
 
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
@@ -65,11 +88,6 @@ FROM debian:${DEBIAN_TAG} AS source
 
 ARG MAIA_REPO
 ARG MAIA_REF
-
-# PHP 8 replacement for PEAR Mail_mimeDecode, the same file upstream's
-# fixup-Mail_mimeDecode.sh installs, pinned to a commit and checksum.
-ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
-ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -82,9 +100,59 @@ RUN set -eux; \
     rm /tmp/maia.tar.gz; \
     tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
-    curl -fsSL -o /out/mimeDecode.php \
-        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    echo "${MIMEDECODE_FIX_SHA256}  /out/mimeDecode.php" | sha256sum -c -
+    # Maia's list of the PEAR modules it loads, for the web-modules stage.
+    if [ ! -s /src/files/composer/composer.lock ] || [ ! -s /src/php/autoload.php ]; then \
+        echo "maia: this Maia source (${MAIA_REPO} at ${MAIA_REF}) has no files/composer/composer.lock or no php/autoload.php. The images install the PEAR modules from Maia's own Composer files, which Maia has since 16 December 2026: build from a newer commit." >&2; \
+        exit 1; \
+    fi; \
+    cp -R /src/files/composer /out/composer; \
+    # The SpamAssassin release Maia names, for the spamassassin stage. (Empty
+    # for a source without the file: that stage then uses the copy kept here.)
+    if [ -s /src/files/spamassassin.pin ]; then cp /src/files/spamassassin.pin /out/; else : >/out/spamassassin.pin; fi
+
+# ---------------------------------------------------------------------------
+# web-modules: the PEAR modules the web interface loads, installed by Composer
+# (only /out leaves this stage, for maia-web)
+# ---------------------------------------------------------------------------
+# PEAR's own installer and pear.php.net are not used: PEAR is discontinued,
+# and its site is an archive that is to close after 2027. The modules live on
+# as Composer packages, in PEAR's repositories on GitHub.
+#
+# Which modules, and at which versions, is Maia's to say: files/composer in
+# its source, at the commit pinned above. composer.json there names them;
+# composer.lock, made from it, names the exact version and Git commit of each
+# and of what they need in turn (PEAR.php comes with pear/pear-core-minimal).
+# Maia's installers install from the same two files. The build installs what
+# the lock file says, stops if the two files do not fit together, and
+# contacts github.com only (web/install-modules.sh).
+#
+# Two of the modules are Maia's own packages, held in that folder:
+# Mail/mimeDecode.php as PHP 8 needs it, and the IMAP client that checks
+# logins with a mail server (Net/IMAP.php), which began in this repository.
+#
+# A version is changed there, in Maia's source (files/composer/README.txt
+# says how), and reaches the images with the next pin.
+FROM debian:${DEBIAN_TAG} AS web-modules
+
+ARG COMPOSER_VERSION
+ARG COMPOSER_SHA256
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Debian's own PHP runs Composer here. What it installs is plain PHP files,
+# the same for whichever PHP the web interface gets.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git php-cli \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=source /out/composer/ /build/
+COPY web/install-modules.sh /usr/local/bin/install-modules.sh
+
+RUN set -eux; \
+    curl -fsSL -o /tmp/composer.phar \
+        "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"; \
+    echo "${COMPOSER_SHA256}  /tmp/composer.phar" | sha256sum -c -; \
+    php /tmp/composer.phar --no-plugins --version; \
+    sh /usr/local/bin/install-modules.sh /tmp/composer.phar /build /out
 
 # ---------------------------------------------------------------------------
 # base: what every Maia image shares
@@ -195,10 +263,11 @@ RUN set -eux; \
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
 COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+COPY mx/maia-mx-transports /usr/local/bin/maia-mx-transports
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.
     MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
@@ -262,45 +331,37 @@ RUN set -eux; \
         "php${PHP_VERSION}-mysql" "php${PHP_VERSION}-pgsql" \
         "php${PHP_VERSION}-mbstring" "php${PHP_VERSION}-bcmath" \
         "php${PHP_VERSION}-gd" "php${PHP_VERSION}-xml" "php${PHP_VERSION}-ldap" \
-        php-pear smarty3 \
+        smarty3 \
         # PHP's mcrypt extension: the web interface decrypts mail that maiad
         # stored encrypted (MAIA_KEY_FILE) with it.
         "$mcrypt"; \
     rm -rf /var/lib/apt/lists/*; \
-    # php-pear and smarty3 may pull in another PHP version's command line; make
-    # "php" the chosen version, and prove it.
+    # smarty3 may pull in another PHP version's command line; make "php" the
+    # chosen version, and prove it.
     update-alternatives --set php "/usr/bin/php${PHP_VERSION}"; \
     test "$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')" = "${PHP_VERSION}"; \
     php -v; \
     [ -e /usr/share/php/Smarty ] || ln -s /usr/share/php/smarty3 /usr/share/php/Smarty; \
     test -f /usr/share/php/Smarty/Smarty.class.php
 
-# PEAR modules, as in the upstream installer. pear's exit status is not a reliable
-# success signal, so the result is checked by resolving the files Maia includes.
-# Log stays at 1.13.3: from 1.14 its parameters are typed, and Maia's
-# maia_log.php passes '' where 1.14 wants an array (maia-smoke-test checks it).
-# PEAR's Net_IMAP is deliberately not installed: web/Net_IMAP.php is installed at
-# the path Maia loads (Net/IMAP.php) in its place.
-RUN set -ux; \
-    pear channel-update pear.php.net; \
-    pear install Mail_Mime Mail_mimeDecode Pager Net_Socket Net_SMTP Net_POP3 Auth_SASL Log-1.13.3; \
-    rm -rf /tmp/pear; \
-    php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
-
-COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+# The PEAR modules Maia loads, from the web-modules stage, with the lock file
+# they were installed from. /usr/share/maia/vendor is the first place Maia's
+# autoload.php looks for Composer's loader, which core.php loads before
+# anything else: that puts the modules on PHP's include path, and lets
+# admin/configtest.php and maia-web-modules name their versions.
+COPY --from=web-modules /out/ /usr/share/maia/
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap" (see the header of the file).
-COPY web/Net_IMAP.php /usr/share/php/Net/IMAP.php
 COPY web/apache-maia.conf /etc/apache2/sites-available/000-default.conf
 COPY web/apache-maia-site.conf /etc/apache2/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
-     web/maia-create-admin web/maia-mail-check web/maia-web-tls /usr/local/bin/
+     web/maia-create-admin web/maia-mail-check web/maia-web-tls web/maia-web-modules \
+     /usr/local/bin/
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
@@ -311,16 +372,16 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
-               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls; \
+               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls \
+               /usr/local/bin/maia-web-modules; \
     for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
     done; \
     php -l /usr/share/maia/local/web/config.local.php; \
     \
-    install -m 0644 /tmp/mimeDecode.php \
-        "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
-    rm /tmp/mimeDecode.php; \
+    # No PEAR installer is in the image.
+    if command -v pear || command -v pecl; then exit 1; fi; \
     \
     rm -f /var/www/html/index.html; \
     cd /var/www/maia; \
@@ -364,7 +425,10 @@ RUN set -eux; \
     \
     # Fail the build now rather than at run time if something is missing.
     php -l config.php; \
-    php -r 'require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
+    # The modules are the lock file's, and every file Maia loads is found.
+    maia-web-modules | sed 's/^/package: /'; \
+    maia-web-modules >/dev/null; \
+    php -r 'require "/usr/share/maia/vendor/autoload.php"; require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
     for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml; do \
         php -m | grep -qix "${mod}"; \
     done; \
@@ -395,19 +459,121 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT ["maia-web-entrypoint"]
 
 # ---------------------------------------------------------------------------
+# spamassassin: SpamAssassin from its release archive, for perl-base
+# ---------------------------------------------------------------------------
+# Not Debian's package: Debian 13 stays on 4.0.1, without the security fixes
+# of 4.0.3 (FreeBSD's package is 4.0.3). Which release is Maia's to say:
+# files/spamassassin.pin in its source, at the commit pinned above, names the
+# version, the rules released with it, both checksums and where to download
+# them. Maia's installers read the same file. A new release is a change
+# there, and reaches the images with the next pin.
+#
+# perl/spamassassin.pin is a copy, for a Maia source without that file:
+# einheit's master, its 1.0.6 release, or a commit from before 25 December
+# 2026. CI fails when it is not the same as the file in the source pinned
+# above, so a pin that brings a new one brings the copy along.
+#
+# It goes where Debian's package puts it: programs in /usr/bin, modules in
+# /usr/share/perl5, settings in /etc/spamassassin, rules in
+# /usr/share/spamassassin, rule updates in /var/lib/spamassassin. It is Perl
+# alone but for spamc, which is not used here; the Perl modules it needs are
+# Debian's (perl-base installs them). /out holds what perl-base copies.
+FROM debian:${DEBIAN_TAG} AS spamassassin
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl \
+        gcc libc6-dev make perl \
+        libhtml-parser-perl libnet-dns-perl libnetaddr-ip-perl libmail-dkim-perl libwww-perl; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=source /out/spamassassin.pin /build/spamassassin.pin
+COPY perl/spamassassin.pin /build/copy/spamassassin.pin
+
+RUN set -eux; \
+    if [ ! -s /build/spamassassin.pin ]; then \
+        echo "maia: this Maia source has no files/spamassassin.pin; using the copy in perl/spamassassin.pin"; \
+        cp /build/copy/spamassassin.pin /build/spamassassin.pin; \
+    fi; \
+    pin() { sed -n "s/^$1=//p" /build/spamassassin.pin | head -n 1; }; \
+    for name in VERSION SHA256 RULES RULES_SHA256 URL ARCHIVE; do \
+        if [ -z "$(pin "$name")" ]; then echo "maia: spamassassin.pin has no $name" >&2; exit 1; fi; \
+    done; \
+    version=$(pin VERSION); \
+    rules=$(pin RULES); \
+    # Apache's download server has the current release alone; its archive has
+    # them all (URL and ARCHIVE, with %s for the file's name). The checksum
+    # says it is the right file, wherever it is from.
+    fetch() { \
+        for from in "$(pin URL)" "$(pin ARCHIVE)"; do \
+            if curl -fsSL --retry 3 -o "$2" "${from%%%s*}$1${from#*%s}" \
+                    && echo "$3  $2" | sha256sum -c -; then return 0; fi; \
+        done; \
+        echo "maia: $1 could not be fetched, or has another checksum"; \
+        return 1; \
+    }; \
+    fetch "Mail-SpamAssassin-$version.tar.gz" /tmp/sa.tar.gz "$(pin SHA256)"; \
+    fetch "$rules" "/tmp/$rules" "$(pin RULES_SHA256)"; \
+    mkdir /src /rules; \
+    tar -xzf /tmp/sa.tar.gz -C /src --strip-components=1; \
+    cd /src; \
+    perl Makefile.PL INSTALLDIRS=vendor PREFIX=/usr SYSCONFDIR=/etc \
+        CONFDIR=/etc/spamassassin DATADIR=/usr/share/spamassassin \
+        LOCALSTATEDIR=/var/lib/spamassassin \
+        ENABLE_SSL=no CONTACT_ADDRESS='the administrator of that system' </dev/null; \
+    make; \
+    make install; \
+    make install DESTDIR=/out; \
+    # The rules: SpamAssassin's own sa-update, just installed in this stage,
+    # unpacks the archive, fills in what the rules leave open and tries them.
+    # They go with the program, as in Debian's package, and not in the folder
+    # of updates, which is a volume. (It reads the rules' version from the
+    # archive's name, and wants a checksum beside it.)
+    pin RULES_SHA256 >"/tmp/$rules.sha256"; \
+    sa-update -v --nogpg --updatedir /rules --install "/tmp/$rules"; \
+    rm /tmp/sa.tar.gz "/tmp/$rules" "/tmp/$rules.sha256"; \
+    find /rules/updates_spamassassin_org -maxdepth 1 -type f -name '*.cf' \
+        ! -name local.cf ! -name regression_tests.cf \
+        -exec install -m 0644 {} /out/usr/share/spamassassin/ \; ; \
+    # What the images do not use: the server spamd with its client, sa-compile
+    # (which needs a C compiler), manual pages and documentation.
+    rm -rf /out/usr/bin/spamd /out/usr/bin/spamc /out/usr/bin/sa-check_spamd /out/usr/bin/sa-compile \
+           /out/usr/share/man /out/usr/share/doc /out/usr/local /out/usr/lib; \
+    install -d /out/usr/share/doc/spamassassin; \
+    cp LICENSE NOTICE CREDITS /build/spamassassin.pin /out/usr/share/doc/spamassassin/; \
+    for f in 10_default_prefs.cf 50_scores.cf 72_active.cf languages user_prefs.template sa-update-pubkey.txt; do \
+        test -s "/out/usr/share/spamassassin/$f"; \
+    done; \
+    # v403.pre loads what reads HTML: without it, no rule sees HTML mail's text.
+    grep -q '^loadhandler Mail::SpamAssassin::Handler::HTML' /out/etc/spamassassin/v403.pre; \
+    # The folder's other name, as in Debian's package.
+    install -d /out/etc/mail /out/var/lib/spamassassin; \
+    ln -s ../spamassassin /out/etc/mail/spamassassin; \
+    ls -R /out/etc /out/usr/bin
+
+# ---------------------------------------------------------------------------
 # perl-base: what the Perl side (maia-cron and maia-scan) shares
 # ---------------------------------------------------------------------------
 FROM base AS perl-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# SpamAssassin, from the spamassassin stage: process-quarantine.pl,
+# load-sa-rules.pl and sa-learn use it here, and maiad in maia-scan.
+COPY --from=spamassassin /out/ /
+
 # Perl modules Maia's scripts load, all from Debian's packages:
 #   DBI + DBD::mysql, DBD::Pg   every script
-#   Mail::SpamAssassin          process-quarantine.pl, load-sa-rules.pl, sa-learn
+#   HTML::Parser, Net::DNS, NetAddr::IP, Mail::DKIM, LWP
+#                               SpamAssassin
 #   Template, Data::UUID        send-quarantine-digests.pl
 #   Text::CSV, Net::LDAP        maiadbtool.pl
 #   Crypt::Blowfish             maiad and process-quarantine.pl, only with
 #                               $key_file (Maia no longer uses Crypt::CBC)
+#   CryptX                      maia-share: the settings hosts share, sealed
+#                               under a passphrase (AES-GCM, PBKDF2)
 #   IO::Socket::SSL, Authen::SASL   outgoing mail with STARTTLS/SSL and a login
 #   Encode::HanExtra            decoders for GB18030 and other Chinese charsets
 #                               Perl lacks, for SpamAssassin and maiad alike
@@ -421,11 +587,22 @@ RUN set -eux; \
         libdbi-perl libdbd-mysql-perl libdbd-pg-perl \
         mariadb-client-core postgresql-client \
         libio-socket-ssl-perl libauthen-sasl-perl \
-        spamassassin \
+        libhtml-parser-perl libnet-dns-perl libnetaddr-ip-perl libmail-dkim-perl libwww-perl \
         libtemplate-perl libdata-uuid-perl \
         libtext-csv-perl libnet-ldap-perl \
         libcrypt-blowfish-perl \
+        libcryptx-perl \
         libencode-hanextra-perl; \
+    # mariadb-dump, for maia-db-check's backup before it changes a database:
+    # of Debian's mariadb-client, only that one program, without the twenty
+    # others (60 MB). It needs no library mariadb-client-core does not.
+    cd /tmp; \
+    apt-get download mariadb-client; \
+    dpkg-deb --fsys-tarfile mariadb-client_*.deb | tar -x -O ./usr/bin/mariadb-dump >/usr/local/bin/mariadb-dump; \
+    chmod 0755 /usr/local/bin/mariadb-dump; \
+    rm -f mariadb-client_*.deb; \
+    cd /; \
+    mariadb-dump --version; \
     rm -rf /var/lib/apt/lists/*; \
     # Scripts run as an unprivileged "maia" user, as in upstream's installers.
     useradd --system --home-dir /var/lib/maia --shell /usr/sbin/nologin maia; \
@@ -433,13 +610,18 @@ RUN set -eux; \
     # /var/lib/maia already exists (the base stage put templates in it).
     chown maia:maia /var/lib/maia; \
     install -d -m 0755 /etc/maia; \
-    test -d /etc/spamassassin
+    # SpamAssassin is the version the file names, finds its settings and rules,
+    # and nothing brought Debian's along.
+    [ "$(perl -MMail::SpamAssassin -e 'print Mail::SpamAssassin::Version()')" = \
+      "$(sed -n 's/^VERSION=//p' /usr/share/doc/spamassassin/spamassassin.pin)" ]; \
+    if dpkg -s spamassassin >/dev/null 2>&1; then echo "maia: Debian's spamassassin package is installed as well"; exit 1; fi; \
+    spamassassin -x --lint
 
 COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
 COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
-COPY perl/maia-db-init /usr/local/bin/maia-db-init
+COPY perl/maia-db-init perl/maia-db-check perl/maia-share /usr/local/bin/
 # A SpamAssassin plugin of this image's own, which loads Encode::HanExtra when
 # SpamAssassin starts: SpamAssassin does not load it by itself.
 COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
@@ -449,16 +631,24 @@ RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
                /usr/local/lib/maia/MaiaSAEncodings.pm /etc/spamassassin/maia-encodings.pre; \
     chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
-               /usr/local/lib/maia/maia-apply-script-fixes; \
+               /usr/local/bin/maia-db-check /usr/local/bin/maia-share /usr/local/lib/maia/maia-apply-script-fixes; \
     # This image's one change to upstream's scripts (described in the script).
     /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
     perl -c /usr/local/sbin/maia-write-conf; \
     perl -c /usr/local/bin/maia-db-init; \
-    command -v mariadb psql; \
+    perl -c /usr/local/bin/maia-db-check; \
+    perl -c /usr/local/bin/maia-share; \
+    # The settings hosts share, sealed under a passphrase, open again
+    # (CryptX: AES-GCM, PBKDF2).
+    maia-share selftest; \
+    # maia-db-check backs a database up with these before changing it.
+    command -v mariadb psql mariadb-dump pg_dump; \
+    perl -MIO::Compress::Gzip -e 1; \
     # Fail the build if a module the scripts need is missing.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
              Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
-             IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
+             IO::Socket::SSL Authen::SASL Encode::HanExtra \
+             Crypt::AuthEnc::GCM Crypt::KeyDerivation Crypt::PRNG JSON::PP Compress::Zlib; do \
         perl -M"$m" -e 1; \
     done; \
     perl -c /usr/local/lib/maia/MaiaSAEncodings.pm; \
@@ -559,19 +749,123 @@ ENTRYPOINT ["maia-cron-entrypoint"]
 CMD ["cron"]
 
 # ---------------------------------------------------------------------------
+# clamav: ClamAV built from its release source, for maia-scan
+# ---------------------------------------------------------------------------
+# It goes where Debian's packages put it (programs in /usr/bin and /usr/sbin,
+# libraries in /usr/lib/<multiarch>, settings in /etc/clamav, signatures in
+# /var/lib/clamav), linked to Debian's own OpenSSL, curl, libxml2 and the
+# like, so that their security updates reach it. /out holds what maia-scan
+# copies: the programs it uses (clamd, freshclam, clamscan, clamdscan,
+# sigtool, clamconf), the libraries, ClamAV's certificate for checking
+# signature downloads, its license texts, and in
+# /usr/share/maia/clamav-runtime-packages the Debian packages of the
+# libraries it links to.
+FROM debian:${DEBIAN_TAG} AS clamav
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG CLAMAV_VERSION
+ARG CLAMAV_SHA256
+ARG CLAMAV_RUST_VERSION
+ARG MAIA_CLAMAV_RAR
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl \
+        cmake make gcc g++ libc6-dev pkg-config rustup \
+        libssl-dev libcurl4-openssl-dev zlib1g-dev libbz2-dev libxml2-dev \
+        libpcre2-dev libjson-c-dev libncurses-dev; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo; \
+    rustup toolchain install "${CLAMAV_RUST_VERSION}" --profile minimal; \
+    PATH="$(dirname "$(rustup which --toolchain "${CLAMAV_RUST_VERSION}" rustc)"):$PATH"; \
+    export PATH; \
+    rustc --version; cargo --version; \
+    curl -fsSL -o /tmp/clamav.tar.gz \
+        "https://github.com/Cisco-Talos/clamav/releases/download/clamav-${CLAMAV_VERSION}/clamav-${CLAMAV_VERSION}.tar.gz"; \
+    echo "${CLAMAV_SHA256}  /tmp/clamav.tar.gz" | sha256sum -c -; \
+    mkdir /src; \
+    tar -xzf /tmp/clamav.tar.gz -C /src --strip-components=1; \
+    rm /tmp/clamav.tar.gz; \
+    case "${MAIA_CLAMAV_RAR}" in 1) unrar=ON ;; 0) unrar=OFF ;; \
+        *) echo "maia: MAIA_CLAMAV_RAR must be 0 or 1"; exit 1 ;; esac; \
+    # No tests, milter, on-access scanner, systemd or manual pages; the
+    # bytecode signatures run in ClamAV's interpreter, as in Debian's build.
+    # Its Rust parts build from the crates that come with the source.
+    cmake -S /src -B /build \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/usr \
+        -D CMAKE_INSTALL_LIBDIR="lib/$(gcc -dumpmachine)" \
+        -D APP_CONFIG_DIRECTORY=/etc/clamav \
+        -D DATABASE_DIRECTORY=/var/lib/clamav \
+        -D CLAMAV_USER=clamav -D CLAMAV_GROUP=clamav \
+        -D ENABLE_UNRAR="$unrar" \
+        -D ENABLE_JSON_SHARED=ON \
+        -D BYTECODE_RUNTIME=interpreter \
+        -D ENABLE_TESTS=OFF -D ENABLE_MILTER=OFF -D ENABLE_CLAMONACC=OFF \
+        -D ENABLE_SYSTEMD=OFF -D ENABLE_MAN_PAGES=OFF -D ENABLE_EXAMPLES=OFF \
+        -D ENABLE_STATIC_LIB=OFF -D ENABLE_SHARED_LIB=ON; \
+    cmake --build /build -j "$(nproc)"; \
+    DESTDIR=/out cmake --install /build; \
+    # What maia-scan does not use: headers, pkg-config files, the static
+    # library and the unversioned names that only building against ClamAV
+    # needs, clamav-config, its HTML manual, the sample settings (the image
+    # has its own), and the programs that need a terminal, report to Talos or
+    # test bytecode signatures. The rest without debugging symbols, as
+    # Debian's packages have it.
+    rm -rf /out/usr/include "/out/usr/lib/$(gcc -dumpmachine)/pkgconfig" /out/usr/share/doc; \
+    rm -f /out/usr/bin/clamav-config /out/usr/bin/clamdtop /out/usr/bin/clamsubmit /out/usr/bin/clambc \
+          /out/etc/clamav/*.sample; \
+    find /out -name '*.a' -delete; \
+    find /out -type l -name 'lib*.so' -delete; \
+    find /out -type f \( -name '*.so.*' -o -perm -u+x \) -exec strip --strip-unneeded {} +; \
+    test -x /out/usr/sbin/clamd; \
+    for p in freshclam clamscan clamdscan sigtool clamconf; do test -x "/out/usr/bin/$p"; done; \
+    test -s /out/etc/clamav/certs/clamav.crt; \
+    # The license texts: ClamAV's (GPLv2), the third parties' it includes,
+    # and with RAR support UnRAR's.
+    install -d /out/usr/share/doc/clamav; \
+    cp -R /src/COPYING.txt /src/COPYING /out/usr/share/doc/clamav/; \
+    if [ "$unrar" = ON ]; then \
+        ls /out/usr/lib/*/libclamunrar.so.* /out/usr/lib/*/libclamunrar_iface.so.*; \
+        grep -q -i 'unrar' /out/usr/share/doc/clamav/COPYING/COPYING.unrar; \
+    else \
+        rm -f /out/usr/share/doc/clamav/COPYING/COPYING.unrar; \
+        if ls /out/usr/lib/*/libclamunrar* >/dev/null 2>&1; then \
+            echo "maia: libclamunrar was built although MAIA_CLAMAV_RAR=0"; exit 1; \
+        fi; \
+    fi; \
+    # The Debian packages of the libraries it is linked to, for maia-scan to
+    # install: those of ClamAV's own libraries are in /out.
+    install -d /out/usr/share/maia; \
+    find /out -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c \
+        'LD_LIBRARY_PATH="$(echo /out/usr/lib/*)" ldd "$1" 2>/dev/null' sh {} \; \
+        | awk '$2 == "=>" && $3 ~ /^\// && $3 !~ /^\/out\// { print $3 }' | sort -u \
+        | while read -r lib; do dpkg -S "$(realpath "$lib")" 2>/dev/null || dpkg -S "$lib"; done \
+        | cut -d: -f1 | sort -u >/out/usr/share/maia/clamav-runtime-packages; \
+    cat /out/usr/share/maia/clamav-runtime-packages; \
+    grep -qx -e libssl3t64 -e libssl3 /out/usr/share/maia/clamav-runtime-packages; \
+    LD_LIBRARY_PATH="$(echo /out/usr/lib/*)" /out/usr/bin/clamscan --version | grep -Eq "^ClamAV ${CLAMAV_VERSION}(/|$)"
+
+# ---------------------------------------------------------------------------
 # maia-scan: the mail filter (maiad) with ClamAV and SpamAssassin
 # ---------------------------------------------------------------------------
 FROM perl-base AS maia-scan
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG MAIA_CLAMAV_RAR
+ARG CLAMAV_VERSION
+
+# ClamAV, from the clamav stage.
+COPY --from=clamav /out/ /
 
 # What maiad needs beyond perl-base, following upstream's Debian 13 installer:
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
 #                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
 #                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
 #   pyzor          the Pyzor client SpamAssassin runs for each message
-#   ClamAV         clamd and freshclam
+#   ClamAV         the libraries the clamav stage's build is linked to
 #   unpackers      for looking inside attachments
 #   gpg, curl      sa-update checks and fetches SpamAssassin rule updates
 # The packages in the second list are helpful but not required; Debian may not
@@ -585,7 +879,7 @@ RUN set -eux; \
         libconvert-tnef-perl libconvert-uulib-perl libunix-syslog-perl \
         libmail-spf-perl libmail-dkim-perl libnet-cidr-lite-perl \
         libencode-detect-perl libwww-perl razor pyzor \
-        clamav-daemon clamav-freshclam \
+        $(cat /usr/share/maia/clamav-runtime-packages) \
         file bzip2 cpio lzop cabextract \
         gpg gpg-agent curl; \
     for optional in liblwp-protocol-https-perl \
@@ -593,23 +887,26 @@ RUN set -eux; \
         apt-get install -y --no-install-recommends "$optional" \
             || echo "maia: optional package $optional is not available; skipped"; \
     done; \
-    # ClamAV's RAR support, from Debian's non-free section (see MAIA_CLAMAV_RAR
-    # at the top). Only this image gets that section.
+    # ClamAV's RAR support (see MAIA_CLAMAV_RAR at the top): its license asks
+    # that the license text travels with it.
     if [ "$MAIA_CLAMAV_RAR" = 1 ]; then \
-        sed -i -E 's/^(Components:[[:space:]]*main)[[:space:]]*$/\1 non-free/' \
-            /etc/apt/sources.list.d/debian.sources; \
-        grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
-            || { echo "maia: could not turn on Debian's non-free section for libclamunrar"; exit 1; }; \
-        apt-get update; \
-        # (clamav brings clamscan, which the check further down runs)
-        apt-get install -y --no-install-recommends libclamunrar clamav; \
-        # Its license asks that the license text travels with it.
-        ls /usr/share/doc/libclamunrar*/copyright >/dev/null \
-            || { echo "maia: libclamunrar's copyright file is not in the image"; exit 1; }; \
-        grep -q -i 'unrar' /usr/share/doc/libclamunrar*/copyright \
-            || { echo "maia: libclamunrar's copyright file does not carry the UnRAR terms"; exit 1; }; \
+        grep -q -i 'unrar' /usr/share/doc/clamav/COPYING/COPYING.unrar \
+            || { echo "maia: the UnRAR license of ClamAV's RAR support is not in the image"; exit 1; }; \
     fi; \
     rm -rf /var/lib/apt/lists/*; \
+    # The account clamd and freshclam run as, which Debian's packages made.
+    groupadd --system clamav; \
+    useradd --system --gid clamav --home-dir /var/lib/clamav --no-create-home \
+        --shell /usr/sbin/nologin clamav; \
+    ldconfig; \
+    # ClamAV finds every library it loads, and is the version built.
+    for f in /usr/sbin/clamd /usr/bin/freshclam /usr/bin/clamscan /usr/bin/clamdscan \
+             /usr/bin/sigtool /usr/bin/clamconf /usr/lib/*/libclam*.so.*; do \
+        [ -e "$f" ] || continue; \
+        ! ldd "$f" | grep 'not found' || { echo "maia: $f lacks a library"; exit 1; }; \
+    done; \
+    clamscan --version | grep -Eq "^ClamAV ${CLAMAV_VERSION}(/|$)" \
+        || { echo "maia: ClamAV is not ${CLAMAV_VERSION}"; exit 1; }; \
     # Signatures arrive at run time, into a volume; none ship in the image.
     rm -rf /var/lib/clamav/*; \
     install -d -o clamav -g clamav -m 0755 /var/lib/clamav /run/clamav; \
@@ -618,12 +915,8 @@ RUN set -eux; \
     install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
     command -v pyzor; \
     # sa-update verifies rule updates against SpamAssassin's signing key.
-    if [ -f /usr/share/spamassassin/GPG.KEY ]; then \
-        sa-update --import /usr/share/spamassassin/GPG.KEY; \
-        gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true; \
-    else \
-        echo "maia: SpamAssassin's GPG.KEY was not found; sa-update will not be able to verify updates"; \
-    fi
+    sa-update --import /usr/share/spamassassin/sa-update-pubkey.txt; \
+    gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true
 
 # maiad is started as root, so it goes where only root can change it, not in
 # /var/lib/maia, the home of the maia user it runs as, where upstream's
@@ -645,7 +938,7 @@ COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch \
-     scan/maia-scan-dns-check /usr/local/bin/
+     scan/maia-scan-dns-check scan/maia-sa-update scan/maia-sa-clean /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
@@ -653,7 +946,7 @@ RUN set -eux; \
     chmod 0755 /usr/local/sbin/maiad /usr/local/sbin/maia-write-maiad-conf \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
                /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
-               /usr/local/bin/maia-scan-dns-check \
+               /usr/local/bin/maia-scan-dns-check /usr/local/bin/maia-sa-update /usr/local/bin/maia-sa-clean \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
                /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
@@ -674,6 +967,11 @@ RUN set -eux; \
     # that can not would unpack nothing and still drop the archive, where
     # with unrar-free it at least hands the archive on to ClamAV.
     if [ "$MAIA_CLAMAV_RAR" = 1 ] && grep -q '^sub do_unrar_members' /usr/local/sbin/maiad; then \
+        # From Debian's non-free section; only this image gets that section.
+        sed -i -E 's/^(Components:[[:space:]]*main)[[:space:]]*$/\1 non-free/' \
+            /etc/apt/sources.list.d/debian.sources; \
+        grep -q '^Components:.*non-free' /etc/apt/sources.list.d/debian.sources \
+            || { echo "maia: could not turn on Debian's non-free section for unrar"; exit 1; }; \
         apt-get update; \
         apt-get install -y --no-install-recommends unrar; \
         apt-get purge -y unrar-free || true; \
@@ -712,6 +1010,11 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-scan-probe; \
     perl -c /usr/local/bin/maia-scan-logwatch; \
     perl -c /usr/local/bin/maia-scan-dns-check; \
+    bash -n /usr/local/bin/maia-sa-update; \
+    perl -c /usr/local/bin/maia-sa-clean; \
+    # The example channel file is KAM's, and its key the one KAM publishes.
+    maia-sa-update --check /usr/share/maia/local/spamassassin/channel.d/KAM_channel.conf.example \
+        | grep -q 'kam.sa-channels.mcgrail.com, whose updates must be signed with key 21D97142272C9066FCAA792B4A156DA524C063D8$'; \
     bash -n /usr/local/bin/maia-scan-run; \
     # maiad compiles with every module it needs (it runs in taint mode, as upstream ships it).
     head -n 1 /usr/local/sbin/maiad; \

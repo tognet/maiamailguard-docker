@@ -21,7 +21,7 @@ use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                  local_file host_path key_file_copy spamassassin_etc sa_learn);
+                  local_file host_path key_file_copy spamassassin_etc sa_learn sa_user_names);
 
 my $filter     = grep { $_ eq '--filter' } @ARGV;
 my $folder     = $filter ? 'scan' : 'cron';
@@ -175,10 +175,10 @@ write_private($target,
 # so a local.cf of your own can still override any line.
 # Without an override SpamAssassin files its data under the Unix account it
 # runs as, which upstream names "maia". Every scanner and this container must
-# agree on the name; it serves Bayes and the sender reputation alike.
-my $bayes_user = env_value('MAIA_BAYES_USER', 'maia');
-die "maia: MAIA_BAYES_USER may only contain letters, digits and . _ \@ -\n"
-    unless $bayes_user =~ /^[A-Za-z0-9._\@-]+$/;
+# agree on the name. MAIA_BAYES_USER serves Bayes and, unless MAIA_TXREP_USER
+# names another, the sender reputation as well: a database from an older
+# installation may hold the two under different names (maia-db-check).
+my ($bayes_user, $txrep_user) = sa_user_names();
 # In SpamAssassin's configuration "#" starts a comment unless escaped.
 (my $sa_pass = $db_pass) =~ s/#/\\#/g;
 (my $sa_user = $db_user) =~ s/#/\\#/g;
@@ -211,14 +211,14 @@ if (env_bool('MAIA_BAYES_SQL', 1)) {
 my @plugins;
 if (env_bool('MAIA_TXREP_SQL', 1)) {
     write_private($txrep_file, join("\n",
-        '# Generated at container start by maia-write-conf (MAIA_TXREP_SQL, MAIA_BAYES_USER).',
+        '# Generated at container start by maia-write-conf (MAIA_TXREP_SQL, MAIA_TXREP_USER).',
         'use_txrep 1',
         'txrep_factory Mail::SpamAssassin::SQLBasedAddrList',
         "user_awl_dsn $dsn",
         "user_awl_sql_username $sa_user",
         "user_awl_sql_password $sa_pass",
         'user_awl_sql_table txrep',
-        "user_awl_sql_override_username $bayes_user",
+        "user_awl_sql_override_username $txrep_user",
         ''));
     push @plugins, 'Mail::SpamAssassin::Plugin::TxRep';
 } elsif (-e $txrep_file) {

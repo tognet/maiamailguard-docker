@@ -1,8 +1,15 @@
 # How it is built, and what looks after itself
 
-Maia Mailguard in containers is five containers, each with one and a number of safeguards and chores that a classic amavisd or Maia
-installation leaves to you. This file describes them. Nothing in it has to be
-set up; the [README](README.md) has the steps.
+Maia Mailguard in containers is five containers, each with one job, and a
+number of safeguards and chores that a classic amavisd or Maia installation
+leaves to you. This file describes them. Nothing in it has to be set up; the
+[README](README.md) has the steps.
+
+The containers run under Docker on Linux, and under Podman on FreeBSD 15.1 and 15.2.
+They do the same things on both. Where the two differ, this file says so in
+place, and [On FreeBSD: Podman and the host](#on-freebsd-podman-and-the-host)
+describes what only FreeBSD has. Commands are written as `docker compose`;
+on FreeBSD that is `podman compose`.
 
 ## The five containers
 
@@ -22,12 +29,17 @@ set up; the [README](README.md) has the steps.
 |---|---|
 | `maia-mx` | The mail server your MX records point to: Postfix, which accepts mail for the domains added in Maia |
 | `maia-scan` | The mail filter `maiad`, with ClamAV (`clamd`, `freshclam`) and SpamAssassin |
-| `maia-database` | MariaDB 11.8, which loads Maia's schema into an empty volume by itself |
-| `maia-web` | The web interface: Apache and PHP 8.6 |
+| `maia-database` | MariaDB 11.8 (12.3 on FreeBSD), which loads Maia's schema into an empty volume by itself |
+| `maia-web` | The web interface: Apache and PHP 8.6 (8.5 on FreeBSD) |
 | `maia-cron` | Maia's maintenance scripts on a schedule: quarantine expiry, statistics, Bayes learning, digest and reminder mail |
 
-All five images are stages of one `Dockerfile` and share a base layer, Debian
-13.
+All five images are stages of one file and share a base layer:
+
+- **on Linux,** the `Dockerfile`, on Debian 13;
+- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD's own base image of the host's release (15.1 or 15.2: `FREEBSD_RELEASE`).
+
+Both build the same Maia source, pinned to one commit, and both use the same
+start-up scripts.
 
 - **What stays yours:** the mail server that holds the mailboxes, a mail
   server Maia can send its own mail through (often the same one), and a DNS
@@ -66,6 +78,11 @@ domains of its own: it looks them up in Maia's database.
 - **Inbound only.** Port 25, for mail from the Internet to your domains: no
   submission port, no relaying for your users, and Maia's own digests and
   reminders do not go through it either (see [Outgoing mail](README.md#outgoing-mail)).
+- **One kind of database on FreeBSD.** Debian's Postfix can look the domains
+  up in MariaDB, MySQL or PostgreSQL. FreeBSD's Postfix package reads MySQL
+  and MariaDB, or PostgreSQL, not both, so there `maia-mx` is built for the
+  `MAIA_DB_TYPE` in your `.env`. It says so at its start when the two
+  disagree.
 - **STARTTLS only with a certificate of yours.** With `fullchain.pem` and
   `privkey.pem` in `/opt/maia/tls`, STARTTLS is offered to sending servers.
   Without them it is not offered, and mail arrives all the same. The server
@@ -88,7 +105,9 @@ container.
   `clamd` answers and `maiad` gets through the check described below.
 - **Signatures and rules keep themselves current.** `freshclam` looks for new
   virus signatures twelve times a day, and SpamAssassin's rule updates are
-  fetched at every start and every 24 hours.
+  fetched at every start and every 24 hours: SpamAssassin's own, and those
+  of any update channel you add, such as KAM's.
+  [Update channels: KAM and others](README.md#update-channels-kam-and-others)
 - **Chinese text in GB18030 is decoded in full.** SpamAssassin decodes a
   message's text to UTF-8 before its rules look at it (`normalize_charset`,
   on by default since 4.0). For GB18030 Perl needs `Encode::HanExtra`, which
@@ -103,7 +122,11 @@ container.
   in, three ways:
   - *The container has a ceiling*, `MAIA_SCAN_MEMORY`. At the ceiling the
     kernel stops a process inside this container, a maiad process before
-    `clamd`, and the rest of the host is left alone.
+    `clamd`, and the rest of the host is left alone. That is Linux. On
+    FreeBSD the ceiling is not enforced as things stand: Podman accepts it,
+    but the kernel applies it only with resource accounting turned on
+    (`kern.racct.enable=1` in `/boot/loader.conf`), and that has not been
+    tried with Maia yet. The two limits below hold on both.
   - *Each maiad process has a limit*, `MAIA_SCAN_TASK_MEMORY`. A message that
     blows up while being unpacked or scanned fails by itself; Postfix keeps it
     and tries again.
@@ -131,15 +154,25 @@ container.
     judged like a busy one;
   - when it does not answer three checks in a row. Once a minute a mail
     dialogue is started on port 10024 and carried as far as it goes without a
-    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`.
+    message: greeting, `LHLO`, `MAIL FROM`, `RCPT TO`. At `RCPT TO` maiad
+    looks the recipient up in the database.
 
   If that restart does not help, it is not repeated for an hour, and the log
-  says so. `docker ps` shows the filter as unhealthy while either is the
-  case. Mail that was in flight is retried by Postfix.
+  says so. `docker ps` (`podman ps` on FreeBSD) shows the filter as unhealthy
+  while either is the case. Mail that was in flight is retried by Postfix.
+
+  Not when the database is away. When maiad fails at `RCPT TO`, the check
+  also tries the database's port, and if that does not accept connections,
+  maiad is left running: starting it again would not bring the database
+  back, and would cut off the messages being checked. maiad refuses mail for
+  now meanwhile, and Postfix keeps it. The filter shows as unhealthy, its
+  health status names the database, and the log says so once when the
+  database goes and once when it answers again. Messages that fail while
+  the database is away do not count towards the three.
 - **When a part fails.** `clamd` is the only virus scanner; there is no slower
   fallback. If `clamd`, `freshclam` or `maiad` stops, the container exits and
-  Docker's restart policy starts it again. Meanwhile the mail server keeps
-  the mail in its queue.
+  its restart policy starts it again: Docker's on Linux, Podman's on
+  FreeBSD. Meanwhile the mail server keeps the mail in its queue.
 - **Two of maiad's settings are off for good**: its BerkeleyDB statistics
   database, which nothing in the image reads, and the scan-result cache
   shared between its processes (`$enable_db`, `$enable_global_cache`). The
@@ -149,35 +182,104 @@ container.
 - **DNS.** SpamAssassin's blocklist tests are refused when asked through the
   big public resolvers. Name resolvers of your own in `MAIA_DNS_RESOLVERS`:
   SpamAssassin asks them itself (`dns_server`), and on Linux `maia-setup`
-  gives them to the whole container (`dns:` in `compose.dns.yaml`). At its start the
-  container asks the test entries of Spamhaus and URIBL and says in its log
-  whether they answer. See
+  gives them to the whole container (`dns:` in `compose.dns.yaml`). On
+  FreeBSD there is no `compose.dns.yaml`: under Podman, a container given
+  `dns:` no longer finds the others by name. SpamAssassin asks your
+  resolvers as on Linux, and `maia-mx` asks them through dnsmasq of its own.
+  At its start the container asks the test entries of Spamhaus and URIBL and
+  says in its log whether they answer. See
   [DNS resolvers for the blocklists](README.md#dns-resolvers-for-the-blocklists),
   or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **SpamAssassin:** your own rule files, Bayes, sender reputation, Razor,
   Pyzor and DCC are described under
   [SpamAssassin: your own rules](README.md#spamassassin-your-own-rules).
 
+### SpamAssassin
+
+On Linux, SpamAssassin comes from its own release archive, not from Debian:
+Debian 13 stays on 4.0.1, without the security fixes of 4.0.3. FreeBSD's
+package is current, and `Containerfile.freebsd` uses it. The filter and
+`maia-cron` have the same one, from the stage both are built on.
+
+- **Which release** is Maia's to say: `files/spamassassin.pin` in its source
+  names the version, the rules released with it, the SHA-256 of both archives
+  and where to download them. Maia's own installers read the same file, so a
+  new release is one change there, and reaches the images with the next
+  `MAIA_REF`. A Maia source without that file, such as einheit's master or its
+  1.0.6 release, gets the release in this repository's copy,
+  `perl/spamassassin.pin`; CI checks that it is the same as the file in the
+  pinned source. The build stops if a download has another checksum. The
+  images keep the file they were built from in `/usr/share/doc/spamassassin`.
+- **Where it goes.** Where Debian's package puts it: programs in `/usr/bin`,
+  settings in `/etc/spamassassin`, rules in `/usr/share/spamassassin`, rule
+  updates in `/var/lib/spamassassin`. The Perl modules it needs are Debian's.
+- **What is left out.** `spamd` and `spamc`, as `maiad` runs SpamAssassin
+  itself, and `sa-compile`. So is `65_debian.cf`, a file of Debian's own:
+  among its rules, one took 5 points off any message with the headers of a
+  cron job's mail, which anyone can write. A copy of it in
+  `/opt/maia/spamassassin` is used like any rule file of yours.
+- **After a change of version** the filter scores with the rules in the image
+  until its first rule update, minutes after the start: updates are kept in a
+  folder per version, in the rules volume. The rules of
+  [your channels](README.md#update-channels-kam-and-others) follow in the same
+  update. Bayes and sender reputation are in the database and stay.
+- **Attachments and ARC.** 4.0.3 also looks at the text and links in scripts,
+  SVG pictures and calendar invitations, and checks ARC signatures, as its
+  `v403.pre` has it. Reading pictures (OCR), PDF files and archives is off
+  there: it needs programs the image does not have.
+
+### ClamAV
+
+On Linux the mail filter's ClamAV is built from ClamAV's own release source,
+not taken from Debian: Debian's package trails ClamAV's releases by weeks to
+months, security fixes included, and Debian 13 stays on 1.4 while 1.5 is
+current. FreeBSD's package is current, and `Containerfile.freebsd` uses it.
+
+- **Which release.** `CLAMAV_VERSION` and `CLAMAV_SHA256` at the top of the
+  `Dockerfile`: the release, and the SHA-256 of its source archive on
+  ClamAV's GitHub releases page. The build stops if the download has another
+  checksum. A new ClamAV release is a change of those two lines.
+- **Where it goes.** Where Debian's packages put it: `clamd` in `/usr/sbin`,
+  `freshclam`, `clamscan`, `clamdscan`, `sigtool` and `clamconf` in
+  `/usr/bin`, the libraries in `/usr/lib/x86_64-linux-gnu` (or the
+  machine's), settings in `/etc/clamav`, signatures in `/var/lib/clamav`.
+- **Debian's libraries.** It is linked to Debian's OpenSSL, curl, libxml2,
+  PCRE2, json-c, zlib and bzip2, so their security updates reach it with a
+  rebuild of the image, as for any other package. The build installs those
+  libraries' packages by what the programs load.
+- **Building it.** Its Rust code needs a newer Rust than Debian 13 has, so
+  the build stage installs one (`CLAMAV_RUST_VERSION`) with Debian's
+  `rustup`, from `static.rust-lang.org`. None of it reaches the image. A
+  first build of `maia-scan` takes some minutes longer for it; later builds
+  take it from Docker's build cache.
+- **The account.** The image makes the `clamav` account that Debian's
+  packages used to. It may have another number than the earlier images'
+  account had, so at its start the filter hands what is in the signature
+  volume to the account it has now.
+
 ### RAR archives
 
-ClamAV does not look inside RAR archives by itself: the part of it that does
-is built from RARLAB's UnRAR source, which is not free software, so Debian
-ships it as a separate package, `libclamunrar`, in its "non-free" section.
-The mail filter image includes that package, because a virus inside a RAR
-attachment would otherwise not be found by its contents.
+ClamAV does not look inside RAR archives by itself: the part of it that does,
+`libclamunrar`, is built from RARLAB's UnRAR source, which is not free
+software. ClamAV's source carries it, and the mail filter's ClamAV is built
+with it, because a virus inside a RAR attachment would otherwise not be found
+by its contents. The points below describe the Linux image; the last one says
+what is different on FreeBSD, whose ClamAV package has the RAR support built
+in too.
 
 - **License.** UnRAR may be used and passed on, as long as its license text
   and copyright notices stay with it, and it may not be used to build a RAR
-  compressor. The image carries the text; read it with:
+  compressor. The image carries the text, beside ClamAV's own license texts
+  in `/usr/share/doc/clamav`; read it with:
 
   ```sh
-  docker compose exec maia-scan sh -c 'cat /usr/share/doc/libclamunrar*/copyright'
+  docker compose exec maia-scan cat /usr/share/doc/clamav/COPYING/COPYING.unrar
   ```
 
   The build stops if that file is missing. If you pass the image on, pass it
   on with that file in it.
-- **Only this image.** Debian's non-free section is switched on in
-  `maia-scan` and nowhere else.
+- **Only this image.** Debian's non-free section, which has the unrar
+  program below, is switched on in `maia-scan` and nowhere else.
 - **The unrar program too, when it can be used.** `unrar`, from the same
   source and under the same license, takes the place of `unrar-free` so that
   the filter itself can unpack RAR archives, but only in an image built from
@@ -208,8 +310,8 @@ attachment would otherwise not be found by its contents.
   MAIA_CLAMAV_RAR=0
   ```
 
-  then `docker compose up -d --build`. ClamAV then treats a RAR attachment as
-  one opaque file.
+  then `docker compose up -d --build`. ClamAV is then built without
+  `libclamunrar`, and treats a RAR attachment as one opaque file.
 - **On FreeBSD** (`Containerfile.freebsd`). FreeBSD's ClamAV package has the
   RAR support built in, and the same setting takes it out. That package
   carries only ClamAV's own license text, so the image keeps a copy of
@@ -251,13 +353,16 @@ first as well.
   Only where `maiad` has the decoder: one without it does not know this
   setting and does not start with a configuration that mentions it.
 
-- **RAR is not its job here.** Debian's 7-Zip lists RAR archives but does not
-  decompress them; RAR is covered as described above.
+- **RAR is not its job here.** `maiad` gives RAR archives to unrar, as
+  described above, whatever the image's 7-Zip can do. Debian's 7-Zip lists
+  RAR archives but does not decompress them; FreeBSD's package is built
+  with 7-Zip's RAR code.
 
 ## The database: maia-database
 
-MariaDB 11.8 from Debian 13, on the same base as the other images. At every
-start, before it accepts connections from other containers, it:
+MariaDB, on the same base as the other images: 11.8 from Debian 13 on Linux,
+12.3 from FreeBSD's packages on FreeBSD. At every start, before it accepts
+connections from other containers, it:
 
 1. creates a MariaDB data directory if the volume is empty;
 2. makes sure the database and the account exist, with the password from
@@ -307,9 +412,19 @@ All jobs but the last are in the schedule you can edit
 that it runs whatever that file holds; `MAIA_TXREP_EXPIRE_DAYS` changes or
 stops it.
 
+**A database from before, looked at first.** The image also carries
+`maia-db-check`, which `maia-setup` runs in a container of its own before
+Maia starts on a database an earlier installation used: it reads whether
+the layout is the current one and which names SpamAssassin's data is filed
+under, and on request backs the database up, upgrades the layout
+(`maiadbtool.pl --upgrade-layout`) or moves that data to one name. The
+filter's image has it too, for a host without this container. See
+[Moving an existing Maia in](README.md#moving-an-existing-maia-in).
+
 ## The web interface: maia-web
 
-Apache and PHP, with two doors to the same site:
+Apache and PHP (8.6 on Linux, 8.5 on FreeBSD), with two doors to the same
+site:
 
 - **Port 8080, plain HTTP, on `127.0.0.1` only:** for a reverse proxy that
   holds a real certificate.
@@ -330,6 +445,11 @@ Two more things that differ from what one might expect:
   `maia-mx`, which only receives. It goes through the outgoing mail server you
   name. Mail released from the quarantine does go back through `maia-mx`.
   [Outgoing mail](README.md#outgoing-mail)
+- **The PEAR modules Maia loads are installed by Composer,** from the lock
+  file in Maia's own source, which names each one's version and Git commit,
+  and not by PEAR's installer, which is discontinued. Both systems' images
+  get the same files, and the same ones as a host Maia's installers set up.
+  [The PEAR modules](README.md#the-pear-modules)
 
 ## Two optional containers: rspamd for comparison
 
@@ -364,3 +484,84 @@ SpamAssassin. Neither changes what happens to mail.
   what came of it at the `info` level, which `compose.rspamd.yaml` sets for
   `maia-cron`.
 - **Linux only for now;** the FreeBSD images come later.
+
+## On FreeBSD: Podman and the host
+
+The same five containers run on FreeBSD 15.1 and 15.2 (amd64; arm64 not yet). The
+images are built from `Containerfile.freebsd` and run by Podman. Docker
+Compose is the same program as on Linux: it talks to Podman instead of
+Docker, and `compose.freebsd.yaml` holds what changes for it.
+
+On Linux, Docker does a number of things by itself that on FreeBSD are the
+host's to do. `freebsd/host-setup.sh` sets them up, and `maia-setup` offers
+to run it. This section says what each one is for;
+[On FreeBSD](README.md#on-freebsd) in the README has the steps.
+
+### The images
+
+- **The base** is FreeBSD's own image of the release
+  (`freebsd-notoolchain`), with two changes:
+  - *What no Maia image uses is taken out:* firewalls, ZFS's tools, ssh,
+    manual pages and more, 51 MB less in every image.
+    `freebsd/base-remove.list` names them and says why the rest stays.
+  - *The base system's fixes are put in.* FreeBSD's image of a release stays
+    as the release came out, so the build brings it up to the newest patch
+    level FreeBSD has published. A build from the cache keeps the patch
+    level it had; `--no-cache` brings in the newest.
+- **Everything else is FreeBSD's packages,** from the `latest` branch. They
+  come from `pkg.FreeBSD.org`, which picks a mirror by where the build runs,
+  or from the mirror named in `MAIA_FREEBSD_PKG_MIRROR`;
+  `freebsd/pkg-mirrors.sh` finds the fastest. Each
+  image leaves out what its services do not use at run time: manual pages,
+  documentation, headers, static libraries and message translations
+  (`freebsd/maia-trim`). License texts stay, in `/usr/local/share/licenses`.
+- **Versions follow FreeBSD's packages:**
+  - PHP 8.5, the newest PHP that FreeBSD builds the mcrypt extension for.
+    The web interface needs it to read mail that maiad stored encrypted;
+  - MariaDB 12.3 in `maia-database`, without the extras FreeBSD's package
+    adds (Galera, the embedded server, further storage engines), as the
+    Linux image has none of them either.
+- **Perl's `DBD::mysql` is built in the image build.** FreeBSD's package of
+  it is built against MySQL's client library, which cannot be installed
+  next to MariaDB's. So the build compiles `DBD::mysql` against MariaDB's
+  client library, as Debian's package is. The compiler stays in a build
+  stage of its own, and only the module reaches the images.
+- **`maia-mx` is built for one kind of database,** as said under
+  [maia-mx](#the-mail-server-at-the-front-maia-mx).
+
+### The host
+
+- **Podman's API socket** (`podman_service`). Docker Compose talks to it,
+  which is why every command is `podman compose`.
+- **Starting at boot** (`podman`). Podman's rc.d service starts again, at
+  boot, only the containers marked `restart: always`. `compose.yaml` says
+  `unless-stopped`, which would leave Maia down after a reboot, so
+  `compose.freebsd.yaml` marks all five `always`.
+- **Health checks** (`maia_healthchecks`). On Linux, Podman has systemd
+  timers run each image's health check. FreeBSD has no systemd, and without
+  this service a container stays "starting" for ever, and so does whatever
+  waits for it to be healthy. The service, installed by `host-setup.sh`,
+  runs each check at its image's interval, so `podman compose ps` and
+  Compose's `depends_on` see `healthy` as on Linux.
+- **pf.** Podman uses pf for the containers' outgoing connections (NAT) and
+  for published ports. `host-setup.sh` never loads, reloads or edits a pf
+  ruleset of yours: it shows the lines to add and stops. It writes
+  `/etc/pf.conf` only when there is none, with Podman's anchors and nothing
+  else.
+- **Names between containers.** The containers find each other by name
+  through Podman's network plugin for names (`cni-dnsname`) and dnsmasq on
+  the host.
+- **Where images are kept.** A ZFS dataset at `/var/db/containers`. Without
+  ZFS, Podman keeps every image layer as a plain directory, which takes far
+  more room, and every build step copies the whole tree.
+- **`fdescfs` on `/dev/fd`,** which Podman needs.
+
+### What does not work as on Linux
+
+- **The filter's memory ceiling** (`MAIA_SCAN_MEMORY`) is not enforced, as
+  said under [Memory](#the-mail-filter-maia-scan). maiad's limit for each of
+  its processes and `clamd`'s single copy of the signatures still apply.
+- **Resolvers of your own** reach the containers through `.env`, not through
+  `compose.dns.yaml`, as said under DNS above.
+- **PostgreSQL or MariaDB for `maia-mx`** is decided when the image is
+  built: after changing `MAIA_DB_TYPE`, build `maia-mx` again.

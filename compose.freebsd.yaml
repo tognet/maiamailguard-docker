@@ -4,7 +4,18 @@
 # (maia-setup will write that on a FreeBSD host). freebsd/host-setup.sh
 # prepares the host.
 #
-# Every image is built from Containerfile.freebsd.
+# Every image is built from Containerfile.freebsd, with packages from the
+# mirror MAIA_FREEBSD_PKG_MIRROR in .env names, or from pkg.FreeBSD.org when
+# it is empty (freebsd/pkg-mirrors.sh finds the fastest).
+#
+# The images are of the FreeBSD release MAIA_FREEBSD_RELEASE in .env names,
+# which maia-setup sets to the host's own. A container runs on the host's
+# kernel, and FreeBSD runs a base system on a kernel of its own release or
+# newer: without the setting, the oldest release still supported, which runs
+# on any newer host.
+x-maia-freebsd-build-args: &maia-freebsd-build-args
+  MAIA_FREEBSD_PKG_MIRROR: ${MAIA_FREEBSD_PKG_MIRROR:-}
+  FREEBSD_RELEASE: ${MAIA_FREEBSD_RELEASE:-15.1}
 
 services:
   # Podman starts again at boot only the containers marked "always": on
@@ -14,6 +25,7 @@ services:
     restart: always
     build:
       dockerfile: Containerfile.freebsd
+      args: *maia-freebsd-build-args
   maia-mx:
     restart: always
     build:
@@ -21,16 +33,20 @@ services:
       # FreeBSD's Postfix reads MySQL or PostgreSQL, not both: maia-mx is
       # built for the database your .env names.
       args:
+        <<: *maia-freebsd-build-args
         MAIA_DB_TYPE: ${MAIA_DB_TYPE:-mysql}
   maia-scan:
     restart: always
     build:
       dockerfile: Containerfile.freebsd
+      args: *maia-freebsd-build-args
   maia-web:
     restart: always
     build:
       dockerfile: Containerfile.freebsd
+      args: *maia-freebsd-build-args
   maia-cron:
     restart: always
     build:
       dockerfile: Containerfile.freebsd
+      args: *maia-freebsd-build-args

@@ -9,6 +9,10 @@
 #                     which resolver a container asked
 #   STUB_PORT         53 unless set
 #   STUB_LISTEN       the address to listen on, 0.0.0.0 unless set
+#   STUB_TXT          TXT records, one "NAME TEXT" per line. A NAME that
+#                     starts with "*." stands for any name under it that has
+#                     no line of its own (as sa-update channels are asked
+#                     VERSION.CHANNEL and mirrors.CHANNEL).
 use strict;
 use warnings;
 use Net::DNS;
@@ -22,11 +26,35 @@ my %answers = (
     refuse => { '2.0.0.127.zen.spamhaus.org' => '127.255.255.254', '2.0.0.127.multi.uribl.com' => '127.0.0.1' },
 );
 die "STUB_MODE must be good or refuse\n" unless $answers{$mode};
+my %txt;
+for my $line (split /\n/, $ENV{STUB_TXT} // '') {
+    next unless $line =~ /^\s*(\S+)\s+(.*?)\s*$/;
+    $txt{lc $1} = $2;
+}
+
+# txt_for NAME: the text of NAME's TXT record, or undef
+sub txt_for {
+    my ($name) = @_;
+    return $txt{$name} if exists $txt{$name};
+    my @labels = split /\./, $name;
+    while (@labels > 1) {
+        shift @labels;
+        my $wild = join('.', '*', @labels);
+        return $txt{$wild} if exists $txt{$wild};
+    }
+    return undef;
+}
 
 sub reply {
     my ($qname, $qclass, $qtype, $peerhost) = @_;
     print "query $qname $qtype from $peerhost\n";
     my $name = lc $qname;
+    my $text = txt_for($name);
+    if (defined $text) {
+        return ('NOERROR', [Net::DNS::RR->new(name => $qname, ttl => 60, type => 'TXT', txtdata => $text)],
+                [], [], { aa => 1 }) if $qtype eq 'TXT';
+        return ('NOERROR', [], [], [], { aa => 1 });
+    }
     my $address = $name eq 'whoami.maia-test' ? $whoami : $answers{$mode}{$name};
     if (defined $address && $qtype eq 'A') {
         return ('NOERROR', [Net::DNS::RR->new("$qname 60 A $address")], [], [], { aa => 1 });

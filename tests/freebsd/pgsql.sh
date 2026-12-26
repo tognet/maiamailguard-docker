@@ -107,7 +107,7 @@ for target in maia-database maia-cron maia-web maia-scan maia-mx; do
     tag=localhost/$target; args=""
     [ "$target" = maia-mx ] && { tag=localhost/maia-mx-pgsql; args="--build-arg MAIA_DB_TYPE=pgsql"; }
     # shellcheck disable=SC2086 # no argument, or one
-    if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             --target "$target" $args -t "$tag" .) >"$work/build-$target.log" 2>&1; then
         :
     else
@@ -117,7 +117,7 @@ for target in maia-database maia-cron maia-web maia-scan maia-mx; do
     fi
 done
 # And the default one, for MySQL, for section 6.
-(cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd \
+(cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
     --target maia-mx -t localhost/maia-mx .) >"$work/build-maia-mx-mysql.log" 2>&1 \
     || fail "maia-mx for MySQL does not build"
 timed "building, maia-mx for PostgreSQL, the rest cached" "$t"

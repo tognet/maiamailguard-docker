@@ -9,7 +9,9 @@
 #      edited
 #   2  Containerfile.freebsd is pinned to the same Maia source as the Dockerfile
 #   3  its base stage builds, in Docker's image format, with the fixes FreeBSD
-#      has published for the base system since the release
+#      has published for the base system since the release, from the package
+#      mirror MAIA_FREEBSD_PKG_MIRROR names (pkg.FreeBSD.org when it is
+#      empty); a name that is not a host name stops the build at once
 #   4  in a container of it, platform.sh and maia-as-maia do what the start-up
 #      scripts need (tests/freebsd/platform-check.sh)
 #   5  maia_container_log_pipe carries a child's output to the container log
@@ -98,6 +100,37 @@ else
 fi
 show <"$work/setup.log"
 timed "host-setup.sh, through maia-setup" "$t"
+# The images are of this host's release: maia-setup writes it to .env.
+host_release=$(uname -r | sed 's/-.*//')
+if [ "$(sed -n 's/^MAIA_FREEBSD_RELEASE=//p' "$work/setup-check/opt/.env")" = "$host_release" ]; then
+    ok "maia-setup writes this host's release to .env: MAIA_FREEBSD_RELEASE=$host_release"
+else
+    grep 'FREEBSD' "$work/setup-check/opt/.env" | show
+    fail "MAIA_FREEBSD_RELEASE in .env is not this host's release, $host_release"
+fi
+# maia-setup --from reads an earlier installation's files with this system's
+# sh and awk (the one-true-awk): the answers and your own files' settings are
+# those tests/setup.sh finds on Linux.
+sh "$root/tests/from-earlier-fixture.sh" "$work/old-maia" freebsd-1.0.4
+mkdir -p "$work/from-check"
+cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$work/from-check/"
+if MAIA_SETUP_DEFAULT_DIR="$work/from-check/default" "$root/maia-setup" --yes --print --no-host-setup \
+        --dir "$work/from-check" MAIA_DIR="$work/from-check/opt" COMPOSE_PROFILES=mx,scan,web,cron \
+        MAIA_DELIVER_HOST=mail.example.net MAIA_SMTP_HOST=mail.example.net --from "$work/old-maia" \
+        >"$work/from.out" 2>"$work/from.err" \
+        && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$work/from.out" \
+        && grep -q '^MAIA_IMAP_HOST=ssl://mail.example.net$' "$work/from.out" \
+        && grep -q '^MAIA_SCAN_PROCESSES=6$' "$work/from.out" \
+        && grep -q '^MAIA_KEY_FILE=/etc/maia/keys/blowfish.key$' "$work/from.out" \
+        && grep -q '^\$MAXFILES = 3000;' "$work/from.out" && grep -q '^\$report_options = 0;' "$work/from.out" \
+        && grep -q '^\$chart_font = ' "$work/from.out" && grep -q '^Taken as answers' "$work/from.err" \
+        && grep -q '\$this_site_only: the new maiad has no such setting' "$work/from.err" && [ ! -e "$work/from-check/opt" ]; then
+    ok "maia-setup --from reads a Maia 1.0.4 installation's files with FreeBSD's sh and awk"
+else
+    show <"$work/from.out"
+    show <"$work/from.err"
+    fail "maia-setup --from with FreeBSD's sh and awk"
+fi
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'
@@ -213,8 +246,8 @@ cp "$work/pf.conf.saved" /etc/pf.conf
 pfctl -f /etc/pf.conf >/dev/null 2>&1
 
 # --- 2 ------------------------------------------------------------------------------------
-note "2. The same Maia source as the Dockerfile"
-for arg in MAIA_REPO MAIA_REF MIMEDECODE_FIX_REF MIMEDECODE_FIX_SHA256; do
+note "2. The same Maia source, and the same Composer, as the Dockerfile"
+for arg in MAIA_REPO MAIA_REF COMPOSER_VERSION COMPOSER_SHA256; do
     linux=$(grep "^ARG $arg=" "$root/Dockerfile")
     freebsd=$(grep "^ARG $arg=" "$root/Containerfile.freebsd")
     if [ -n "$linux" ] && [ "$linux" = "$freebsd" ]; then
@@ -227,7 +260,7 @@ done
 # --- 3 ------------------------------------------------------------------------------------
 note "3. Containerfile.freebsd, base stage"
 t=$(now)
-if (cd "$root" && timeout -k 10 1200 podman build --format docker -f Containerfile.freebsd --target base -t "$image" .) \
+if (cd "$root" && timeout -k 10 1200 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd --target base -t "$image" .) \
         >"$work/build.log" 2>&1; then
     ok "the base stage builds"
     grep -e '^bash ' -e '^perl ' -e '^locale ' -e '^maia: ' "$work/build.log" | show
@@ -238,6 +271,48 @@ else
     fail "the base stage does not build"
 fi
 timed "building the base stage" "$t"
+
+# maia_kernel_check, which each image runs at start: quiet for an image of
+# this host's release, and for an older one; a warning for a newer one, whose
+# base system FreeBSD does not run on this host's kernel. Run in the image of
+# this release, and in FreeBSD's own image of the other release.
+# The image is downloaded first, so that only the check's own words are
+# looked at.
+kernel_check() {
+    timeout -k 10 300 podman run --rm -v "$root/common:/maia-lib:ro" "$1" \
+        sh -c 'MAIA_LIB_DIR=/maia-lib; . /maia-lib/maia-platform.sh; maia_kernel_check' 2>&1
+}
+out=$(kernel_check "$image")
+if ! echo "$out" | grep -q '^maia: warning'; then
+    ok "an image of this host's release ($(uname -r)) starts without a warning about the kernel"
+else
+    echo "$out" | show
+    fail "an image of this host's release gets a warning about the kernel"
+fi
+case "$host_release" in
+    15.1) other=15.2 ;;
+    *) other=15.1 ;;
+esac
+timeout -k 10 600 podman pull -q "ghcr.io/freebsd/freebsd-notoolchain:$other" >/dev/null 2>&1 || true
+if out=$(kernel_check "ghcr.io/freebsd/freebsd-notoolchain:$other"); then
+    if [ "$other" = 15.2 ] && [ "$host_release" = 15.1 ]; then
+        if echo "$out" | grep -q "maia: warning: this image's base system is FreeBSD 15.2.*newer than this host's kernel"; then
+            ok "an image of FreeBSD 15.2 on this 15.1 host: the warning, with what to do"
+            echo "$out" | show
+        else
+            echo "$out" | show
+            fail "an image of FreeBSD 15.2 on this 15.1 host gets no warning"
+        fi
+    elif ! echo "$out" | grep -q '^maia: warning'; then
+        ok "an image of FreeBSD $other, older than this host's $host_release: no warning"
+    else
+        echo "$out" | show
+        fail "an image of FreeBSD $other, older than this host's $host_release, gets a warning"
+    fi
+else
+    echo "$out" | show
+    fail "FreeBSD's image of $other did not run"
+fi
 
 # The base system has the fixes FreeBSD has published since the release
 # (base-root): FreeBSD-base, which the image leaves off, has nothing newer.
@@ -257,6 +332,44 @@ if podman run --rm "$image" pkg -vv 2>&1 | awk '/^ *FreeBSD-base: *[{]/ { b = 1 
     fail "the image's pkg settings have FreeBSD-base on"
 else
     ok "the image's pkg settings leave FreeBSD-base off (the base system is updated by rebuilding)"
+fi
+
+# Where the image's packages come from: the mirror the build was given, for
+# the packages and the base system's fixes alike, or pkg.FreeBSD.org.
+mirror=$(printf '%s' "${MAIA_FREEBSD_PKG_MIRROR:-}" | tr 'A-Z' 'a-z')
+[ "$mirror" = pkg.freebsd.org ] && mirror=""
+urls=$(podman run --rm "$image" pkg -vv 2>&1 | awk '
+    /^ *FreeBSD-ports: *[{]/ { r = "ports" }  /^ *FreeBSD-base: *[{]/ { r = "base" }
+    r && /^ *url *:/ { u = $0; sub(/^[^"]*"/, "", u); sub(/".*/, "", u); print r, u }
+    /^ *[}]/ { r = "" }')
+echo "$urls" | show
+if [ -n "$mirror" ]; then
+    if echo "$urls" | grep -qx "ports http://$mirror/FreeBSD:[0-9]*:[a-z0-9]*/latest" \
+            && echo "$urls" | grep -qx "base http://$mirror/FreeBSD:[0-9]*:[a-z0-9]*/base_release_[0-9]*"; then
+        ok "the image's packages and base system fixes come from $mirror (MAIA_FREEBSD_PKG_MIRROR)"
+    else
+        fail "the image's pkg settings do not name $mirror for FreeBSD-ports and FreeBSD-base"
+    fi
+else
+    if echo "$urls" | grep -q '^ports pkg+https://pkg.FreeBSD.org/.*/latest$' \
+            && ! echo "$urls" | grep -v 'pkg.FreeBSD.org' | grep -q .; then
+        ok "the image's packages come from pkg.FreeBSD.org (MAIA_FREEBSD_PKG_MIRROR is empty)"
+    else
+        fail "the image's pkg settings name another mirror than pkg.FreeBSD.org"
+    fi
+fi
+# A mirror named wrong stops the build at once, at its first step that
+# downloads anything (base-root's, which the build above has cached up to it).
+t=$(now)
+if out=$(cd "$root" && timeout -k 10 300 podman build --format docker \
+        --build-arg "MAIA_FREEBSD_PKG_MIRROR=not a host;name" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" \
+        -f Containerfile.freebsd --target base-root . 2>&1); then
+    fail "a build with MAIA_FREEBSD_PKG_MIRROR='not a host;name' went through"
+elif echo "$out" | grep -q "MAIA_FREEBSD_PKG_MIRROR ('not a host;name') is not a host name"; then
+    ok "MAIA_FREEBSD_PKG_MIRROR that is not a host name stops the build, and says so ($(($(now) - t)) s)"
+else
+    echo "$out" | tail -n 10 | show
+    fail "a build with MAIA_FREEBSD_PKG_MIRROR='not a host;name' failed, but not with the message"
 fi
 
 # --- 4 ------------------------------------------------------------------------------------
@@ -368,18 +481,28 @@ podman ps -a --format '{{.Names}}  {{.Status}}' | grep groundwork | show
 
 # --- 8 ------------------------------------------------------------------------------------
 note "8. Podman's start at boot"
-# A container made but not started stands in for one that ran when the host
-# went down; "service podman start" is what boot runs. On a network, so that
-# cni-dnsname has to find dnsmasq from rc.d.
+# A container that ran and is stopped stands in for one that ran when the host
+# went down: after a reboot Podman has those as "exited" too. (One made and
+# never started is not started at boot, since podman-5.8.10_2.) "service
+# podman start" is what boot runs. On a network, so that cni-dnsname has to
+# find dnsmasq from rc.d.
 podman network create groundwork-boot >/dev/null
-podman create --name boot-always --restart always --network groundwork-boot "$image" sleep 600 >/dev/null
+podman run -d --name boot-always --restart always --network groundwork-boot "$image" sleep 600 >/dev/null
+podman stop boot-always >/dev/null 2>&1
+before=$(podman inspect -f '{{.State.Status}}' boot-always 2>/dev/null)
+[ "$before" = exited ] || fail "the container that is to be started as at boot is '$before', not exited"
 service podman start >"$work/boot.log" 2>&1
 sleep 3
 state=$(podman inspect -f '{{.State.Status}}' boot-always 2>/dev/null)
 if [ "$state" = running ]; then
     ok "service podman start, as at boot, starts a restart: always container on a network"
 else
+    # The service names the containers it starts, and waits for them: no
+    # name here means that it did not choose this one.
+    echo "     service podman start said:"
     show <"$work/boot.log"
+    pkg info -x '^podman-[0-9]' 2>&1 | show
+    podman ps -a --format '{{.Names}}  {{.Status}}' 2>&1 | show
     fail "after service podman start, the restart: always container is '$state'"
 fi
 podman rm -f boot-always >/dev/null 2>&1

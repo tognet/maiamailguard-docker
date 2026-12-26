@@ -160,6 +160,8 @@ class Handler(socketserver.StreamRequestHandler):
                 record = {
                     "mode": self.mode,
                     "tls": self.tls,
+                    # the name the client greeted with (EHLO or HELO)
+                    "helo": getattr(self, "helo", None),
                     "login": self.user,
                     "from": sender,
                     "to": recipients,

@@ -1,4 +1,4 @@
-# Maia Mailguard 1.0.5 container images for FreeBSD, run with Podman.
+# Maia Mailguard 1.0.6 container images for FreeBSD, run with Podman.
 #
 # The FreeBSD counterpart of the Dockerfile: the same images, built from the
 # same Maia source and the same start-up scripts, on FreeBSD's own base image
@@ -8,7 +8,8 @@
 #   ├─ maia-database MariaDB 12.3, with Maia's schema loaded into an empty volume
 #   ├─ maia-mx       the inbound mail server: Postfix, with MySQL or PostgreSQL
 #   │                lookups (MAIA_DB_TYPE, when it is built)
-#   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5
+#   ├─ maia-web      the web interface: Apache 2.4 and PHP 8.5, with the PEAR
+#   │                modules Maia loads installed by Composer
 #   └─ perl-base     Perl, SpamAssassin, Maia's maintenance scripts
 #      ├─ maia-cron     runs those scripts on a schedule
 #      └─ maia-scan     the mail filter: maiad, ClamAV and SpamAssassin
@@ -21,15 +22,21 @@
 # drops HEALTHCHECK):
 #   podman build --format docker -f Containerfile.freebsd --target maia-database -t maia-database .
 #
-# freebsd/host-setup.sh prepares a FreeBSD host for these images; the README
-# will say more once there are images to run.
+# freebsd/host-setup.sh prepares a FreeBSD host for these images, and
+# maia-setup builds and starts them with podman compose ("On FreeBSD" in the
+# README).
 
+# The FreeBSD release the images are of: a release FreeBSD publishes images
+# of (ghcr.io/freebsd/freebsd-notoolchain), 15.1 or 15.2. Through Compose it
+# is the host's own, MAIA_FREEBSD_RELEASE in .env. A container runs on the
+# host's kernel, which must be of this release or newer. 15.1, the default,
+# runs on either.
 ARG FREEBSD_RELEASE=15.1
 
 # Maia's source, pinned to a commit: the same two values as in the
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
-ARG MAIA_REPO=https://github.com/tognet/maia_mailguard_1.05
-ARG MAIA_REF=b035900175653ab30b114a946aa1a14d1ca23af3
+ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
+ARG MAIA_REF=744e8bb5760ce497f7d299eb5588f97269d206f1
 
 # MariaDB's package series: 12.3, the current long-term release. The Linux
 # image has Debian's MariaDB, 11.8.
@@ -66,6 +73,25 @@ ARG MAIA_CLAMAV_RAR=1
 ARG MAIA_BUILD_DCC=0
 ARG MAIA_DCC_SOURCE=https://www.dcc-servers.net/dcc/source/dcc.tar.Z
 
+# PHP's package series, for the web interface and for the stage that installs
+# its PEAR modules: php85 is PHP 8.5, the newest PHP that FreeBSD builds the
+# mcrypt extension for. One FreeBSD has no mcrypt package for stops the
+# build.
+ARG PHP_PKG=php85
+
+# Composer, which installs those modules (the web-modules stage), as in the
+# Dockerfile: its release, and the SHA-256 of that release's composer.phar.
+ARG COMPOSER_VERSION=2.11.4
+ARG COMPOSER_SHA256=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de
+
+# The package mirror every stage downloads from, packages and the base
+# system's fixes alike: a host name such as pkg0.your.freebsd.org, or empty
+# for pkg.FreeBSD.org, which picks a mirror by where the build runs, not by
+# how fast it is. freebsd/pkg-mirror.sh puts it in place, and
+# freebsd/pkg-mirrors.sh finds the fastest from a host. The images keep it in
+# their pkg settings.
+ARG MAIA_FREEBSD_PKG_MIRROR=
+
 # ---------------------------------------------------------------------------
 # source: fetch pinned sources (nothing from this stage ships as a layer)
 # ---------------------------------------------------------------------------
@@ -73,10 +99,6 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS source
 
 ARG MAIA_REPO
 ARG MAIA_REF
-
-# PHP 8 replacement for PEAR Mail_mimeDecode, as in the Dockerfile.
-ARG MIMEDECODE_FIX_REF=3e24106ae86486191b93f601b12b44b47b72efe8
-ARG MIMEDECODE_FIX_SHA256=1e7f2b16e9fe03ba71dcb2278029b83bd3499573f6b8cfde57bdbb379ea64bed
 
 # fetch(1) and tar(1) are part of FreeBSD's base system.
 RUN set -eux; \
@@ -86,9 +108,12 @@ RUN set -eux; \
     rm /tmp/maia.tar.gz; \
     tar -xzf "$(ls /src/files/htmlpurifier-*.tar.gz | sort -V | tail -n 1)" -C /out; \
     mv /out/htmlpurifier-* /out/htmlpurifier; \
-    fetch -q -o /out/mimeDecode.php \
-        "https://raw.githubusercontent.com/jdimeglio/mimeDecode-fix-PHP8/${MIMEDECODE_FIX_REF}/mimeDecode.php"; \
-    [ "$(sha256 -q /out/mimeDecode.php)" = "${MIMEDECODE_FIX_SHA256}" ]
+    # Maia's list of the PEAR modules it loads, for the web-modules stage.
+    if [ ! -s /src/files/composer/composer.lock ] || [ ! -s /src/php/autoload.php ]; then \
+        echo "maia: this Maia source (${MAIA_REPO} at ${MAIA_REF}) has no files/composer/composer.lock or no php/autoload.php. The images install the PEAR modules from Maia's own Composer files, which Maia has since 16 December 2026: build from a newer commit." >&2; \
+        exit 1; \
+    fi; \
+    cp -R /src/files/composer /out/composer
 
 # ---------------------------------------------------------------------------
 # freebsd: FreeBSD's own image of the release, as FreeBSD publishes it
@@ -119,11 +144,16 @@ FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd
 # with --no-cache to bring it up to date.
 FROM freebsd AS base-root
 
+ARG MAIA_FREEBSD_PKG_MIRROR
+
 COPY --from=freebsd / /rootfs/
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
-COPY freebsd/tree-list.sh freebsd/base-trim.sh freebsd/base-remove.list /
+COPY freebsd/tree-list.sh freebsd/base-trim.sh freebsd/base-remove.list freebsd/pkg-mirror.sh /
 
 RUN set -eux; \
+    # The package mirror first: a name that is not a host name stops the
+    # build here, before anything is downloaded.
+    sh /pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
     # The copy is FreeBSD's image: the same files, with the same owners,
     # modes and hard links (this container's own files are still the image's).
     sh /tree-list.sh / >/tmp/image.list; \
@@ -170,10 +200,13 @@ CMD ["/bin/sh"]
 
 ARG MAIA_REPO
 ARG MAIA_REF
+ARG MAIA_FREEBSD_PKG_MIRROR
 
 # Packages from FreeBSD's latest branch, not the quarterly one, in this
-# image and every image built on it.
+# image and every image built on it, from the package mirror the build was
+# given (freebsd/pkg-mirror.sh).
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY freebsd/pkg-mirror.sh /tmp/pkg-mirror.sh
 COPY --from=base-root /rootfs.list /tmp/rootfs.list
 COPY freebsd/tree-list.sh /tmp/tree-list.sh
 COPY freebsd/maia-trim /tmp/maia-trim
@@ -193,6 +226,8 @@ RUN set -eux; \
     fi; \
     rm /tmp/tree-list.sh /tmp/rootfs.list /tmp/base.list /tmp/copy.diff; \
     echo "maia: base system: $(freebsd-version -u)"; \
+    sh /tmp/pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
+    rm /tmp/pkg-mirror.sh; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg -vv | grep -E '^ *url' | sed 's/^ */pkg repository /'; \
     pkg -vv | grep -q '/latest"'; \
@@ -254,6 +289,37 @@ RUN set -eux; \
     /usr/local/lib/maia/size-report base
 
 # ---------------------------------------------------------------------------
+# web-modules: the PEAR modules the web interface loads, installed by Composer
+# (only /out leaves this stage, for maia-web)
+# ---------------------------------------------------------------------------
+# As in the Dockerfile, which says why and how: the modules and their
+# versions are Maia's to say, in files/composer of its source, and
+# web/install-modules.sh installs them here from Maia's lock file as it does
+# there, so both systems get the same files. PEAR's installer, pear.php.net
+# and FreeBSD's packages of the modules are not used.
+#
+# FreeBSD's package of Composer is installed for what it brings with it: PHP
+# and the PHP extensions Composer needs. The Composer that runs is the
+# release named above, the same file as in the Dockerfile. Git fetches the
+# modules.
+FROM base AS web-modules
+
+ARG PHP_PKG
+ARG COMPOSER_VERSION
+ARG COMPOSER_SHA256
+
+COPY --from=source /out/composer/ /build/
+COPY web/install-modules.sh /usr/local/bin/install-modules.sh
+
+RUN set -eux; \
+    pkg install -y "${PHP_PKG}-composer" git-tiny ca_root_nss; \
+    fetch -q -o /tmp/composer.phar \
+        "https://github.com/composer/composer/releases/download/${COMPOSER_VERSION}/composer.phar"; \
+    [ "$(sha256 -q /tmp/composer.phar)" = "${COMPOSER_SHA256}" ]; \
+    php /tmp/composer.phar --no-plugins --version; \
+    timeout -k 10 900 sh /usr/local/bin/install-modules.sh /tmp/composer.phar /build /out
+
+# ---------------------------------------------------------------------------
 # dbd-mysql: Perl's DBD::mysql, built against MariaDB's client library
 # ---------------------------------------------------------------------------
 # FreeBSD's packages of DBD::mysql (and of DBD::MariaDB) are built against
@@ -267,11 +333,14 @@ ARG MARIADB_PKG
 ARG DBD_MYSQL_REPO
 ARG DBD_MYSQL_REF
 ARG DBD_MYSQL_VERSION
+ARG MAIA_FREEBSD_PKG_MIRROR
 
-# The same packages as the images it builds for.
+# The same packages as the images it builds for, from the same mirror.
 COPY freebsd/pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY freebsd/pkg-mirror.sh /tmp/pkg-mirror.sh
 
 RUN set -eux; \
+    sh /tmp/pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg -vv | grep -q '/latest"'; \
     pkg install -y perl5 p5-DBI p5-Devel-CheckLib "${MARIADB_PKG}-client"; \
@@ -450,11 +519,13 @@ RUN set -eux; \
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
 COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
+COPY mx/maia-mx-transports /usr/local/bin/maia-mx-transports
 COPY mx/maia-mx-dns /usr/local/sbin/maia-mx-dns
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck /usr/local/sbin/maia-mx-dns; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports \
+               /usr/local/sbin/maia-mx-dns; \
     # What maia-mx-dns hands dnsmasq, with stand-in addresses, and the user
     # and group dnsmasq runs as.
     MAIA_DNS_RESOLVERS="192.0.2.53 2001:db8::53" maia-mx-dns --check; \
@@ -497,19 +568,13 @@ CMD ["mx"]
 # ---------------------------------------------------------------------------
 # maia-web: the web interface
 # ---------------------------------------------------------------------------
-# Apache 2.4 and PHP from FreeBSD's packages. PHP 8.5: the newest PHP that
-# FreeBSD builds the mcrypt extension for (the Linux image has 8.6). PEAR's
-# modules but Log, and Smarty 3, are FreeBSD's packages too, where the Linux
-# image fetches PEAR's from pear.php.net and has Debian's Smarty 3.
+# Apache 2.4, PHP and Smarty 3 from FreeBSD's packages. PHP 8.5: the newest
+# PHP that FreeBSD builds the mcrypt extension for (the Linux image has 8.6).
+# The PEAR modules are the web-modules stage's, the same as the Linux
+# image's.
 FROM base AS maia-web
 
-# PHP's package series: php85 is PHP 8.5. One FreeBSD has no mcrypt package
-# for stops the build.
-ARG PHP_PKG=php85
-# PEAR's Log as the Linux image has it, from pear.php.net. FreeBSD's package
-# is 1.14, whose typed parameters Maia's maia_log.php does not fit: it passes
-# '' where 1.14 wants an array (maia-smoke-test checks it).
-ARG PEAR_LOG_VERSION=1.13.3
+ARG PHP_PKG
 # maia-smoke-test at the end of the build: fail | warn | skip
 ARG SMOKE_TEST=fail
 
@@ -525,44 +590,39 @@ RUN set -eux; \
         "${PHP_PKG}-session" "${PHP_PKG}-ctype" "${PHP_PKG}-iconv" "${PHP_PKG}-filter" \
         "${PHP_PKG}-tokenizer" "${PHP_PKG}-fileinfo" "${PHP_PKG}-zlib" \
         "${PHP_PKG}-mcrypt" \
-        "${PHP_PKG}-pear-Mail_Mime" "${PHP_PKG}-pear-Mail_mimeDecode" "${PHP_PKG}-pear-Pager" \
-        "${PHP_PKG}-pear-Net_Socket" "${PHP_PKG}-pear-Net_SMTP" "${PHP_PKG}-pear-Net_POP3" \
-        "${PHP_PKG}-pear-Auth_SASL" "${PHP_PKG}-pear" \
         "smarty3-${PHP_PKG}"; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
-    # pear's exit status is not a reliable success signal: the version it
-    # lists is checked instead.
-    timeout -k 10 300 pear channel-update pear.php.net || true; \
-    timeout -k 10 300 pear install "Log-${PEAR_LOG_VERSION}" || true; \
-    rm -rf /tmp/pear; \
-    [ "$(pear list | awk '$1 == "Log" { print $2 }')" = "${PEAR_LOG_VERSION}" ]; \
+    # No PEAR installer is in the image.
+    if command -v pear || command -v pecl; then exit 1; fi; \
     /usr/local/lib/maia/trim common; \
     /usr/local/lib/maia/trim check; \
     /usr/local/lib/maia/size-report maia-web; \
     pkg query '%n-%v' apache24 "${PHP_PKG}" "${PHP_PKG}-mcrypt" "smarty3-${PHP_PKG}" \
         | sed 's/^/package: /'; \
-    echo "package: pear Log-$(pear list | awk '$1 == "Log" { print $2 }')"; \
     php -v; \
     # The production settings Debian's PHP starts from; FreeBSD ships them
     # as a sample.
     cp /usr/local/etc/php.ini-production /usr/local/etc/php.ini; \
-    # Maia loads Smarty as Smarty/Smarty.class.php from PHP's include path,
-    # where PEAR is.
-    pear_dir=$(dirname "$(php -r 'echo stream_resolve_include_path("PEAR.php");')"); \
+    # Maia loads Smarty as Smarty/Smarty.class.php from PHP's include path:
+    # /usr/local/share/pear is the folder FreeBSD's PHP looks in, with or
+    # without PEAR's own package.
+    lib_dir=/usr/local/share/pear; \
+    mkdir -p "$lib_dir"; \
+    php -r 'exit(in_array($argv[1], explode(PATH_SEPARATOR, get_include_path()), true) ? 0 : 1);' "$lib_dir"; \
     smarty=$(pkg info -l "smarty3-${PHP_PKG}" | awk '$1 ~ /\/Smarty\.class\.php$/ { print $1; exit }'); \
-    [ -e "$pear_dir/Smarty" ] || ln -s "$(dirname "$smarty")" "$pear_dir/Smarty"; \
-    php -r 'exit(stream_resolve_include_path("Smarty/Smarty.class.php") ? 0 : 1);'; \
-    php -r 'foreach (["PEAR.php", "Log.php", "Mail/mimeDecode.php", "Pager/Pager.php", "Net/SMTP.php", "Net/POP3.php", "Net/Socket.php"] as $f) { if (!stream_resolve_include_path($f)) { fwrite(STDERR, "PEAR file missing: $f\n"); exit(1); } }'
+    [ -e "$lib_dir/Smarty" ] || ln -s "$(dirname "$smarty")" "$lib_dir/Smarty"; \
+    php -r 'exit(stream_resolve_include_path("Smarty/Smarty.class.php") ? 0 : 1);'
 
-COPY --from=source /out/mimeDecode.php /tmp/mimeDecode.php
+# The PEAR modules Maia loads, from the web-modules stage, with the lock file
+# they were installed from. /usr/share/maia/vendor is the first place Maia's
+# autoload.php looks for Composer's loader, as in the Dockerfile.
+COPY --from=web-modules /out/ /usr/share/maia/
 COPY --from=source /out/htmlpurifier/ /var/htmlpurifier/
 # Outside the web root: Apache aliases it to the URL path(s) chosen at start.
 COPY --from=source /src/php/ /var/www/maia/
 
 COPY web/config.php /var/www/maia/config.php
-# IMAP login client used by $auth_method = "imap", where PEAR's files are.
-COPY web/Net_IMAP.php /usr/local/share/pear/Net/IMAP.php
 COPY freebsd/web/httpd.conf /usr/local/etc/apache24/httpd.conf
 COPY freebsd/web/maia.env /usr/local/etc/apache24/envvars.d/maia.env
 COPY web/apache-maia.conf /usr/local/etc/apache24/maia.conf
@@ -570,7 +630,8 @@ COPY web/apache-maia-site.conf /usr/local/etc/apache24/maia-site.conf
 COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
-     web/maia-create-admin web/maia-mail-check web/maia-web-tls /usr/local/bin/
+     web/maia-create-admin web/maia-mail-check web/maia-web-tls web/maia-web-modules \
+     /usr/local/bin/
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
@@ -580,20 +641,17 @@ COPY web/maia-mail-check.php /usr/local/lib/maia/mail-check.php
 RUN set -eux; \
     chmod 0644 /usr/local/etc/apache24/httpd.conf /usr/local/etc/apache24/envvars.d/maia.env \
                /usr/local/etc/apache24/maia.conf /usr/local/etc/apache24/maia-site.conf \
-               /etc/php/maia.ini /usr/local/share/pear/Net/IMAP.php; \
+               /etc/php/maia.ini; \
     chmod 0755 /usr/local/bin/maia-web-entrypoint /usr/local/bin/maia-web-paths \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
-               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls; \
+               /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls \
+               /usr/local/bin/maia-web-modules; \
     for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
     done; \
     php -l /usr/share/maia/local/web/config.local.php; \
-    \
-    install -m 0644 /tmp/mimeDecode.php \
-        "$(php -r 'echo stream_resolve_include_path("Mail/mimeDecode.php");')"; \
-    rm /tmp/mimeDecode.php; \
     \
     cd /var/www/maia; \
     # phpinfo() would print the container environment, including the DB password.
@@ -632,7 +690,10 @@ RUN set -eux; \
     \
     # Fail the build now rather than at run time if something is missing.
     php -l config.php; \
-    php -r 'require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
+    # The modules are the lock file's, and every file Maia loads is found.
+    maia-web-modules | sed 's/^/package: /'; \
+    maia-web-modules >/dev/null; \
+    php -r 'require "/usr/share/maia/vendor/autoload.php"; require "Net/IMAP.php"; exit(class_exists("Net_IMAP") && extension_loaded("openssl") ? 0 : 1);'; \
     for mod in pdo_mysql pdo_pgsql mbstring bcmath gd iconv xml session ctype openssl; do \
         php -m | grep -qix "${mod}"; \
     done; \
@@ -686,6 +747,7 @@ RUN set -eux; \
         p5-Template-Toolkit p5-Data-UUID \
         p5-Text-CSV p5-perl-ldap \
         p5-Crypt-Blowfish \
+        p5-CryptX \
         p5-Encode-HanExtra; \
     pkg clean -ay; \
     rm -rf /var/db/pkg/repos; \
@@ -724,7 +786,7 @@ COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
 COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
-COPY perl/maia-db-init /usr/local/bin/maia-db-init
+COPY perl/maia-db-init perl/maia-db-check perl/maia-share /usr/local/bin/
 # A SpamAssassin plugin of this image's own, which loads Encode::HanExtra when
 # SpamAssassin starts: SpamAssassin does not load it by itself.
 COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
@@ -734,12 +796,20 @@ RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
                /usr/local/lib/maia/MaiaSAEncodings.pm /usr/local/etc/mail/spamassassin/maia-encodings.pre; \
     chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
-               /usr/local/lib/maia/maia-apply-script-fixes; \
+               /usr/local/bin/maia-db-check /usr/local/bin/maia-share /usr/local/lib/maia/maia-apply-script-fixes; \
     # This image's one change to upstream's scripts (described in the script).
     /usr/local/lib/maia/maia-apply-script-fixes /var/lib/maia/scripts; \
     perl -c /usr/local/sbin/maia-write-conf; \
     perl -c /usr/local/bin/maia-db-init; \
+    perl -c /usr/local/bin/maia-db-check; \
+    perl -c /usr/local/bin/maia-share; \
+    # The settings hosts share, sealed under a passphrase, open again
+    # (CryptX: AES-GCM, PBKDF2).
+    maia-share selftest; \
     command -v mariadb; command -v psql; \
+    # maia-db-check backs a database up with these before changing it.
+    command -v mariadb-dump; command -v pg_dump; \
+    perl -MIO::Compress::Gzip -e 1; \
     # The Perl side and the shell side agree on SpamAssassin's folder.
     [ "$(perl -I/usr/local/lib/maia -MMaiaDocker=spamassassin_etc -e 'print spamassassin_etc()')" \
         = "$(. /usr/local/lib/maia/platform.sh; echo "$MAIA_SPAMASSASSIN_ETC")" ]; \
@@ -747,7 +817,8 @@ RUN set -eux; \
     # LD_BIND_NOW, also if a compiled one lacks a function it calls.
     for m in DBI DBD::mysql DBD::Pg Mail::SpamAssassin Template Data::UUID Text::CSV \
              Net::LDAP::LDIF Crypt::Blowfish Net::SMTP POSIX Digest::MD5 Time::HiRes \
-             IO::Socket::SSL Authen::SASL Encode::HanExtra; do \
+             IO::Socket::SSL Authen::SASL Encode::HanExtra \
+             Crypt::AuthEnc::GCM Crypt::KeyDerivation Crypt::PRNG JSON::PP Compress::Zlib; do \
         LD_BIND_NOW=1 perl -M"$m" -e 1; \
     done; \
     perl -MDBD::mysql -e 'exit($DBD::mysql::VERSION eq $ARGV[0] ? 0 : 1)' "${DBD_MYSQL_VERSION}"; \
@@ -883,7 +954,7 @@ COPY scan/clamd.conf scan/freshclam.conf /usr/local/etc/
 COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch \
-     scan/maia-scan-dns-check /usr/local/bin/
+     scan/maia-scan-dns-check scan/maia-sa-update scan/maia-sa-clean /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
@@ -892,10 +963,21 @@ RUN set -eux; \
     chmod 0755 /usr/local/sbin/maiad /usr/local/sbin/maia-write-maiad-conf \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
                /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
-               /usr/local/bin/maia-scan-dns-check \
+               /usr/local/bin/maia-scan-dns-check /usr/local/bin/maia-sa-update /usr/local/bin/maia-sa-clean \
                /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /usr/local/etc/clamd.conf /usr/local/etc/freshclam.conf \
                "$sa_etc/clamav.cf" "$sa_etc/sanesecurity.cf" "$sa_etc/10_maia_pyzor.cf"; \
+    # SpamAssassin asks Pyzor and Razor about every message, as on Linux.
+    # FreeBSD's package leaves their plugins out of v310.pre unless it was
+    # built with them (its PYZOR and RAZOR options, off by default).
+    for plugin in Pyzor Razor2; do \
+        line="loadplugin Mail::SpamAssassin::Plugin::$plugin"; \
+        sed -i '' -e "s/^#[[:space:]]*$line\$/$line/" "$sa_etc/v310.pre"; \
+        grep -q "^$line\$" "$sa_etc/v310.pre" || echo "$line" >>"$sa_etc/v310.pre"; \
+    done; \
+    plugins=$(spamassassin --lint -D plugin 2>&1 || true); \
+    echo "$plugins" | grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Pyzor '; \
+    echo "$plugins" | grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Razor2 '; \
     chmod 0755 /usr/share/maia/selftest; chmod 0644 /usr/share/maia/selftest/*; \
     # freshclam tells clamd to reload through clamd.conf, which is here.
     sed -i '' 's|^NotifyClamd .*|NotifyClamd /usr/local/etc/clamd.conf|' /usr/local/etc/freshclam.conf; \
@@ -969,6 +1051,11 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-scan-probe; \
     perl -c /usr/local/bin/maia-scan-logwatch; \
     perl -c /usr/local/bin/maia-scan-dns-check; \
+    bash -n /usr/local/bin/maia-sa-update; \
+    perl -c /usr/local/bin/maia-sa-clean; \
+    # The example channel file is KAM's, and its key the one KAM publishes.
+    maia-sa-update --check /usr/share/maia/local/spamassassin/channel.d/KAM_channel.conf.example \
+        | grep -q 'kam.sa-channels.mcgrail.com, whose updates must be signed with key 21D97142272C9066FCAA792B4A156DA524C063D8$'; \
     bash -n /usr/local/bin/maia-scan-run; \
     # maiad compiles with every module it needs (it runs in taint mode, as
     # upstream ships it), and every library those load is complete.
