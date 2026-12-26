@@ -36,7 +36,7 @@ ARG FREEBSD_RELEASE=15.1
 # Maia's source, pinned to a commit: the same two values as in the
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=882c1de8323772a7fcc8dcc821673a7902532e5a
+ARG MAIA_REF=b1fb5774513135b2f17621cfe74e2ff4a5fd6de3
 
 # MariaDB's package series: 12.3, the current long-term release. The Linux
 # image has Debian's MariaDB, 11.8.
