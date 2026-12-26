@@ -205,9 +205,11 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   names the version, the rules released with it, the SHA-256 of both archives
   and where to download them. Maia's own installers read the same file, so a
   new release is one change there, and reaches the images with the next
-  `MAIA_REF`. The build stops if a download has another checksum, or if the
-  Maia source has no such file (it has since 25 December 2026). The images
-  keep a copy in `/usr/share/doc/spamassassin`.
+  `MAIA_REF`. A Maia source without that file, such as einheit's master or its
+  1.0.6 release, gets the release in this repository's copy,
+  `perl/spamassassin.pin`; CI checks that it is the same as the file in the
+  pinned source. The build stops if a download has another checksum. The
+  images keep the file they were built from in `/usr/share/doc/spamassassin`.
 - **Where it goes.** Where Debian's package puts it: programs in `/usr/bin`,
   settings in `/etc/spamassassin`, rules in `/usr/share/spamassassin`, rule
   updates in `/var/lib/spamassassin`. The Perl modules it needs are Debian's.

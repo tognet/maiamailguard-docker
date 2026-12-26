@@ -184,6 +184,14 @@ jobs:
           if [ "$MAIA_TESTS_STRICT" = 1 ] && { [ "${sevenzip:-0}" -lt 1 ] || [ "${bytea:-0}" -lt 1 ]; }; then
             echo "the Maia source is expected to have both"; exit 1
           fi
+          # perl/spamassassin.pin is for Maia sources without the file, and is
+          # to be the same as the pinned source's, which the image was built
+          # from. (Another source, named by hand, may be ahead of it.)
+          if [ -z "$MAIA_SOURCE" ]; then
+            docker run --rm --entrypoint cat maia-scan:ci /usr/share/doc/spamassassin/spamassassin.pin | diff -u perl/spamassassin.pin - \
+              || { echo "perl/spamassassin.pin differs from files/spamassassin.pin in the pinned Maia source: copy that one here"; exit 1; }
+            echo "perl/spamassassin.pin is the pinned source's"
+          fi
 
       - name: Image sizes
         run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
