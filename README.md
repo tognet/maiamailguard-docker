@@ -2021,6 +2021,7 @@ Build arguments:
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
 | `CLAMAV_VERSION`, `CLAMAV_SHA256` | `1.5.5` and its checksum | Linux only: the ClamAV release built into `maia-scan`, and the SHA-256 of its source archive; see [ClamAV](ARCHITECTURE.md#clamav) |
+| `SPAMASSASSIN_VERSION`, `SPAMASSASSIN_SHA256`, `SPAMASSASSIN_RULES`, `SPAMASSASSIN_RULES_SHA256` | `4.0.3`, its rules `4.0.3.r1941940`, and their checksums | Linux only: the SpamAssassin release in `maia-scan` and `maia-cron`, and the rules that come with it; see [SpamAssassin](ARCHITECTURE.md#spamassassin) |
 | `MAIA_FREEBSD_PKG_MIRROR` | empty: `pkg.FreeBSD.org` | FreeBSD only: the package mirror, as a host name; see [On FreeBSD](#on-freebsd) |
 | `MAIA_FREEBSD_RELEASE` | `15.1`; `maia-setup` sets the host's | FreeBSD only: the release the images are of, no newer than the host's; see [On FreeBSD](#on-freebsd) |
 
@@ -2032,6 +2033,9 @@ What a build of your own can change:
   [a fork or another commit](#building-from-a-fork-or-another-commit).
 - **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
   [RAR archives](ARCHITECTURE.md#rar-archives).
+- **SpamAssassin** on Linux is installed from its own release archive, at the
+  release named in the `Dockerfile`, which the build fetches from Apache's
+  servers. See [SpamAssassin](ARCHITECTURE.md#spamassassin).
 - **ClamAV** on Linux is built from ClamAV's release source, at the release
   named in the `Dockerfile`; that build fetches a Rust compiler from
   `static.rust-lang.org`. See [ClamAV](ARCHITECTURE.md#clamav).
@@ -2387,6 +2391,9 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
+- SpamAssassin's version: on Linux the one the `Dockerfile` names, in the
+  filter and in `maia-cron`; and a message that is HTML alone, whose text and
+  links rules must see;
 - SpamAssassin update channels of your own, served by the test itself with
   throwaway keys: a channel's update installed and its rule firing, an
   update signed with another key refused, a channel that cannot be reached

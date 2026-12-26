@@ -194,6 +194,35 @@ container.
   Pyzor and DCC are described under
   [SpamAssassin: your own rules](README.md#spamassassin-your-own-rules).
 
+### SpamAssassin
+
+On Linux, SpamAssassin comes from its own release archive, not from Debian:
+Debian 13 stays on 4.0.1, without the security fixes of 4.0.3. FreeBSD's
+package is current, and `Containerfile.freebsd` uses it. The filter and
+`maia-cron` have the same one, from the stage both are built on.
+
+- **Which release.** `SPAMASSASSIN_VERSION` and `SPAMASSASSIN_RULES` at the top
+  of the `Dockerfile`, each with the SHA-256 of its archive, both from the
+  release's announcement. The build stops if a download has another checksum.
+  A new release is a change of those four lines.
+- **Where it goes.** Where Debian's package puts it: programs in `/usr/bin`,
+  settings in `/etc/spamassassin`, rules in `/usr/share/spamassassin`, rule
+  updates in `/var/lib/spamassassin`. The Perl modules it needs are Debian's.
+- **What is left out.** `spamd` and `spamc`, as `maiad` runs SpamAssassin
+  itself, and `sa-compile`. So is `65_debian.cf`, a file of Debian's own:
+  among its rules, one took 5 points off any message with the headers of a
+  cron job's mail, which anyone can write. A copy of it in
+  `/opt/maia/spamassassin` is used like any rule file of yours.
+- **After a change of version** the filter scores with the rules in the image
+  until its first rule update, minutes after the start: updates are kept in a
+  folder per version, in the rules volume. The rules of
+  [your channels](README.md#update-channels-kam-and-others) follow in the same
+  update. Bayes and sender reputation are in the database and stay.
+- **Attachments and ARC.** 4.0.3 also looks at the text and links in scripts,
+  SVG pictures and calendar invitations, and checks ARC signatures, as its
+  `v403.pre` has it. Reading pictures (OCR), PDF files and archives is off
+  there: it needs programs the image does not have.
+
 ### ClamAV
 
 On Linux the mail filter's ClamAV is built from ClamAV's own release source,
