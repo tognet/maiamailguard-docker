@@ -281,7 +281,9 @@ types_dir=$(mktemp -d)
 : >"$types_dir/main.cf"
 lookup_types=$(postconf -c "$types_dir" -m)
 rm -rf "$types_dir"
-if ! printf '%s\n' "$lookup_types" | grep -qx "$map_type"; then
+# (not through a pipe: grep -q stops at the line it looks for, and with
+# pipefail a printf that still had lines to write made this "not found")
+if ! grep -qx "$map_type" <<<"$lookup_types"; then
     # The FreeBSD image is built for one kind of database (MAIA_DB_TYPE when
     # it was built) and says which.
     if [ -r /usr/share/maia/mx-db-type ]; then
