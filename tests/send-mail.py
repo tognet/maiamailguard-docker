@@ -35,16 +35,28 @@ Prints the answer as "answer: CODE text", CODE being the server's reply code
 (250 when the message was accepted). Exits non-zero only if the server could
 not be talked to at all; a refused message is an answer, not an error.
 
+When nothing listens on the port, or the connection drops and then nothing
+listens, the server is being started again: a maia-scan container restarts
+maiad every night, at a time it picks between 02:00 and 05:00 UTC, and when
+its rules change. The message is then sent once more as soon as the
+port takes connections again (for up to --restart-wait seconds), and a line
+saying so goes to standard error and to /tmp/send-mail-notes, which
+tests/run.sh lists with its result. A server that takes the connection and
+hangs up is not tried again: that is how maiad turns away a host it does not
+serve.
+
 Python standard library only.
 """
 import argparse
 import base64
 import lzma
 import smtplib
+import socket
 import ssl
 import sys
 import time
 from email.message import EmailMessage
+from email.parser import BytesHeaderParser
 from email.utils import formatdate, make_msgid
 
 # Both test strings are split so that this file itself does not look like spam
@@ -85,6 +97,8 @@ def main():
                         help="try again this many times while the server answers 4xx")
     parser.add_argument("--xforward", metavar="ATTRIBUTES", default=None,
                         help="send XFORWARD with these attributes before the message")
+    parser.add_argument("--restart-wait", type=int, default=180, metavar="SECONDS",
+                        help="how long to wait for a server that is being started again (0: not at all)")
     args = parser.parse_args()
     # --to takes one address, or several separated by commas.
     recipients = [address.strip() for address in args.to.split(",") if address.strip()]
@@ -167,8 +181,48 @@ def main():
             text = text.decode("utf-8", "replace")
         return code, " ".join(str(text).split())
 
-    try:
+    def listening():
+        """Whether the port takes a connection now."""
+        try:
+            socket.create_connection((args.host, port), timeout=5).close()
+            return True
+        except OSError:
+            return False
+
+    def after_restart(error):
+        """The server was not there (error): wait for it to listen again and send once more."""
+        started = time.monotonic()
+        while time.monotonic() - started < args.restart_wait:
+            time.sleep(2)
+            if listening():
+                break
+        else:
+            raise error
+        waited = round(time.monotonic() - started)
         code, text = attempt()
+        subject = BytesHeaderParser().parsebytes(payload).get("Subject", "")
+        note = (f"{time.strftime('%H:%M:%S', time.gmtime())} {args.host}:{port}, \"{subject}\": {error}; "
+                f"it took connections again after {waited} s, and the message was sent once more: {code} {text}")
+        print(f"note - {note}", file=sys.stderr)
+        try:
+            with open("/tmp/send-mail-notes", "a", encoding="utf-8") as notes:
+                notes.write(note + "\n")
+        except OSError:
+            pass
+        return code, text
+
+    try:
+        try:
+            code, text = attempt()
+        except ConnectionRefusedError as error:
+            # Nothing listens: the server is being started again.
+            code, text = after_restart(error)
+        except (ConnectionResetError, smtplib.SMTPServerDisconnected) as error:
+            # Hung up. If it still listens, that was its answer; if not, it
+            # went away while it had the message.
+            if listening():
+                raise
+            code, text = after_restart(error)
         for _ in range(args.retries):
             if not 400 <= code < 500:
                 break

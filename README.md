@@ -1,10 +1,10 @@
 # maiamailguard-docker
 
-[Maia Mailguard 1.05](https://github.com/einheit/maia_mailguard_1.05) in
+[Maia Mailguard 1.0.6](https://github.com/einheit/maia_mailguard) in
 containers: a mail server that filters spam and viruses in front of your own,
 with a quarantine and a web interface where people look after their own mail.
 The source is the actively maintained einheit fork. For now the images are
-built from a branch of [tognet/maia_mailguard_1.05](https://github.com/tognet/maia_mailguard_1.05)
+built from a branch of [tognet/maia_mailguard](https://github.com/tognet/maia_mailguard)
 that carries fixes on their way into it; see
 [Building from a fork or another commit](#building-from-a-fork-or-another-commit).
 
@@ -86,7 +86,7 @@ that each person can look through in the web interface.
 - **A Linux server** with `git` and 4 GB of memory or more: the virus
   scanner alone holds about 1 GB. It needs Docker with its Compose plugin,
   which `maia-setup` offers to install, or to show you how: see
-  [Docker on Linux](#docker-on-linux). Or a FreeBSD 15.1 server with Podman,
+  [Docker on Linux](#docker-on-linux). Or a FreeBSD 15.1 or 15.2 server with Podman,
   which `maia-setup` offers to set up the same way: see
   [On FreeBSD](#on-freebsd).
 - **Port 25** of that server reachable from the Internet, and a name for it
@@ -131,8 +131,10 @@ signatures. `docker compose ps` shows when all five containers are healthy.
    viruses go to the quarantine, spam from a score of 5.
    [Filtering from the first message](#filtering-from-the-first-message) has
    the values and where to change them.
-3. **Point your domain's MX record** at this server. Mail now comes in here,
-   and what passes the filter is delivered to your mail server.
+3. **DNS.** The name you gave for this mail server needs an A record (and
+   AAAA, if you use IPv6) for this host's public address, if it has none
+   yet. Then point your domain's MX record at that name. Mail now comes in
+   here, and what passes the filter is delivered to your mail server.
 
 To watch mail arrive: `docker compose logs -f maia-mx maia-scan`.
 
@@ -228,7 +230,9 @@ a small network of their own:
 
 4. In the proxy, the destination is **`http://maia-web:80`**. Set
    `MAIA_BASE_URL` in `.env` to the public address, for example
-   `https://mailcp.example.com/maia`.
+   `https://mailcp.example.com/maia`. Its path is the one `maia-web` serves
+   (`MAIA_URL_PATH`): `maia-setup` sets that from the address, and says so if
+   the two differ.
 
 `maia-web` recognizes the proxy's `X-Forwarded-Proto: https` header, so its
 links and redirects come out as https.
@@ -334,6 +338,124 @@ docker compose restart maia-scan maia-cron
   when asked through the big public resolvers, and then quietly add nothing.
   `maia-setup` asks for one; see
   [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists).
+- **More rule updates,** such as KAM's, from update channels besides
+  SpamAssassin's own; see
+  [Update channels: KAM and others](#update-channels-kam-and-others).
+- **Files from an earlier installation** are made ready by `maia-sa-clean`;
+  see [Files from an earlier installation](#files-from-an-earlier-installation).
+
+#### Files from an earlier installation
+
+SpamAssassin files from an older installation can rarely be copied in as
+they are: they name the old host's database and tool paths, load
+SpamAssassin's own `.pre` files in old versions, and score rules that no
+longer exist. `maia-sa-clean`, in the `maia-scan` image, makes copies ready
+for these images. Put the old files in a folder of their own on the host,
+then:
+
+```sh
+docker compose run --rm --no-deps -v /root/old-spamassassin:/old \
+    maia-scan maia-sa-clean /old
+```
+
+It writes cleaned copies to `/root/old-spamassassin/cleaned`, with
+`REPORT.txt`, which says line by line what it changed or left out and why.
+It changes nothing in the old folder, and never writes to
+`/opt/maia/spamassassin`: look the copies over, then put the ones you want
+there and restart `maia-scan` and `maia-cron`.
+
+- **Left out:** where Bayes data and sender reputation were kept (the
+  images keep both in the Maia database), the paths of DCC, Pyzor and
+  Razor, and SpamAssassin's own `.pre` files (`init.pre`, `v310.pre` and so
+  on; the image has their current versions). Plugins those loaded that the
+  filter does not are named.
+- **Turned into settings for `.env`:** the names the data was kept under
+  (`MAIA_BAYES_USER`, `MAIA_TXREP_USER`) and `dns_server` lines
+  (`MAIA_DNS_RESOLVERS`).
+- **A rule file SpamAssassin has itself now,** such as an old copy of the
+  Mailspike or DNSWL rules, is left out. Scores of yours in it that differ
+  from SpamAssassin's go to `local.cf`. A copy of KAM's rules comes with
+  advice to use KAM's channel instead.
+- **Changed:** settings SpamAssassin calls deprecated that keep their value
+  under the new name (`pyzor_max` to `pyzor_count_min`), and rules
+  SpamAssassin 4 renamed (`USER_IN_WHITELIST` to `USER_IN_WELCOMELIST`).
+  Other deprecations are listed, for you to change.
+- **Left out after a lint with the filter's own plugins:** lines SpamAssassin
+  cannot read, and scores and descriptions of rules that do not exist,
+  except inside `if` and `ifplugin`.
+- A plugin of your own (`.pm`) comes along, with its path in `loadplugin`
+  made the image's.
+
+It ends with 0 when SpamAssassin reads the result without a complaint, and
+2 when it still has some; the report lists them.
+
+#### Update channels: KAM and others
+
+`maia-scan` fetches SpamAssassin's rule updates at its start and every
+`MAIA_SA_UPDATE_HOURS` (24). Besides SpamAssassin's own channel it fetches
+every channel with a file in `/opt/maia/spamassassin/channel.d`. Rule
+publishers give these files out for Red Hat's `channel.d`; each names the
+channel and holds the key its updates are signed with. A new channel takes
+effect at the next start (`docker compose restart maia-scan`) or update check.
+
+**KAM's channel** is there already, switched off:
+`channel.d/KAM_channel.conf.example` is the file KAM publishes at
+<https://mcgrail.com/downloads/KAM_channel.conf>, unchanged. To turn it on,
+take `.example` off its name:
+
+```sh
+mv /opt/maia/spamassassin/channel.d/KAM_channel.conf.example \
+   /opt/maia/spamassassin/channel.d/KAM_channel.conf
+docker compose restart maia-scan
+docker compose logs maia-scan | grep -i 'channel'
+```
+
+The log says `new rules from channel kam.sa-channels.mcgrail.com`. Its key
+is the one KAM publishes on
+<https://mcgrail.com/template/kam.cf_channel>, fingerprint
+`21D9 7142 272C 9066 FCAA 792B 4A15 6DA5 24C0 63D8`; the image's build
+checks that.
+
+If you copied `KAM.cf` into `/opt/maia/spamassassin` by hand before, take it
+out. Your files there are read after the channel's, so an old copy would
+win over the current rules wherever both define one. The log warns about
+any file of yours with the name of one a channel brings.
+
+**Another channel:** put its file in `channel.d`, under a name ending in
+`.conf`. To see what a file holds before turning it on:
+
+```sh
+docker compose exec maia-scan maia-sa-update --check /etc/maia/spamassassin/channel.d/NAME.conf
+```
+
+How the channels are handled:
+
+- **The file is read, never run.** Only `CHANNELURL=`, `KEYID=` and the key
+  block are taken from it. The key must be the one `KEYID` names; it goes
+  into a keyring of the channel's own, and only that key may sign the
+  channel's updates. Nothing is downloaded to get it.
+- **Each channel is fetched separately.** One that fails stops neither the
+  others nor the filter; the log names it and says why, and its rules stay
+  as they were. `sa-update` checks every update's signature, and has
+  SpamAssassin read it, before installing it.
+- **They wait for SpamAssassin's own rules.** Once
+  `/var/lib/spamassassin/VERSION` exists, SpamAssassin reads its rules from
+  there and nowhere else. So the channels are fetched only after
+  SpamAssassin's own update has arrived there; otherwise a channel's rules
+  would replace all of SpamAssassin's.
+- **Taking a channel's file away removes its rules** at the next check.
+- **When rules change**, maiad starts again to load them, as it does for
+  SpamAssassin's own updates.
+- **`MAIA_SA_UPDATE=0` turns off every update,** the channels' included.
+
+To run the updates now, without waiting for the next check:
+
+```sh
+docker compose exec maia-scan maia-sa-update
+```
+
+maiad loads rules that arrive this way at its next start
+(`docker compose restart maia-scan`).
 
 ### Updating
 
@@ -367,7 +489,9 @@ fetches both by itself, every day.
 
 `docker compose ps` shows each container's state. All five should say
 "healthy". The filter says "unhealthy" while its mail filter fails or does not
-answer, and restarts that part by itself; see "Watching maiad" under
+answer, and restarts that part by itself. It also says "unhealthy" while it
+cannot reach the database, and names it; a restart would not help there, so
+none is made. See "Watching maiad" under
 [The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
 
 Each container writes its log to Docker, and `docker compose logs` shows it:
@@ -612,10 +736,13 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
 [`maia-setup`](maia-setup) is a shell script that runs on the host itself,
 with nothing but the standard tools every Linux has.
 
-- **What it asks.** First what runs on this host: everything, or everything
-  but the database beside a database server you already have, or a choice of
-  parts for one host of several. Then only what that layout needs.
-  It makes up the database password itself.
+- **What it asks.** On a host with no Maia yet, first how it begins: a new
+  Maia; taking over from an earlier Maia (before 1.0.6) by using its
+  database; or joining a Maia of these containers that already works (see
+  [Adding a host](#adding-a-host)). Then what runs on this host: everything,
+  or everything but the database beside a database server you already have,
+  or a choice of parts for one host of several. Then only what that layout
+  needs. It makes up the database password itself.
 - **Menus or plain text.** With `whiptail` installed (it is on Debian and
   Ubuntu) the questions come as menus; otherwise, or with `--plain`, as plain
   text, and the tool names the package that would bring the menus. On
@@ -644,6 +771,21 @@ with nothing but the standard tools every Linux has.
   root, it also offers to prepare the host: Docker on Linux (see
   [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
   [On FreeBSD](#on-freebsd)).
+- **From an earlier installation.** `--from DIR` reads the old installation's
+  `maiad.conf`, `maia.conf` and `config.php` (copies of them, in `DIR`), and
+  offers what they say as the answers; the settings the site changed go to
+  your own files. See
+  [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
+- **Hosts that share their settings.** `--share`, on the host that runs
+  `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
+  host, takes them from there, and `--sync` later takes what changed.
+  `--share --to FILE` and `--join --from-file FILE` do the same through a
+  file. See [Adding a host](#adding-a-host).
+- **A database on another server.** It asks whether Maia already uses it,
+  which decides the next steps it prints. One in use is looked at before
+  the start, and an upgrade of its layout or a move of SpamAssassin's data
+  to one name may be offered; see
+  [Moving an existing Maia in](#moving-an-existing-maia-in).
 - **Where `.env` goes.** Into `/opt/maia`, with a link to it in the checkout;
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
@@ -680,7 +822,9 @@ too. Each container is given its own part of the folder:
 │   └── newuser.tpl            the mail a new account receives
 ├── spamassassin/            maia-scan and maia-cron
 │   ├── local.cf               SpamAssassin settings of your own, with examples
-│   └── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
+│   ├── *.cf, *.pre, *.pm      rule sets and plugins of your own, if you have any
+│   └── channel.d/             SpamAssassin update channels besides its own;
+│       └── KAM_channel.conf.example   KAM's, switched off
 ├── keys/                    maia-scan, maia-cron and maia-web, read-only
 │   └── blowfish.key           the key for mail stored encrypted, if you want that
 ├── web/                     maia-web
@@ -776,6 +920,18 @@ added your mail domain (`MAIA_MAIL_DOMAIN`); every further one is added here.
    The square brackets mean "this host itself", without looking up its MX
    record. Without a port, 25 is used.
 
+   `maia-mx` reads the Transport as Postfix's `TRANSPORT:NEXTHOP`. A value it
+   cannot use, such as a host name by itself, leaves the domain's mail
+   undeliverable, and its recipients are refused with "mail transport
+   unavailable". An older Maia database can hold such values unnoticed, when
+   its mail server had transport maps of its own. `maia-mx` checks every
+   Transport when it starts and names any it cannot use in its log; to check
+   again after a change:
+
+   ```sh
+   docker compose exec maia-mx maia-mx-transports
+   ```
+
 Steps 3 to 5 can be skipped for domains that all go to one server: a domain
 without a Transport is delivered to `MAIA_DELIVER_HOST` and `MAIA_DELIVER_PORT`
 from `.env`.
@@ -818,6 +974,44 @@ that a new installation filters without a visit to the settings:
   later update.
 - **To start as upstream does,** with no domain and nothing filtered until you
   say so, put `MAIA_START_FILTERING=0` into `.env` before the first start.
+
+### Message size
+
+Three limits decide the largest message Maia takes, and they should agree:
+
+- **The mail server**, `maia-mx`: `MAIA_MESSAGE_SIZE_LIMIT` in `.env`,
+  `25M` unless set. It refuses a larger message at the door.
+- **maiad**: Message size limit in Maia's System Configuration
+  (`maia_config.size_limit`), 25 MB in a new database. A database from an
+  earlier installation keeps its own value. Oversize policy, on the same
+  page, says what becomes of a larger message: bounced, or passed on
+  unscanned.
+- **MariaDB or MySQL**: maiad keeps a quarantined message whole, in one row,
+  and takes none larger than the server's `max_allowed_packet` less 1024
+  bytes. `maia-database` has it at 64 MB (`MAIA_DB_MAX_PACKET`); MariaDB's
+  own default is 16 MB. On a server of your own, set it under `[mysqld]`:
+
+  ```ini
+  [mysqld]
+  max_allowed_packet = 64M
+  ```
+
+  PostgreSQL has no such limit.
+
+On a database Maia uses already, `maia-setup` compares them before it starts
+Maia: a mail server whose limit was left at its default takes what maiad
+takes, one you set is kept with the difference named, and a
+`max_allowed_packet` below maiad's limit is named in the next steps (see
+[Moving an existing Maia in](#moving-an-existing-maia-in)). Maia's own check
+says the same about the database server:
+
+```sh
+docker compose exec -u maia maia-scan /var/lib/maia/scripts/configtest.pl
+```
+
+Its Message size limit row says OK, or what to set. While maiad scans a large
+message, its process takes many times the message's size in memory, some
+225 MB for 16 MB; count that in `MAIA_SCAN_MEMORY` before raising the limits.
 
 ### DNS resolvers for the blocklists
 
@@ -1023,7 +1217,7 @@ and go on without it.
 - rspamd comes from rspamd's own Debian repository, whose packages follow
   its releases; Valkey from Debian's.
 
-[docs/rspamd-compare.txt](https://github.com/tognet/maia_mailguard_1.05/blob/rspamd/docs/rspamd-compare.txt)
+[docs/rspamd-compare.txt](https://github.com/tognet/maia_mailguard/blob/rspamd/docs/rspamd-compare.txt)
 in the Maia source has the details of both log lines.
 
 ### Storing mail encrypted
@@ -1098,7 +1292,7 @@ Maia sends two kinds of mail, by two different routes.
 | `MAIA_SMTP_TLS_VERIFY` | `1` | `0` accepts any certificate |
 | `MAIA_SMTP_CA_FILE` | | Certificate authority file, for a private one |
 | `MAIA_SMTP_TLS_PEER_NAME` | | Name expected in the certificate, if not the host name |
-| `MAIA_SMTP_HELO` | | Name Maia introduces itself with |
+| `MAIA_SMTP_HELO` | the container's host name | Name Maia introduces itself with (`localhost.localdomain` with a Maia source older than 1.0.6, or where the host name has no domain) |
 | `MAIA_SMTP_TIMEOUT` | `30` | Seconds |
 
 With `starttls`, mail is never sent unencrypted: if the server does not offer
@@ -1172,12 +1366,22 @@ without a reverse proxy.
 | `imap` | with your mail server, over IMAP: people use their e-mail address and mailbox password. What `maia-setup` proposes and `.env.example` uses |
 | `pop3` | with your mail server, over POP3 |
 | `internal` | against passwords Maia keeps itself, and mails to each new account |
-| others | LDAP, an SQL table, Exchange: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist` |
+| others | LDAP, an SQL table: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist`. Microsoft Exchange Server: `imap` |
 
 With `imap` and `pop3`, anyone whose login the mail server accepts can log in,
 and Maia creates their account at that first login. The first account to log
 in at `login.php?super=register` becomes the administrator, as upstream
 describes.
+
+Over IMAP, the password goes to the mail server encrypted whenever the server
+offers that: with `MAIA_IMAP_HOST=ssl://host` from the first byte, and with a
+plain host name through STARTTLS, with the server's certificate checked. A
+server that offers no STARTTLS gets the password as it is, as Maia has always
+done with PEAR's Net_IMAP. That is meant for a mail server on the same host
+or a network of your own. Where the connection crosses a network you do not
+control, use `ssl://host`, or set `MAIA_IMAP_ALLOW_PLAINTEXT=0`, which
+refuses to log in at a server without STARTTLS: someone in the path could
+otherwise hide the server's offer of STARTTLS and read the password.
 
 Where Maia keeps passwords of its own (`MAIA_AUTH_METHOD=internal`),
 `maia-create-admin`, in the maia-web image, creates the first administrator
@@ -1251,7 +1455,160 @@ Rules for several hosts:
   every digest twice. `maia-web` and `maia-mx` plus `maia-scan` can run on as
   many hosts as you like.
 
+#### Adding a host
+
+A Maia that runs already can take on more hosts: one more mail server and
+filter for a second MX record, a filter for mail servers elsewhere, or a web
+interface. A new host takes the settings and your own files from the others,
+through Maia's database, so that it filters as they do. Or, without the
+database, from a file (see [Through a file](#through-a-file) below).
+
+**On the host that runs `maia-cron`,** switch it on once:
+
+```sh
+./maia-setup --share
+```
+
+- **A passphrase.** It makes one up (24 letters and digits, in groups of
+  four), or takes one of yours of 12 characters or more. It shows it once,
+  and keeps it for root only in `/opt/maia/keys/maia-share.conf`. Run again,
+  `--share` keeps it or sets a new one.
+- **What is shared:** `.env`'s settings, but not the database connection
+  (each host is asked for it) nor what belongs to one host (its name and
+  addresses, listening ports, the filter its mail server uses, memory and
+  process count, `MAIA_DIR`); and
+  your files in `/opt/maia`: `spamassassin/`, `templates/`, `scan/`, `web/`,
+  `mx/`, and the key of mail stored encrypted (`MAIA_KEY_FILE`). Not
+  `cron/` (one host runs `maia-cron`), nor the TLS certificate in `tls/`.
+- **Where:** in the table `maia_docker_shared` of Maia's database, a row
+  (and one for the list of hosts), encrypted under the passphrase (AES-256-GCM, with a key PBKDF2 makes from
+  it). Maia itself never reads that table. A row changed by anyone without
+  the passphrase does not open. Anyone with both the database and the
+  passphrase can read it, the mail key with it.
+- **Kept current by `maia-cron`,** which publishes what changed at its start
+  and each night at 03:17. `--share` adds
+  [`compose.share.yaml`](compose.share.yaml) to `COMPOSE_FILE`, which gives
+  `maia-cron` the other parts' folders to read. Until `--share` has run,
+  nothing is published and nothing changes.
+- **A database account that may not make tables:** `--share` shows the
+  `CREATE TABLE` and `GRANT` to run once as the database's administrator;
+  `maia-share sql` in `maia-cron` prints them too.
+- **Maia's own database container on that host:** the hosts that join reach
+  it there, so `--share` asks for the host's address for the others
+  (`MAIA_INTERNAL_ADDRESS`; with `--yes`, given as
+  `MAIA_INTERNAL_ADDRESS=10.0.0.1`) and publishes the database's port 3306
+  on it, with [`compose.multihost.yaml`](compose.multihost.yaml), and the
+  filter's and mail server's ports where they run there too (those refuse
+  all but `MAIA_TRUSTED_HOSTS`). It starts the containers again for that
+  (not with `--no-up`). Let only your server subnets through to these ports
+  in a firewall ([Ports: public and internal](#ports-public-and-internal)).
+  Left empty, nothing is published, and `--share` says how to do it later.
+- **The list of hosts** comes last: each host, what it is (shares, joined,
+  shared before), its parts and address, and when it was last heard from.
+  It is kept beside what is shared, under the same passphrase. A new
+  passphrase keeps it.
+
+**On the new host,** run `./maia-setup` and choose "Join a Maia of these
+containers that already works", or `./maia-setup --join`:
+
+- **What runs there:** a mail server and filter (the default), a filter, a
+  mail server, a web interface, or a choice of these. Never the database or
+  the maintenance scripts: those stay where they are.
+- **The database:** its kind, server, name, account and password, as the
+  other hosts reach it; and the **passphrase**. To fetch what is shared, it
+  builds the image of the filter (or of `maia-cron`, for a host without a
+  filter) and runs `maia-share` in it; a wrong passphrase is asked again.
+  With nothing shared yet, it says to run `--share` first.
+- **The answers** then start from what is shared, and the settings it does
+  not ask about go into `.env` as they are. Only this host's own are new:
+  its mail server's name, its address for the other hosts, and the like.
+- **Nothing shared in the database?** Look again once `--share` has run, or
+  read a file of `--share --to` instead ([Through a file](#through-a-file)).
+- **Your files** for the parts that run there go into `/opt/maia`. A file of
+  yours that is there already and differs stays; the shared one goes beside
+  it, as `.shared`. The passphrase is kept in
+  `/opt/maia/keys/maia-share.conf`, for root only.
+- **The other hosts' addresses,** from the list of hosts, are offered as
+  `MAIA_TRUSTED_HOSTS` (where a filter or mail server runs on the new host),
+  and the new host goes into the list.
+- **The next steps** name what the others need of the new host: the database
+  server letting it in, its address in `MAIA_TRUSTED_HOSTS` on the other
+  hosts (named) whose filter or mail server works with it, an MX record, and
+  the mail server mail goes on to taking mail from it.
+
+`--passphrase-file FILE` gives the passphrase without asking, for `--yes`:
+
+```sh
+./maia-setup --yes --join --passphrase-file /root/maia-passphrase \
+    MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=... \
+    MAIA_MX_HOSTNAME=mx2.example.com MAIA_INTERNAL_ADDRESS=10.0.0.3
+```
+
+**Later, on a host that joined,** take what changed on the host that shares:
+
+```sh
+./maia-setup --sync
+```
+
+It fetches what is shared again, with the passphrase the host keeps, and
+shows how it differs from this host: each setting (passwords not shown) and
+each file (as `diff -u`; the mail key only by name), the files only this
+host has (left as they are), and the list of hosts. Then take all of it,
+choose one by one (the settings together, each file apart), or change
+nothing. What it replaces goes first into
+`/opt/maia/backups/sync-DATE/` (for root only), and the containers
+concerned start again: `up -d` for settings, a restart of the filter, web
+interface or mail server for their files. `--sync --print` only shows the
+differences; `--sync --yes` takes all of it. When the passphrase no longer
+opens it (a new one was set with `--share`), it asks for the new one and
+keeps it (`--passphrase-file FILE` with `--yes`).
+
+To stop sharing, remove `/opt/maia/keys/maia-share.conf` on the host that
+runs `maia-cron`, and the rows (`DELETE FROM maia_docker_shared`) if you
+like. `maia-share hosts` in a container there shows the list of hosts, and
+`maia-share forget NAME` takes a host out of it.
+
+##### Through a file
+
+The same can go from host to host as a file instead, for a site that would
+rather not keep it in the database, or whose database account may not make
+the table. On the host that runs `maia-cron`:
+
+```sh
+./maia-setup --share --to /root/site.maia
+```
+
+It writes what `--share` would publish to that file (for root only), sealed
+the same way, and changes nothing else: sharing through the database stays
+as it was. With sharing on, it uses the passphrase kept; otherwise it makes
+one up (or takes one of yours, or `--passphrase-file`), shows it, and does
+not keep it. The file holds the mail key: keep it as you keep the key, and
+delete it once the host has joined.
+
+Copy the file to the new host, and there:
+
+```sh
+./maia-setup --join --from-file site.maia
+```
+
+It asks for the database and the passphrase as above, but reads what is
+shared from the file. There is no list of hosts then. Later, a newer file
+from `--share --to` is taken with `./maia-setup --sync --from-file FILE`.
+Maia's own database container is reached by other hosts only once its port
+is published, which `--share` does.
+
 ### A database server of your own
+
+With the database on another server, `maia-setup` asks whether Maia already
+uses it, as when you move an existing Maia into these containers or add a
+host to one. The answer changes what it says comes next. **In use:** you log
+in as before, and the administrators, domains and their filtering are as the
+database has them. Check that `maia-mx` can use each domain's Transport (see
+[More domains, and where a domain's mail goes](#more-domains-and-where-a-domains-mail-goes)).
+**New:** prepare it with `maia-db-init` (below), then become the
+administrator as in [First steps](#first-steps). Without questions,
+`--database-in-use` and `--database-new` give the answer; with `--yes`
+alone, the database is taken to be in use.
 
 `maia-db-init`, in the maia-cron image, prepares a database on a server you
 run yourself (MariaDB, MySQL or PostgreSQL). `maia-database` runs the same
@@ -1281,6 +1638,127 @@ changed later under System Configuration in the web interface.
 | `MAIA_MAIL_DOMAIN` | Added as the first domain. Without it no domain is added |
 | `MAIA_START_FILTERING` | `0` adds no domain and leaves upstream's default policy, which lets everything through |
 
+#### The settings of an earlier installation
+
+`maia-setup --from DIR` takes them over from the configuration files of an
+earlier Maia, from 1.0.4 on. Copy these from the old host into one folder
+on this one:
+
+- `maiad.conf` (Maia 1.0 called it `amavisd.conf`), from the host that ran
+  the filter;
+- `maia.conf`, from the host that ran the maintenance scripts;
+- the web interface's `config.php`;
+- the key of the mail it stored encrypted, if it did, under the name
+  `maiad.conf` gives it (`blowfish.key`, say).
+
+Whatever of these the folder has is enough; then:
+
+```sh
+./maia-setup --from /root/old-maia
+```
+
+The files are read as text, on this host, before anything else; nothing in
+them is run, and they are not changed.
+
+- **Answers.** The database (any of the three files' ways of naming it, the
+  PEAR DB string of Maia before 1.05 too), the mail domain and the mail
+  server's name, the filter's process count, the web interface's address,
+  how people log in and the IMAP server, the login name and the time zone
+  become the answers offered, ahead of those of a current `.env`. The command
+  line still comes first. A database or mail server the old host reached as
+  `localhost` is asked for, and so are values left as Maia's templates had
+  them, such as `yourdomain.tld`.
+- **Lines for `.env`.** Settings of the old files that these images take
+  from `.env` without asking are added to it, for the parts on this host:
+  `MAIA_LOCAL_DOMAINS`, `MAIA_PER_USER_BAYES`, `MAIA_DEFAULT_LANGUAGE`,
+  `MAIA_SESSION_TIMEOUT`, `MAIA_ROUTING_DOMAIN`, the POP3 server. With the
+  key in the folder, it is copied to `/opt/maia/keys`, for root only, and
+  `MAIA_KEY_FILE` names it (see [Storing mail encrypted](#storing-mail-encrypted)).
+- **Your own files.** What the site changed from Maia's own values goes into
+  your files for the parts on this host: `scan/maiad.local.conf`,
+  `cron/maia.local.conf` and `web/config.local.php`, after the comments of
+  the starter file, as the old file had it. A file of yours that already sets
+  something is not changed: the old settings go beside it, as
+  `maiad.local.conf.from-earlier` and the like, to copy over by hand.
+- **Left out,** each with its reason: values that are Maia's own, in any
+  version's templates (`setup/maia-defaults.txt` lists them), so that the
+  new version's defaults apply; what the images set themselves (the old
+  host's paths and account, logging, the virus scanner, where `maiad`
+  listened and sent mail on); settings the new `maiad` does not know, which
+  would stop it, as `maiad.conf` runs under `use strict`; settings the new
+  web interface does not read; and anything that is code rather than a
+  setting, such as an `if`, or a `read_hash()` of a file on the old host.
+
+At the end it shows what it took, from which file, and what it left out,
+and keeps the list, line by line, as `/opt/maia/from-earlier-installation.txt`.
+Passwords are in neither. `--print` shows the `.env` and the settings for
+your files that it would write, and the list, and writes nothing.
+
+Run it on each new host with the same folder: each takes what its parts
+need, and the list names the settings meant for the others. The mail
+templates are not taken over (copy the ones the site changed into
+`/opt/maia/templates`), nor SpamAssassin's files: `maia-sa-clean` does those
+(see [Files from an earlier installation](#files-from-an-earlier-installation)).
+With a database in use, what is in it is looked at as described next.
+
+#### Moving an existing Maia in
+
+A database in use is looked at before anything starts, on a host that runs
+the filter or `maia-cron`. When `maia-setup` builds and starts Maia, it
+builds the images first, then runs `maia-db-check` in `maia-cron` (or
+`maia-scan`), which reads the database and changes nothing. What it finds
+can lead to a few questions:
+
+- **An older layout:** upgrade it now, after a backup, or leave it; see
+  [A database of an older Maia](#a-database-of-an-older-maia).
+- **SpamAssassin's data under other names.** An earlier installation may
+  have filed its Bayes data and sender reputation under another name than
+  `maia`, these images' own: `vscan` on FreeBSD installations, for instance,
+  or one name for each.
+  - **Keep the names:** they go to `.env` as `MAIA_BAYES_USER` and
+    `MAIA_TXREP_USER`, and the database is not changed.
+  - **Move it to `maia`:** after a backup, everything under the other names
+    is filed under `maia`, in one transaction; where two names hold the same
+    token or sender, their counts are added. Do this only once every old
+    filter is stopped or set to `maia`: one that still runs goes on filing
+    under its old name. Run again later, `maia-setup` offers it again.
+  - An account's own Bayes data (`maia-user-N`, see
+    [A Bayes database for each account](#a-bayes-database-for-each-account))
+    is never touched.
+- **The largest message,** where this host runs the mail server: maiad's
+  limit in the database against `MAIA_MESSAGE_SIZE_LIMIT`; see
+  [Message size](#message-size).
+
+Before a change, this host's containers are stopped, and the database is
+written to `/opt/maia/backups`, compressed, for root only. If no backup can
+be made from here (the image's `pg_dump` refuses a PostgreSQL server newer
+than itself), it says why, and offers to go on with a backup of your own or
+to leave the database as it is. With `--yes` nothing in the database changes
+unless `--db-layout upgrade` or `--db-names migrate` says so;
+`--db-own-backup` goes on where no backup can be made from here, and
+`--no-db-check` skips the check. The next steps it prints then say how to
+take over from the old installation: stop its `maiad` and its cron jobs once
+this host takes the mail, give `MAIA_KEY_FILE` the key of mail it stored
+encrypted (`--from` does, when the key is in its folder), and bring its
+SpamAssassin files over with `maia-sa-clean` (see
+[Files from an earlier installation](#files-from-an-earlier-installation)).
+
+The same by hand:
+
+```sh
+docker compose run --rm --no-deps maia-cron maia-db-check     # what is there
+docker compose stop
+docker compose run --rm --no-deps -v /opt/maia/backups:/backup \
+    maia-cron maia-db-check --backup /backup
+docker compose run --rm --no-deps maia-cron maia-db-check --migrate-names vscan --to maia
+docker compose up -d
+```
+
+`--migrate-names` takes several names, separated by commas. Without
+`--migrate-names`, keeping the old names is two lines in `.env`:
+`MAIA_BAYES_USER=vscan`, and `MAIA_TXREP_USER=...` where the sender
+reputation has a name of its own.
+
 ### A database of an older Maia
 
 A database made from an older Maia schema, back to Maia 1.0.2a, PostgreSQL
@@ -1289,7 +1767,10 @@ or keep the mail and the addresses as text where the current schema has
 binary columns. There, mail with raw 8-bit text is garbled in the viewer and
 when released, and mail stored encrypted can not be read. It includes a
 database the web upgrader of older Maia versions left part-way.
-`maiadbtool.pl` tells you what upgrading it takes, and changes nothing:
+`maia-setup` offers the upgrade itself, after a backup, when it starts Maia
+on such a database (see [Moving an existing Maia in](#moving-an-existing-maia-in)).
+By hand, `maiadbtool.pl` tells you what upgrading it takes, and changes
+nothing:
 
 ```sh
 docker compose exec maia-cron maia-cron-run maiadbtool.pl --check-layout
@@ -1380,11 +1861,28 @@ runs, `systemctl enable --now docker`.
 
 ### On FreeBSD
 
-The same five images, built for FreeBSD 15.1 (amd64) from
+The same five images, built for FreeBSD 15.1 or 15.2 (amd64) from
 `Containerfile.freebsd`: FreeBSD's own base image (`freebsd-notoolchain`)
 and FreeBSD's packages, from the `latest` branch. Podman runs them, and
 Docker Compose works through Podman's API: every `docker compose` command in
 this README is `podman compose` there.
+
+**The images are of the host's own release.** A container runs on the
+host's kernel, and FreeBSD runs a base system on a kernel of its own release
+or newer, not an older one: images of 15.1 run on a 15.2 host, images of 15.2
+do not run on a 15.1 host. `maia-setup` writes the host's release to `.env`
+as `MAIA_FREEBSD_RELEASE`, and Compose builds the images of it. On a host
+that is not a release (a STABLE or CURRENT kernel, a release candidate), it
+sets none, and the images are of 15.1, which runs on any newer kernel;
+`MAIA_FREEBSD_RELEASE=15.2` on its command line names another, no newer than
+the host. Each container checks at start, and warns in its log when its base
+system is newer than the host's kernel.
+
+**Upgrading the host to a new release:** upgrade it first, then run
+`./maia-setup` again, which follows the host's release and says so, then
+`podman compose up -d --build`, which builds the images of it. 15.1 is
+supported until March 31, 2027; after that, these images are built for 15.2
+and newer only.
 
 **Set it up as on Linux,** as root:
 
@@ -1502,9 +2000,29 @@ What is different:
 - **The base system's fixes:** FreeBSD's image of a release stays as the
   release came out. The build brings its base system up to the newest patch
   level FreeBSD has published, from FreeBSD's packages of the base system
-  (pkgbase); the build's log names it (`maia: base system: 15.1-RELEASE-p…`).
+  (pkgbase); the build's log names it (`maia: base system: 15.2-RELEASE-p…`).
   A build from the cache keeps the patch level it had: build with
   `--no-cache` for the newest (see [Updating](#updating)).
+- **The package mirror:** the images' packages, and the base system's
+  fixes, come from `pkg.FreeBSD.org`, which picks a mirror by where you are,
+  not by how fast it is. In much of the United States that is the New York
+  mirror, which is often slow, and a build then takes hours. To see which
+  mirror is fastest from your host:
+
+  ```sh
+  sh freebsd/pkg-mirrors.sh
+  ```
+
+  It tries each of FreeBSD's mirrors for a few seconds, changes nothing, and
+  ends with the line for `.env`, such as
+  `MAIA_FREEBSD_PKG_MIRROR=pkg0.your.freebsd.org`. Then build again:
+  `podman compose up -d --build`. A mirror named this way is reached over
+  plain HTTP (its certificate is `pkg.FreeBSD.org`'s); pkg still checks
+  every package's signature against FreeBSD's keys in the image. It has no
+  other mirror to fall back on: if it is down, the build stops, and leaving
+  the setting empty goes back to `pkg.FreeBSD.org`. The images keep the
+  mirror in their pkg settings. The FreeBSD CI picks the fastest mirror the
+  same way at the start of each run.
 - **Health checks:** Podman on FreeBSD does not run an image's health check
   by itself. The `maia_healthchecks` service does, at each image's interval,
   so `podman compose ps` and Compose's `depends_on` see `healthy` as on
@@ -1562,6 +2080,9 @@ Build arguments:
 | `PHP_VERSION` | `8.6` | PHP version, from packages.sury.org |
 | `PHP_REPO` | `sury` | `debian` uses Debian 13's own PHP 8.4 instead |
 | `DEBIAN_TAG` | `trixie-slim` | Debian base image |
+| `CLAMAV_VERSION`, `CLAMAV_SHA256` | `1.5.5` and its checksum | Linux only: the ClamAV release built into `maia-scan`, and the SHA-256 of its source archive; see [ClamAV](ARCHITECTURE.md#clamav) |
+| `MAIA_FREEBSD_PKG_MIRROR` | empty: `pkg.FreeBSD.org` | FreeBSD only: the package mirror, as a host name; see [On FreeBSD](#on-freebsd) |
+| `MAIA_FREEBSD_RELEASE` | `15.1`; `maia-setup` sets the host's | FreeBSD only: the release the images are of, no newer than the host's; see [On FreeBSD](#on-freebsd) |
 
 What a build of your own can change:
 
@@ -1571,6 +2092,63 @@ What a build of your own can change:
   [a fork or another commit](#building-from-a-fork-or-another-commit).
 - **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
   [RAR archives](ARCHITECTURE.md#rar-archives).
+- **SpamAssassin** on Linux is installed from its own release archive, at the
+  release Maia's source names (`files/spamassassin.pin`), which the build
+  fetches from Apache's servers. See [SpamAssassin](ARCHITECTURE.md#spamassassin).
+- **ClamAV** on Linux is built from ClamAV's release source, at the release
+  named in the `Dockerfile`; that build fetches a Rust compiler from
+  `static.rust-lang.org`. See [ClamAV](ARCHITECTURE.md#clamav).
+- **On FreeBSD, the package mirror** with `MAIA_FREEBSD_PKG_MIRROR`; see
+  [On FreeBSD](#on-freebsd).
+
+#### The PEAR modules
+
+Maia's web interface loads a handful of PEAR modules: Log, Pager, Net_SMTP,
+Net_Socket, Auth_SASL, Net_POP3, Mail_mimeDecode and `PEAR.php` itself.
+PEAR's own installer and pear.php.net are no longer used to get them: PEAR
+is discontinued, and its site is an archive that is to close after 2027. The
+modules live on as Composer packages, in PEAR's repositories on GitHub, and
+the build installs them with [Composer](https://getcomposer.org/), the same
+way on Linux and on FreeBSD.
+
+Which modules, and at which versions, is Maia's to say. Its source holds the
+list, in `files/composer`, and Maia's own installers use the same files:
+
+- **`composer.json`** names the modules and their versions.
+- **`composer.lock`**, made from it, names the exact version and Git commit
+  of each module and of what the modules need in turn. The build installs
+  exactly that, and stops if the two files do not fit together.
+- **Maia's own packages** are in that folder too: `Mail/mimeDecode.php` as
+  PHP 8 needs it, and the IMAP client that checks logins with a mail
+  server, in place of PEAR's Net_IMAP. The client began in this repository.
+  Like PEAR's, it sends the password as it is to a mail server that offers
+  no STARTTLS; see
+  [Logging in, and the first administrator](#logging-in-and-the-first-administrator).
+
+Composer itself is one release, named in the `Dockerfile` and
+`Containerfile.freebsd` with its checksum, the release Maia's installers use
+as well. The build fetches the modules from github.com only. Neither
+Composer nor a PEAR installer is in the finished image.
+
+To see what an image has:
+
+```sh
+docker compose exec maia-web maia-web-modules
+```
+
+It prints each module with its version and commit, and each file Maia loads
+with where PHP finds it, and says if anything differs from the lock file.
+Maia's own check of its installation, the page `admin/configtest.php` of the
+web interface, shows the versions too, and where the modules come from.
+
+A version is changed in Maia's source, where `files/composer/README.txt`
+says how, and reaches the images when they are
+[built from that commit](#building-from-a-fork-or-another-commit).
+
+Maia's pages load the modules themselves: `core.php` loads `autoload.php`
+before anything else. Code of your own that needs one without loading
+`core.php`, such as a `php -r '...'` in the container, starts with
+`require "/var/www/maia/autoload.php";`.
 
 #### DCC
 
@@ -1617,7 +2195,7 @@ einheit's repository. To build from another fork or commit, name both in `.env`;
 has the two lines, commented out, with the values used otherwise:
 
 ```sh
-MAIA_REPO=https://github.com/example/maia_mailguard_1.05
+MAIA_REPO=https://github.com/example/maia_mailguard
 MAIA_REF=0123456789abcdef0123456789abcdef01234567
 ```
 
@@ -1637,6 +2215,11 @@ only when they are in `.env`; without them nothing changes.
   ```
 
 - With plain `docker build`, pass the same two as `--build-arg`.
+- A Maia source from before 16 December 2026 cannot be built. The images
+  install the PEAR modules from Maia's own Composer files (`files/composer`
+  in its source), and rely on Maia loading them itself (`php/autoload.php`);
+  Maia has both since that day. The build stops at its first step and says
+  so. See [The PEAR modules](#the-pear-modules).
 
 ## 4. Reference
 
@@ -1692,7 +2275,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_MX_HOSTNAME` | | The name your MX record points to |
 | `MAIA_MAIL_DOMAIN` | from the host name | The domain part of your e-mail addresses |
 | `MAIA_DELIVER_HOST`, `MAIA_DELIVER_PORT` | none, `25` | The mail server that holds the mailboxes |
-| `MAIA_MESSAGE_SIZE_LIMIT` | `50M` | Largest message accepted: bytes, or a number with `K`, `M` or `G` |
+| `MAIA_MESSAGE_SIZE_LIMIT` | `25M` | Largest message accepted: bytes, or a number with `K`, `M` or `G`. Keep it at maiad's own limit, Maia's Message size limit under System Configuration (25 MB in a new database); see [Message size](#message-size) |
 | `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
 | `MAIA_DNS_RESOLVERS` | | On Linux read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`. On FreeBSD the image asks them through dnsmasq of its own. See [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
@@ -1729,13 +2312,15 @@ Also:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level |
+| `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level. Without one, `maia-setup` writes the path of `MAIA_BASE_URL` here, as a reverse proxy passes the path on unchanged |
 | `MAIA_EXTRA_PATHS` | | More paths serving the same code, e.g. `/hostedmail` |
 | `MAIA_AUTH_METHOD` | `internal` (`imap` in `.env.example`) | `internal`, `imap`, `pop3`, or another method upstream supports |
 | `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
-| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TLS_VERIFY`, `MAIA_IMAP_ALLOW_PLAINTEXT`, `MAIA_IMAP_TIMEOUT` | | Details of the IMAP connection |
+| `MAIA_IMAP_TLS_VERIFY` | `1` | `0` accepts any certificate from the mail server. Otherwise it is checked, with its host name |
+| `MAIA_IMAP_ALLOW_PLAINTEXT` | `1` | A mail server that offers no STARTTLS gets the password unencrypted. `0` refuses such a login, and sends no password |
+| `MAIA_IMAP_CA_FILE`, `MAIA_IMAP_TLS_PEER_NAME`, `MAIA_IMAP_TIMEOUT` | | The CA to trust, the name expected in the certificate if it differs from the host, and how long to wait (30 seconds) |
 | `MAIA_POP3_HOST`, `MAIA_POP3_PORT` | | `ssl://host` for POP3S |
 | `MAIA_DEFAULT_LANGUAGE` | `en` | |
 | `MAIA_SESSION_TIMEOUT` | upstream's | Minutes |
@@ -1780,7 +2365,8 @@ The container listens on two ports: 80, plain HTTP, for a reverse proxy; and
 |---|---|---|
 | `MAIA_BASE_URL` | | Public URL of the web interface without a trailing slash, used for links in digest mail |
 | `MAIA_BAYES_SQL` | `1` | Keep SpamAssassin's Bayes data in the Maia database |
-| `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one |
+| `MAIA_BAYES_USER` | `maia` | Name the Bayes data and the sender reputation are filed under; every scanner must use the same one. See [Moving an existing Maia in](#moving-an-existing-maia-in) |
+| `MAIA_TXREP_USER` | `MAIA_BAYES_USER`'s | Name the sender reputation is filed under, where an older installation keeps it under a name of its own |
 | `MAIA_TXREP_SQL` | `1` | Keep SpamAssassin's sender reputation (TxRep) in the Maia database; `0` switches TxRep off |
 | `MAIA_TXREP_EXPIRE_DAYS` | `120` | Senders not seen for this many days are removed from the reputation table, once a week; `0` for never |
 | `MAIA_PER_USER_BAYES` | `0` | `1` teaches confirmed mail to each account's own Bayes database too; see [A Bayes database for each account](#a-bayes-database-for-each-account) |
@@ -1826,13 +2412,13 @@ docker compose exec maia-cron maia-cron-run stats-snapshot.pl
 | `MAIA_SCAN_RESTART_AT` | a random minute between 02:00 and 05:00 | When maiad is started again each night, as `HH:MM`; `off` for never |
 | `MAIA_SCAN_LOG_LEVEL` | `1` | 0 to 5 |
 | `MAIA_SCAN_BIND` | `0.0.0.0` | Address inside the container to listen on |
-| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL` | `1`, `maia`, `1` | As for maia-cron; both must agree |
+| `MAIA_BAYES_SQL`, `MAIA_BAYES_USER`, `MAIA_TXREP_SQL`, `MAIA_TXREP_USER` | `1`, `maia`, `1`, `MAIA_BAYES_USER`'s | As for maia-cron; both must agree |
 | `MAIA_PER_USER_BAYES` | `0` | `1` gives each account a Bayes database of its own; set it alike for maia-cron and maia-web. See [A Bayes database for each account](#a-bayes-database-for-each-account) |
 | `MAIA_KEY_FILE` | | The key to store mail encrypted with, as a path in the container: `/etc/maia/keys/blowfish.key`; set it alike for maia-cron and maia-web. See [Storing mail encrypted](#storing-mail-encrypted) |
 | `MAIA_SA_LINT` | `1` | After installing your own SpamAssassin files, ask SpamAssassin what it makes of them and log its complaints; `0` skips that |
 | `MAIA_SA_LOCAL_TESTS_ONLY` | `0` | `1` switches off SpamAssassin's network tests, and the check of the DNS blocklists at the start |
 | `MAIA_DNS_RESOLVERS` | | DNS resolvers SpamAssassin asks itself, by IP address, separated by spaces; empty: the container's own. On Linux `maia-setup` also names them for the whole container; see [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
-| `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24) |
+| `MAIA_SA_UPDATE` | `1` | Fetch SpamAssassin rule updates at start and every `MAIA_SA_UPDATE_HOURS` (24): SpamAssassin's own channel and [those in `channel.d`](#update-channels-kam-and-others) |
 | `MAIA_CLAMAV_UPDATE` | `1` | Run `freshclam`; `0` if signatures reach the volume another way |
 | `MAIA_CLAMAV_CONCURRENT_RELOAD` | `0` | `1` lets `clamd` scan on while it loads new signatures, at the price of holding two copies in memory meanwhile |
 | `MAIA_RSPAMD_URL` | (`http://maia-rspamd:11333/checkv2` with `compose.rspamd.yaml`) | rspamd's scan worker, which maiad asks about each message as well, for comparison only; see [Trying rspamd beside SpamAssassin](#trying-rspamd-beside-spamassassin) |
@@ -1842,10 +2428,10 @@ Files and volumes:
 | Path in the container | Purpose |
 |---|---|
 | `/var/lib/clamav` | Volume: virus signatures |
-| `/var/lib/spamassassin` | Volume: SpamAssassin rule updates |
+| `/var/lib/spamassassin` | Volume: SpamAssassin rule updates, SpamAssassin's own and your channels' |
 | `/var/lib/maia/.razor` | Volume: the Razor identity |
 | `/etc/maia/scan/maiad.local.conf` | Perl settings appended to the generated `maiad.conf`: banned-file rules, anything else upstream's `maiad.conf` can hold; `/opt/maia/scan` on the host |
-| `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron` |
+| `/etc/maia/spamassassin/` | Your own SpamAssassin files; `/opt/maia/spamassassin` on the host, shared with `maia-cron`. Update channels in `channel.d`; see [Update channels: KAM and others](#update-channels-kam-and-others) |
 | `/etc/maia/keys/` | The key for mail stored encrypted (`MAIA_KEY_FILE`), read-only; `/opt/maia/keys` on the host, shared with the others |
 
 How the filter is fenced in and watched is described under
@@ -1885,6 +2471,50 @@ fresh database and exercises the images against it:
   other side, the GTUBE spam test and the EICAR virus test, which must end up
   in the quarantine. The filter starts with an empty folder for its own
   settings and a `local.cf` holding one rule, which must fire;
+- SpamAssassin's version: on Linux the one Maia's source names, in the
+  filter and in `maia-cron`; and a message that is HTML alone, whose text and
+  links rules must see;
+- SpamAssassin update channels of your own, served by the test itself with
+  throwaway keys: a channel's update installed and its rule firing, an
+  update signed with another key refused, a channel that cannot be reached
+  failing by name without stopping the others or the filter, broken channel
+  files named in the log, the channels waiting while SpamAssassin's own
+  rules are absent, a file of yours that would hide a channel's named, and
+  a channel's rules removed with its file;
+- `maia-sa-clean` on a SpamAssassin folder as an older installation leaves
+  it: the old host's settings left out, deprecated settings and renamed
+  rules changed, a rule file SpamAssassin has itself left out with its
+  score carried over, a plugin of the old host's brought along, the lines
+  for `.env`, the old files unchanged, and a filter that reads the result
+  without a complaint and runs its rule;
+- `maia-share`, on the database of each run: what `maia-cron` publishes (not
+  the database's settings nor one host's own; nothing of them in clear in
+  the row), left alone when nothing changed, fetched in the filter's image
+  byte for byte, refused with another passphrase and when one byte of the
+  row is changed, another host's publishing refused unless it takes over,
+  the same written to a file and read from it with no database at all (and
+  refused with another passphrase, once changed, or for another file), the
+  list of hosts (the publisher in it, a host that joins put in it, none
+  without the passphrase, one taken out, kept through a take-over and a new
+  passphrase), nothing done with sharing off, and `maia-cron` publishing at
+  its start and from its nightly line as cron runs it;
+- `maia-db-check` on a database with SpamAssassin's data under several
+  names: its report, a database that does not answer, a complete backup,
+  and the names moved to one, with the counts of shared tokens and senders
+  added and an account's own Bayes data untouched. For `mariadb` and
+  `postgres`, also the layout of Maia 1.0.2a found and upgraded through it;
+- the largest message: a new database's maiad takes 25 MB, and so does
+  `maia-mx` unless told otherwise; with MariaDB, `configtest.pl`'s Message
+  size limit row finds `max_allowed_packet` above maiad's limit;
+- logins with a mailbox's password, over IMAP with STARTTLS and on TLS from
+  the start, and over POP3; and a mail server that offers no STARTTLS,
+  which logs the mailbox in, and gets no password once the setting
+  refuses it;
+- the PEAR modules: the image has those of Maia's lock file, at its versions
+  and commits, every file Maia loads is found, no PEAR installer is in the
+  image, and the configuration test page, run by Apache, finds them in
+  Composer's folder and names their versions. The Linux run also installs
+  them with packagist.org unreachable;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered
@@ -1902,7 +2532,35 @@ run again, and its plain-text questions answered through a pipe. With a
 stand-in for `host-setup.sh`, it also checks the offer to prepare the host,
 Docker on Linux and Podman on FreeBSD: when it is asked and with which
 choice first, what each choice does and in which order, and that `--yes`
-alone, `--no-host-setup` and a run that is not root's leave the host alone. `tests/setup-menus.py` then works the
+alone, `--no-host-setup` and a run that is not root's leave the host alone.
+For `--from`, it reads made-up configuration files of a Maia 1.0.4 from
+FreeBSD's package and of a Maia 1.05 on Linux
+(`tests/from-earlier-fixture.sh`): the answers, the `.env` lines, your own
+files and the key, what the command line, a current `.env`, a file of yours
+with settings and Maia's own database change, and that no password is shown.
+The reader is run under every awk on the machine (gawk, mawk, BusyBox's,
+the one-true-awk that FreeBSD has), which must read the same, on Perl and
+PHP made to be awkward. `tests/run.sh` checks `setup/maia-defaults.txt`
+against the Maia source of the images, and starts a filter with the
+`maiad.local.conf` it writes. With a stand-in for `maia-share`, it checks
+`--share` (the passphrase made up, kept and shown once, `COMPOSE_FILE`, the
+SQL for an account that may not make the table, the database's port
+published on the address given and the containers started again, the old
+passphrase handed on to keep the list of hosts), `--share --to` (the file
+written for root only and nothing else changed, the passphrase made up and
+not kept, or the one kept), `--join` (the shared answers offered, the lines
+of yours, the files placed for the parts that run there and beside one of
+yours, the passphrase kept and never shown, `MAIA_TRUSTED_HOSTS` from the
+list of hosts, the host put in it, the refusals, nothing shared yet, and
+from a file, with the database sharing nothing) and `--sync` (the
+differences shown, all, one by one or nothing taken, the backups, the
+containers started again, a new passphrase asked for, a newer file), and
+the first question of a new host as plain text and in the menus. With a stand-in for `maia-db-check`'s report, it checks what happens to a
+database in use before the start: the questions about an older layout and
+SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
+backup before a change and what follows when it fails, and a database that
+does not answer or is empty, and the mail server's size limit against
+maiad's. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
 run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
 what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
@@ -1927,11 +2585,18 @@ at the first start, edited, restarted, and each edit found in effect. GitHub
 Actions runs all of it on every pull request.
 
 `tests/freebsd/` does the same on FreeBSD, in a FreeBSD virtual machine on
-GitHub Actions (the `freebsd` workflow), with Podman. `groundwork.sh` checks
+GitHub Actions (the `freebsd` workflow), with Podman, on FreeBSD 15.2 with
+images of 15.2. 15.1 has the same packages and ports, and is tested by a run
+started by hand (release: 15.1). `groundwork.sh` checks
 `freebsd/host-setup.sh --show` and `maia-setup --yes` on the fresh machine,
 which must change nothing, prepares it with `maia-setup --host-setup`,
 checks that a pf of your own is never turned on or changed, and checks
-Podman, Compose, the health checks and a start at boot. `menus.sh` runs
+Podman, Compose, the health checks and a start at boot. It also checks that
+`maia-setup` writes the machine's release, and the start-up warning: none for
+an image of the machine's release or an older one, and, on a 15.1 machine, one
+for a newer one; and
+that `maia-setup --from` reads an earlier installation's files with FreeBSD's
+own `sh` and `awk`. `menus.sh` runs
 `tests/setup-menus.py` with `bsddialog`, and the plain-text questions
 through a pipe, with what they propose from the machine. Then each image is built from
 `Containerfile.freebsd` and tested, as its Linux tests do: `database.sh`,

@@ -522,7 +522,10 @@ CF
         docker logs "$scan_reg" 2>&1 | tail -n 15
     fi
     docker rm -f -v "$scan_reg" >/dev/null 2>&1 || true
-    rm -rf "$reg_dir"
+    # The filter filled its folders as root (spamassassin/channel.d among
+    # them); a container removes what it wrote.
+    docker run --rm -v "$reg_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+    rm -rf "$reg_dir" 2>/dev/null || true
 fi
 
 # --- headers, white/blacklists, file types --------------------------------------------
@@ -844,6 +847,313 @@ else
     skipped "this Maia source's maiad compares each rule's score with that of the message's last rule"
 fi
 
+note "regressions: when the database fails"
+# maiad turns on DBI's RaiseError once it has connected, so a query that
+# fails stops with an error. In check_mail() that is caught, the message is
+# refused for now (451) and what was stored for it is removed again. But the
+# database work after that catch was not covered: removing a failed
+# message's items, cleaning up after a delivered one, and closing the
+# connection. An error there stopped maiad's answer from going out at all,
+# and the connection was dropped. Here the database refuses chosen updates
+# and deletes through triggers, by subject:
+#   "..., item kept"      its status update and its removal are refused
+#   "..., item removed"   its status update is refused, its removal is not
+#   "... after delivery"  the removal of the item, which maiad does after
+#                         delivering it because the account keeps no ham
+#                         (discard_ham), is refused
+db_error_subjects="'Maia database error, item kept', 'Maia database error, item removed', 'Maia database error after delivery'"
+if [ "$db_type" = mysql ]; then
+    sql <<'SQL'
+DROP TRIGGER IF EXISTS maia_test_refuse_update;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete;
+DELIMITER //
+CREATE TRIGGER maia_test_refuse_update BEFORE UPDATE ON maia_mail_recipients FOR EACH ROW
+BEGIN
+  IF (SELECT subject FROM maia_mail WHERE id = NEW.mail_id)
+       IN ('Maia database error, item kept', 'Maia database error, item removed') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused for the test';
+  END IF;
+END//
+CREATE TRIGGER maia_test_refuse_delete BEFORE DELETE ON maia_mail FOR EACH ROW
+BEGIN
+  IF OLD.subject IN ('Maia database error, item kept', 'Maia database error after delivery') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused for the test';
+  END IF;
+END//
+DELIMITER ;
+SQL
+    db_error_drop_sql="DROP TRIGGER IF EXISTS maia_test_refuse_update; DROP TRIGGER IF EXISTS maia_test_refuse_delete;"
+else
+    sql <<'SQL'
+SET client_min_messages = warning;
+DROP TRIGGER IF EXISTS maia_test_refuse_update ON maia_mail_recipients;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete ON maia_mail;
+CREATE OR REPLACE FUNCTION maia_test_refuse_update_fn() RETURNS trigger AS $$
+BEGIN
+  IF (SELECT subject FROM maia_mail WHERE id = NEW.mail_id)
+       IN ('Maia database error, item kept', 'Maia database error, item removed') THEN
+    RAISE EXCEPTION 'refused for the test';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE OR REPLACE FUNCTION maia_test_refuse_delete_fn() RETURNS trigger AS $$
+BEGIN
+  IF OLD.subject IN ('Maia database error, item kept', 'Maia database error after delivery') THEN
+    RAISE EXCEPTION 'refused for the test';
+  END IF;
+  RETURN OLD;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER maia_test_refuse_update BEFORE UPDATE ON maia_mail_recipients FOR EACH ROW EXECUTE FUNCTION maia_test_refuse_update_fn();
+CREATE TRIGGER maia_test_refuse_delete BEFORE DELETE ON maia_mail FOR EACH ROW EXECUTE FUNCTION maia_test_refuse_delete_fn();
+SQL
+    db_error_drop_sql="SET client_min_messages = warning;
+DROP TRIGGER IF EXISTS maia_test_refuse_update ON maia_mail_recipients;
+DROP TRIGGER IF EXISTS maia_test_refuse_delete ON maia_mail;
+DROP FUNCTION IF EXISTS maia_test_refuse_update_fn();
+DROP FUNCTION IF EXISTS maia_test_refuse_delete_fn();"
+fi
+# first_line TEXT: the answer line of send-mail.py, or else its first line, short.
+first_line() { { grep '^answer:' <<<"$1" || head -n 1 <<<"$1"; } | head -n 1 | cut -c 1-160; }
+# db_lmtp: lmtp, without sending a message once more when nothing listens.
+# What is tested here is maiad's answer to each message at the first try, so a
+# maiad that went away while the database failed counts as a failure, not
+# something to wait out.
+db_lmtp() { lmtp --restart-wait 0 "$@"; }
+
+# A message fails, and its removal fails too: the 451 still goes out.
+if maiad_has "Couldn't remove mail item %s after the failure"; then
+    kept_answer=$(db_lmtp --kind clean --subject "Maia database error, item kept" 2>&1 || true)
+    if grep -q '^answer: 451 ' <<<"$kept_answer"; then
+        ok "a message that fails, and whose removal the database refuses as well, still gets its 451"
+    else
+        fail "a message that fails, and whose removal the database refuses as well: $(first_line "$kept_answer")"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when it cannot remove a failed message's items"
+fi
+
+# A message fails: all it stored is removed, its recipients' references too.
+# Those were left behind, for expire-quarantine-cache.pl to find as "stray
+# references", which it takes to mean a bug.
+if maiad_has 'left behind as stray references'; then
+    gone_prior=$(echo "SELECT COALESCE(MAX(id), 0) FROM maia_mail;" | sql | tr -d '[:space:]')
+    gone_answer=$(db_lmtp --kind clean --subject "Maia database error, item removed" 2>&1 || true)
+    gone_left=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE id > $gone_prior),
+                             (SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id > $gone_prior);" \
+        | sql | tr -s ' |\t\n' ' ' | sed 's/^ //; s/ $//')
+    if grep -q '^answer: 451 ' <<<"$gone_answer" && [ "$gone_left" = "0 0" ]; then
+        ok "a message that fails leaves nothing behind, not even its recipients' references"
+    else
+        fail "a message that fails: $(first_line "$gone_answer"); items and recipients' references left: ${gone_left:-?}"
+    fi
+else
+    skipped "this Maia source's maiad leaves a failed message's recipients' references behind"
+fi
+
+# The cleanup after a delivery fails: the message has been passed on, so it
+# must get its 250, or the sending server sends it again. The message must be
+# ham for this: by now the test message scores as spam on some systems, so
+# the administrator's spam levels are out of reach meanwhile.
+if maiad_has "Couldn't clean up mail item %s"; then
+    discard_before=$(echo "SELECT discard_ham FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
+    read -r tag2_before kill_before <<<"$(echo "SELECT spam_tag2_level, spam_kill_level FROM policy WHERE id = $admin_policy;" | sql)"
+    echo "UPDATE maia_users SET discard_ham = 'Y' WHERE id = $admin_user_id;" | sql
+    set_policy "spam_tag2_level = 999, spam_kill_level = 999"
+    after_answer=$(db_lmtp --kind clean --subject "Maia database error after delivery" 2>&1 || true)
+    set_policy "spam_tag2_level = ${tag2_before:-5}, spam_kill_level = ${kill_before:-5}"
+    echo "UPDATE maia_users SET discard_ham = '${discard_before:-N}' WHERE id = $admin_user_id;" | sql
+    after_copies=$(docker logs "$sink" 2>/dev/null | grep -c -F '"subject": "Maia database error after delivery"' || true)
+    # The item is still there (its removal was refused), without references:
+    # so the cleanup did run into the refusal.
+    after_item=$(echo "SELECT (SELECT COUNT(*) FROM maia_mail WHERE subject = 'Maia database error after delivery'),
+                              (SELECT COUNT(*) FROM maia_mail_recipients r JOIN maia_mail m ON m.id = r.mail_id
+                                WHERE m.subject = 'Maia database error after delivery');" \
+        | sql | tr -s ' |\t\n' ' ' | sed 's/^ //; s/ $//')
+    if grep -q '^answer: 250 ' <<<"$after_answer" && [ "$after_copies" = 1 ] && [ "$after_item" = "1 0" ]; then
+        ok "a message whose cleanup after delivery the database refuses gets its 250, and is delivered once"
+    else
+        fail "a cleanup after delivery that the database refuses: $(first_line "$after_answer"); copies delivered: ${after_copies:-?}; items and references: ${after_item:-?} (1 0 expected)"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when its cleanup after a delivery fails"
+fi
+
+echo "$db_error_drop_sql" | sql
+# (the references a maiad without the fix left behind: theirs are the only
+# ones above $gone_prior without an item)
+[ -n "${gone_prior:-}" ] && echo "DELETE FROM maia_mail_recipients WHERE mail_id > $gone_prior
+    AND NOT EXISTS (SELECT 1 FROM maia_mail m WHERE m.id = maia_mail_recipients.mail_id);" | sql
+sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject IN ($db_error_subjects));
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject IN ($db_error_subjects));
+DELETE FROM maia_mail WHERE subject IN ($db_error_subjects);
+SQL
+
+# The database stops, while a message is handed over, and starts again. With
+# no connection made, maiad still closed the connection it had not made
+# (maia_disconnect on nothing), so here too its answer was lost.
+if maiad_has 'no connection was made, so there is none to close'; then
+    # The maia-scan container's log from here on, the last of it indented:
+    # shown when a check below fails, so that what happened meanwhile shows.
+    scan_log_from=$(docker logs "$scan" 2>&1 | wc -l)
+    scan_log_since_stop() { docker logs "$scan" 2>&1 | tail -n +"$((scan_log_from + 1))" || true; }
+    # The watchdog's own lines, then the last of maiad's.
+    show_scan_log() {
+        local since
+        since=$(scan_log_since_stop)
+        { grep '^maia-scan: ' <<<"$since" || true; echo '...'; tail -n 30 <<<"$since"; } | sed 's/^/     /'
+    }
+    reg_maiad_master() { docker exec "$scan" cat /run/maia/maiad.supervised.pid 2>/dev/null || true; }
+    master_before=$(reg_maiad_master)
+    docker stop --time 30 "$db" >/dev/null
+    stopped_at=$(date +%s)
+    down_answer=$(db_lmtp --kind clean --subject "Maia database stopped" 2>&1 || true)
+    # A recipient maiad has not looked up before: at RCPT TO it asks the
+    # database for the recipient's message size limit. That lookup failing
+    # ended the session without an answer.
+    if maiad_has 'lookup failed, try again later'; then
+        rcpt_answer=$(db_lmtp --to "maia-db-down-$$-$RANDOM@example.com" --kind clean \
+            --subject "Maia database stopped, a new recipient" 2>&1 || true)
+    fi
+
+    # The watchdog in the maia-scan container: its probe finds that maiad
+    # cannot reach the database (exit status 2), and maiad is left running,
+    # since starting it again would not bring the database back. That holds
+    # for a maiad that drops the connection at RCPT TO as well, so it does
+    # not depend on the Maia source. The database stays away here for more
+    # than three of the watchdog's checks, and meanwhile the count of failed
+    # messages is set to 9, which would also have had maiad started again.
+    probe_rc=0
+    probe_out=$(docker exec "$scan" maia-scan-probe 2>&1) || probe_rc=$?
+    if [ "$probe_rc" = 2 ] && grep -q 'the database at .* does not accept connections' <<<"$probe_out"; then
+        ok "with the database stopped, the probe says so, with exit status 2"
+    else
+        fail "with the database stopped, the probe: exit status $probe_rc, $(head -n 1 <<<"$probe_out" | cut -c 1-200)"
+    fi
+    health_names_db() {
+        local said
+        said=$(docker exec "$scan" maia-scan-healthcheck 2>&1 || true)
+        grep -q 'the database at .* does not accept connections' <<<"$said"
+    }
+    db_health=0
+    if wait_until 60 health_names_db; then db_health=1; fi
+    stopped_for=$(( stopped_at + 20 - $(date +%s) ))
+    if [ "$stopped_for" -gt 0 ]; then sleep "$stopped_for"; fi
+    # The count is put back as it was before the database is started again:
+    # maia-scan-logwatch keeps its own and writes the file only when that
+    # changes. In between, two of the watchdog's looks, seen by its writes
+    # of the health status: the second began after the count was set. (A
+    # look can take over 20 seconds here, where looking up the stopped
+    # database's name keeps maiad waiting.)
+    health_at() { docker exec "$scan" cat /run/maia/health 2>/dev/null | awk '{ print $2 }' || true; }
+    health_after() { local at; at=$(health_at); [ -n "$at" ] && [ "$at" -gt "$seen_at" ]; }
+    failures_kept=$(docker exec "$scan" cat /run/maia/failures 2>/dev/null || true)
+    seen_at=$(date +%s)
+    docker exec "$scan" sh -c 'printf "9\nTROUBLE in check_mail: written by the test\n" >/run/maia/failures'
+    for _ in 1 2; do
+        wait_until 90 health_after || true
+        seen_at=$(health_at)
+        seen_at=${seen_at:-0}
+    done
+    printf '%s\n' "$failures_kept" | docker exec -i "$scan" sh -c 'cat >/run/maia/failures'
+    master_now=$(reg_maiad_master)
+    watch_log=$(scan_log_since_stop)
+    left_running=$(grep -c 'maia-scan: maiad is left running' <<<"$watch_log" || true)
+    if [ "$db_health" = 1 ] && [ -n "$master_now" ] && [ "$master_now" = "$master_before" ] \
+            && ! grep -q 'maia-scan: starting maiad again' <<<"$watch_log" && [ "$left_running" = 1 ]; then
+        ok "with the database stopped for $(( $(date +%s) - stopped_at )) s and 9 failed messages on the count, the watchdog leaves maiad running, says so once, and the health check names the database"
+    else
+        fail "with the database stopped, the watchdog: health check named the database: $db_health; maiad's process ${master_before:-?} -> ${master_now:-?}; 'left running' logged ${left_running:-0} time(s)"
+        show_scan_log
+    fi
+
+    docker start "$db" >/dev/null
+    if [ "$kind" = maia-database ]; then wait_for_db || true; fi
+    db_back=0
+    for attempt in $(seq 1 60); do
+        if echo 'SELECT 1;' | sql >/dev/null 2>&1; then db_back=1; break; fi
+        sleep 2
+    done
+    [ "$db_back" = 1 ] || fail "the database did not come back after the test stopped it"
+    if grep -q '^answer: 451 ' <<<"$down_answer"; then
+        ok "with the database stopped, a message gets a 451"
+    else
+        fail "with the database stopped: $(first_line "$down_answer")"
+        show_scan_log
+    fi
+    if maiad_has 'lookup failed, try again later'; then
+        if grep -q '^answer: 451 4\.3\.0 ' <<<"$rcpt_answer"; then
+            ok "with the database stopped, a recipient maiad has not looked up before gets a 451 at RCPT TO"
+        else
+            fail "with the database stopped, a recipient maiad has not looked up before: $(first_line "$rcpt_answer")"
+            show_scan_log
+        fi
+    else
+        skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
+    fi
+    # Until maiad answers again. A maiad that does not connect again by
+    # itself keeps failing once the database is back, and the watchdog then
+    # starts it again; a message sent meanwhile would find no one listening.
+    for attempt in $(seq 1 90); do
+        docker exec "$scan" maia-scan-probe --quiet >/dev/null 2>&1 && break
+        sleep 2
+    done
+    # maiad's processes keep a connection for their policy lookups from one
+    # message to the next, and a restart of the database server closes it
+    # under them. Here the database closes them itself, once a few messages
+    # have made sure maiad's processes have one, so that the check does not
+    # depend on how long the restart above took, or on whether the watchdog
+    # restarted maiad meanwhile. The messages after it must not fail.
+    if maiad_has 'try the lookup once more on a new connection'; then
+        # A maiad that connects again by itself is healthy again without
+        # being started again, and the watchdog says the database is back.
+        healthy_again() { docker exec "$scan" maia-scan-healthcheck >/dev/null 2>&1; }
+        if wait_until 60 healthy_again && [ "$(reg_maiad_master)" = "$master_before" ] \
+                && grep -q -e 'maia-scan: the database answers again' -e 'maia-scan: the database accepts connections again' \
+                    <<<"$(scan_log_since_stop)"; then
+            ok "once the database is back the filter is healthy again, without maiad being started again"
+        else
+            fail "once the database is back: health '$(docker exec "$scan" maia-scan-healthcheck 2>&1 || true)'; maiad's process ${master_before:-?} -> $(reg_maiad_master)"
+            show_scan_log
+        fi
+        for i in 1 2 3; do
+            db_lmtp --kind clean --subject "Maia database back, before $i" >/dev/null 2>&1 || true
+        done
+        if [ "$db_type" = mysql ]; then
+            closed=0
+            for id in $(echo "SELECT ID FROM information_schema.PROCESSLIST
+                              WHERE DB = DATABASE() AND ID <> CONNECTION_ID();" | sql); do
+                echo "KILL CONNECTION $id;" | sql >/dev/null 2>&1 && closed=$((closed + 1))
+            done
+        else
+            closed=$(echo "SELECT count(*) FROM (SELECT pg_terminate_backend(pid) AS gone FROM pg_stat_activity
+                             WHERE datname = current_database() AND pid <> pg_backend_pid()
+                               AND backend_type = 'client backend') AS t WHERE gone;" | sql | tr -d '[:space:]')
+        fi
+        back_answers=""
+        for i in 1 2 3; do
+            back_answer=$(db_lmtp --kind clean --subject "Maia database back $i" 2>&1 || true)
+            grep -q '^answer: 250 ' <<<"$back_answer" || back_answers+=" message $i: $(first_line "$back_answer");"
+        done
+        if [ "${closed:-0}" -gt 0 ] && [ -z "$back_answers" ]; then
+            ok "once the database has closed maiad's connections ($closed), the next messages are accepted at the first try"
+        else
+            fail "once the database has closed maiad's connections (${closed:-0} closed):${back_answers:- the messages were accepted, but there was no connection to close}"
+        fi
+        sql <<SQL
+DELETE FROM maia_mail_recipients WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia database back %');
+DELETE FROM maia_sa_rules_triggered WHERE mail_id IN (SELECT id FROM maia_mail WHERE subject LIKE 'Maia database back %');
+DELETE FROM maia_mail WHERE subject LIKE 'Maia database back %';
+SQL
+    else
+        skipped "this Maia source's maiad keeps a policy lookup connection that a database restart has closed"
+    fi
+else
+    skipped "this Maia source's maiad drops the connection when the database cannot be reached"
+    skipped "this Maia source's maiad keeps a policy lookup connection that a database restart has closed"
+    skipped "this Maia source's maiad drops the connection when a recipient's lookup at RCPT TO fails"
+fi
+
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
 admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
@@ -1032,6 +1342,47 @@ else
     skipped "this Maia source's digest script sends a domain's second administrator the first one's digest as well"
 fi
 
+# Statistics. Two deliveries at the same time for an account without a
+# statistics row both inserted it; the second INSERT was refused and maiad
+# answered 451 (the mail came later, on a retry). Two at the same time for
+# an account with a row both read the same numbers and wrote back one more,
+# so one item was not counted. Now the row is made safely and each item is
+# added in one UPDATE. Ten clean messages for the administrator, who has no
+# row, are handed to the filter at once: all are accepted, and all counted.
+# (The administrator's statistics are put back afterwards, and the ten
+# messages taken away.)
+if maiad_has 'sub maia_add_to_stats'; then
+    echo "DROP TABLE IF EXISTS maia_stats_regression;
+          CREATE TABLE maia_stats_regression AS SELECT * FROM maia_stats WHERE user_id = $admin_user_id;
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;" | sql
+    sr_answers=$(docker exec "$sink" sh -c 'n=$1 host=$2 to=$3 i=0
+                     while [ "$i" -lt "$n" ]; do
+                         python /send-mail.py --host "$host" --to "$to" --kind clean \
+                             --subject "Maia regression statistics race $i" >"/tmp/statsrace.$i" 2>&1 &
+                         i=$((i + 1))
+                     done
+                     wait; cat /tmp/statsrace.*; rm -f /tmp/statsrace.*' sh 10 "$regression_filter" "$admin" || true)
+    sr_accepted=$(grep -c '^answer: 250' <<<"$sr_answers" || true)
+    sr_counted=$(echo "SELECT total_suspected_ham_items + total_ham_items + total_suspected_spam_items + total_spam_items
+                              + total_virus_items + total_bad_header_items + total_banned_file_items + total_wl_items
+                              + total_bl_items + total_oversized_items
+                       FROM maia_stats WHERE user_id = $admin_user_id;" | sql | tr -d '[:space:]')
+    if [ "$sr_accepted" = 10 ] && [ "$sr_counted" = 10 ]; then
+        ok "ten messages at once for an account without statistics: all accepted, all ten counted"
+    else
+        fail "ten messages at once for an account without statistics: $sr_accepted accepted, ${sr_counted:-no row,} counted"
+        grep -v '^answer: 250' <<<"$sr_answers" | head -n 3 | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id IN
+              (SELECT id FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %');
+          DELETE FROM maia_mail WHERE subject LIKE 'Maia regression statistics race %';
+          DELETE FROM maia_stats WHERE user_id = $admin_user_id;
+          INSERT INTO maia_stats SELECT * FROM maia_stats_regression;
+          DROP TABLE maia_stats_regression;" | sql
+else
+    skipped "this maiad reads the statistics and writes them back: two deliveries at once can lose an item, or get a 451"
+fi
+
 # The reminder gives the size of the items with broken headers, where it
 # gave their number twice.
 if cron_has '(%%HEADERSIZE%% bytes)' /var/lib/maia/templates/reminder.tpl; then
@@ -1054,6 +1405,99 @@ SQL
     fi
 else
     skipped "this Maia source's reminder gives the number of items with broken headers as their size"
+fi
+
+# A digest is due by the database's clock alone. It used to be written by
+# the host's clock and counted by the database's: on PostgreSQL a maia-cron
+# in New York time made every digest look five hours older than it was, so an
+# 8-hour interval sent one every 3 hours. Here maia-cron runs in New York time
+# under a full host name, and the administrator's interval is 4 hours: a
+# second run right away sends nothing, nor does one when 239 minutes have
+# passed by the database's clock; one when 241 have, does. The digests and a
+# reminder carry a Date header as RFC 5322 has it, with New York's offset
+# (the template's own was "04:10:01 19-Dec-2026", and the reminder had none),
+# and greet the mail server with that host name, not localhost.localdomain.
+if cron_has 'quarantine_digest_interval <= $minutes_since' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+    case "$db_type" in
+        pgsql) minutes_ago() { echo "LOCALTIMESTAMP(0) - INTERVAL '$1 minutes'"; } ;;
+        *) minutes_ago() { echo "NOW() - INTERVAL $1 MINUTE"; } ;;
+    esac
+    admin_interval=$(echo "SELECT quarantine_digest_interval FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    sql <<SQL
+UPDATE maia_users SET quarantine_digest_interval = 0;
+UPDATE maia_users SET quarantine_digest_interval = 240, last_digest_sent = NULL WHERE id = $admin_id;
+SQL
+    clock_item=$(put_item "Maia regression digest clock" clock@example.net 300 12 x S "$admin_id")
+    cron_extra=(-e TZ=America/New_York --hostname cron.maia.test)
+    # digests_now: runs the digest script, and prints how many digests the
+    # administrator got from it.
+    digests_now() {
+        local from
+        from=$(sink_lines)
+        cron maia-cron-run send-quarantine-digests.pl </dev/null >/dev/null 2>&1 || true
+        sleep 2
+        sink_pick "$from" "$admin" 'Quarantine Digest' count
+    }
+    clock_from=$(sink_lines)
+    first=$(digests_now)
+    right_away=$(digests_now)
+    echo "UPDATE maia_users SET last_digest_sent = $(minutes_ago 239) WHERE id = $admin_id;" | sql
+    before_due=$(digests_now)
+    echo "UPDATE maia_users SET last_digest_sent = $(minutes_ago 241) WHERE id = $admin_id;" | sql
+    after_due=$(digests_now)
+    if [ "$first" = 1 ] && [ "$right_away" = 0 ] && [ "$before_due" = 0 ] && [ "$after_due" = 1 ]; then
+        ok "with maia-cron in New York time and a 4-hour interval, a digest goes out once, then not again until 4 hours have passed by the database's clock"
+    else
+        fail "digests with maia-cron in New York time and a 4-hour interval: $first at first, $right_away right after, $before_due after 239 minutes, $after_due after 241 (expected 1 0 0 1)"
+    fi
+    # The reminder, from the same maia-cron.
+    read -r threshold_count threshold_size <<<"$(echo "SELECT reminder_threshold_count, reminder_threshold_size FROM maia_config WHERE id = 0;" | sql | tr -s '[:space:]' ' ')"
+    admin_reminders=$(echo "SELECT reminders FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    sql <<SQL
+UPDATE maia_config SET reminder_threshold_count = 1, reminder_threshold_size = 1;
+UPDATE maia_users SET reminders = 'Y' WHERE id = $admin_id;
+SQL
+    cron maia-cron-run send-quarantine-reminders.pl </dev/null >/dev/null 2>&1 || true
+    sleep 2
+    cron_extra=()
+    sql <<SQL
+UPDATE maia_config SET reminder_threshold_count = ${threshold_count:-0}, reminder_threshold_size = ${threshold_size:-0};
+UPDATE maia_users SET reminders = '${admin_reminders:-N}', quarantine_digest_interval = ${admin_interval:-0},
+                      last_digest_sent = NULL WHERE id = $admin_id;
+DELETE FROM maia_mail_recipients WHERE mail_id = $clock_item;
+DELETE FROM maia_mail WHERE id = $clock_item;
+SQL
+    rfc_date='^Date: (Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-3][0-9] (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-2][0-9]:[0-5][0-9]:[0-6][0-9] -0[45]00$'
+    if cron_has 'sub with_date_header' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        for what in 'Quarantine Digest' 'Quarantine Reminder'; do
+            headers=$(sink_pick "$clock_from" "$admin" "$what" header | tr -d '\r')
+            sent=$(sink_pick "$clock_from" "$admin" "$what" count)
+            dates=$(grep -i '^Date:' <<<"$headers" || true)
+            if [ "${sent:-0}" -ge 1 ] && [ "$(grep -c . <<<"$dates")" = "$sent" ] \
+                    && [ "$(grep -c -E "$rfc_date" <<<"$dates")" = "$sent" ]; then
+                first_date=${dates%%$'\n'*}
+                ok "the $what has one Date header, as RFC 5322 has it, with New York's offset: ${first_date#Date: }"
+            else
+                fail "the $what's Date header ($sent sent): $(head -n 2 <<<"${dates:-none}" | tr '\n' ' ')"
+            fi
+        done
+    else
+        skipped "this Maia source's digest has a Date header no mail program can read, and its reminder none"
+    fi
+    # (the image rewrites the connect line itself: look for the function)
+    if cron_has 'sub smtp_hello()' /var/lib/maia/scripts/send-quarantine-digests.pl; then
+        greetings=$({ sink_pick "$clock_from" "$admin" 'Quarantine Digest' helo
+                      sink_pick "$clock_from" "$admin" 'Quarantine Reminder' helo; } | sort -u | tr '\n' ' ')
+        if [ "$greetings" = "cron.maia.test " ]; then
+            ok "the digest and the reminder greet the mail server as the host they come from, cron.maia.test"
+        else
+            fail "the digest and the reminder greet the mail server as: ${greetings:-nothing}"
+        fi
+    else
+        skipped "this Maia source's scripts greet the mail server as localhost.localdomain"
+    fi
+else
+    skipped "this Maia source counts the time since the last digest against the host's clock: in New York time an 8-hour interval sends one every 3 hours on PostgreSQL"
 fi
 
 # The quarantine list in the web interface escapes the envelope sender and
@@ -1091,6 +1535,106 @@ if ! grep -q -F '<i>mallory</i>' <<<"$view_page"; then
     ok "the message viewer escapes markup in the envelope sender"
 else
     fail "markup in the envelope sender reaches the message viewer as markup"
+fi
+# A message with no From:, To: or Subject:, and parts whose Content-Type
+# has no parameters (no charset): the viewer shows it, with no PHP warnings
+# in maia-web's log. It read the missing parameters and headers anyway, a
+# warning for each. Sources from before the fix skip this.
+if docker exec "$web" grep -q 'isset($structure->ctype_parameters' /var/www/maia/mime.php 2>/dev/null; then
+    bare_mail=$(put_item "Maia regression bare parts" "bare@example.net" 120 9 \
+        "$(printf 'Content-Type: multipart/mixed; boundary=b1\n\n--b1\nContent-Type: text/plain\n\nbare words\n--b1\nContent-Type: application/octet-stream\n\nAAAA\n--b1--\n')" \
+        S "$admin_id")
+    # (the wait comes first: the log is read from the start of the second
+    # the time is taken in, so it would also have what the request before
+    # this one logged in that second)
+    sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    bare_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$bare_mail&cache_type=spam" || true)
+    sleep 1
+    bare_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$bare_page")" = 200 ] && grep -q -F 'bare words' <<<"$bare_page" && [ -z "$bare_log" ]; then
+        ok "the message viewer shows a message with no From:, To: or Subject: and parts with no Content-Type parameters, without PHP warnings"
+    else
+        fail "the viewer, with no From:, To:, Subject: or Content-Type parameters: HTTP $(tail -n 1 <<<"$bare_page"), the text shown $(grep -c -F 'bare words' <<<"$bare_page") times, $(grep -c . <<<"$bare_log") PHP log lines"
+        head -n 6 <<<"$bare_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $bare_mail; DELETE FROM maia_mail WHERE id = $bare_mail;" | sql
+else
+    skipped "this Maia source's mail viewer reads Content-Type parameters and headers that are not there"
+fi
+# Encoded words in a charset iconv does not know, which iconv_mime_decode()
+# leaves as they are: the viewer decodes them itself, each on its own, with
+# no PHP warnings. It never replaced a Q encoded word and so looped on it
+# until PHP's time limit; and it took two encoded words as one, losing the
+# text between them. Sources from before the fix skip this.
+if has_fix mime.php '[^?]*\?([BQ])'; then
+    qword_mail=$(put_item "Maia regression encoded words" qword@example.net 200 9 \
+        "$(printf 'From: =?x-unknown?Q?Ren=E9_Dupont?= <rene@example.net>\nTo: %s\nSubject: Re: =?x-unknown?Q?caf=E9_cr=E8me?= and =?x-unknown?B?Zmlyc3Q=?=\nContent-Type: text/plain\n\nencoded words\n' "$admin")" \
+        S "$admin_id")
+    sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    qword_page=$(curl -s --max-time 60 -w '\n%{http_code} %{time_total}' -b "$list_jar" "$base/hosted-mail/view.php?id=$qword_mail&cache_type=spam" || true)
+    sleep 1
+    qword_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    qword_end=$(tail -n 1 <<<"$qword_page")
+    if [ "${qword_end%% *}" = 200 ] && grep -q -F 'Re: café crème and first' <<<"$qword_page" \
+            && grep -q -F 'René Dupont' <<<"$qword_page" && [ -z "$qword_log" ]; then
+        ok "the message viewer decodes Q and B encoded words in a charset iconv does not know, each on its own, without PHP warnings"
+    else
+        fail "the viewer, with encoded words iconv does not decode: HTTP ${qword_end%% *} after ${qword_end#* } s, the subject decoded $(grep -c -F 'Re: café crème and first' <<<"$qword_page") times, the sender's name $(grep -c -F 'René Dupont' <<<"$qword_page") times, $(grep -c . <<<"$qword_log") PHP log lines"
+        head -n 6 <<<"$qword_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $qword_mail; DELETE FROM maia_mail WHERE id = $qword_mail;" | sql
+else
+    skipped "this Maia source's mail viewer loops on a Q encoded word iconv does not decode"
+fi
+# A message in a charset iconv does not know, as spam names "unknown-8bit":
+# the viewer shows its Latin-1 text and header words, and a header word in
+# UTF-8, with no PHP warnings. iconv() warned and gave nothing, so they came
+# out blank. Sources from before the fix skip this.
+if has_fix mime.php 'function to_utf8('; then
+    charset_mail=$(put_item "Maia regression unknown charset" charset@example.net 200 9 \
+        "$(printf 'From: =?x-unknown?B?UmVuw6k=?= <rene@example.net>\nTo: %s\nSubject: =?x-unknown?Q?na=EFve?= subject\nContent-Type: text/plain; charset=unknown-8bit\nContent-Transfer-Encoding: quoted-printable\n\nna=EFve body\n' "$admin")" \
+        S "$admin_id")
+    sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    charset_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$charset_mail&cache_type=spam" || true)
+    sleep 1
+    charset_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$charset_page")" = 200 ] && grep -q -F 'naïve subject' <<<"$charset_page" \
+            && grep -q -F 'René' <<<"$charset_page" && grep -q -F 'naïve body' <<<"$charset_page" && [ -z "$charset_log" ]; then
+        ok "the message viewer shows a message in a charset iconv does not know, its body and headers, without PHP warnings"
+    else
+        fail "the viewer, with a charset iconv does not know: HTTP $(tail -n 1 <<<"$charset_page"), the subject shown $(grep -c -F 'naïve subject' <<<"$charset_page") times, the sender's name $(grep -c -F 'René' <<<"$charset_page") times, the body $(grep -c -F 'naïve body' <<<"$charset_page") times, $(grep -c . <<<"$charset_log") PHP log lines"
+        head -n 6 <<<"$charset_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $charset_mail; DELETE FROM maia_mail WHERE id = $charset_mail;" | sql
+else
+    skipped "this Maia source's mail viewer shows nothing, and logs PHP warnings, for text in a charset iconv does not know"
+fi
+# A message whose first line is an mbox ">From " line, with an empty
+# Subject: header: the viewer shows it, with no PHP warnings. Maia's copy of
+# Mail_mimeDecode called substring(), which PHP does not have, on the ">From "
+# line, a fatal error; and it read the first character of the empty header,
+# a warning. Modules from before the fix skip this.
+if docker exec "$web" grep -q -F -- 'substr($value, 1); // remove mbox' /usr/share/maia/vendor/maia/mail-mimedecode/Mail/mimeDecode.php 2>/dev/null; then
+    mbox_mail=$(put_item "Maia regression mbox line" mbox@example.net 200 9 \
+        "$(printf '>From mbox@example.net Sun Dec 20 08:00:00 2026\nSubject:\nFrom: mbox@example.net\nTo: %s\nContent-Type: text/plain\n\nafter an mbox line\n' "$admin")" \
+        S "$admin_id")
+    sleep 1
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    mbox_page=$(curl -s --max-time 60 -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/view.php?id=$mbox_mail&cache_type=spam" || true)
+    sleep 1
+    mbox_log=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$mbox_page")" = 200 ] && grep -q -F 'after an mbox line' <<<"$mbox_page" && [ -z "$mbox_log" ]; then
+        ok "the message viewer shows a message that starts with an mbox \">From \" line and has an empty Subject:, without PHP warnings"
+    else
+        fail "the viewer, with an mbox \">From \" line and an empty Subject:: HTTP $(tail -n 1 <<<"$mbox_page"), the text shown $(grep -c -F 'after an mbox line' <<<"$mbox_page") times, $(grep -c . <<<"$mbox_log") PHP log lines"
+        head -n 6 <<<"$mbox_log" | sed 's/^/       /'
+    fi
+    echo "DELETE FROM maia_mail_recipients WHERE mail_id = $mbox_mail; DELETE FROM maia_mail WHERE id = $mbox_mail;" | sql
+else
+    skipped "this Maia source's Mail_mimeDecode stops on an mbox \">From \" line, and warns on an empty header"
 fi
 
 # A quarantine list comes a page at a time: as many items as the account's
@@ -1192,6 +1736,32 @@ else
     skipped "this Maia source's lists and viewer take any list name from the address"
 fi
 
+# The first-run setup page (internal-init.php) sent everyone to
+# /maia/index.php, wherever Maia is; it sends you to index.php beside it.
+# A digest's confirm-all link logged a PHP warning in the login page, which
+# read a user_token such a link does not have (a wrong token here: nothing
+# is confirmed).
+if has_fix internal-init.php 'header("Location: index.php")'; then
+    ic_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    ic_errors_before=$(ic_errors)
+    ic_to=$(curl -s -o /dev/null -w '%{redirect_url}' "$base/hosted-mail/internal-init.php" || true)
+    ic_code=$(curl -s -o /dev/null -w '%{http_code}' \
+                  "$base/hosted-mail/xlogin.php?action=confirm.php&id=$admin_id&euid=$admin_id&token=not-a-token&ts=2099-01-01%2000%3A00%3A00" || true)
+    ic_errors_after=$(ic_errors)
+    case "$ic_to" in
+        */hosted-mail/index.php)
+            if [ "$ic_errors_after" = "$ic_errors_before" ] && [ "${ic_code:0:1}" != 5 ]; then
+                ok "the first-run setup page sends you to index.php beside it, and a confirm-all link logs no PHP warning"
+            else
+                fail "a confirm-all link: HTTP $ic_code, PHP warnings or errors $((ic_errors_after - ic_errors_before))"
+                docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 3
+            fi ;;
+        *) fail "the first-run setup page sends you to '$ic_to', not index.php beside it" ;;
+    esac
+else
+    skipped "this Maia source's first-run setup page sends you to /maia/index.php"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
@@ -1275,13 +1845,277 @@ else
     skipped "this Maia source's Admin > Themes cannot install or uninstall a theme"
 fi
 
+# Admin Help. In every language but English some paragraphs were missing
+# (Norwegian lacked 13), so the page logged PHP warnings and showed empty
+# paragraphs; its link for ending an impersonation went to adminindex.php,
+# which does not exist; and the Languages page's [?] led to an anchor the
+# help page did not have (install_language). The redesigned pages' link
+# from a domain's transport settings had the same problem (domain_tranport).
+if has_fix adminhelp.php 'href="admindex.php'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    help_page=$(mktemp)
+    # the language is chosen at login: one session in each
+    for help_code_lang in no de fr; do
+        curl -s -o /dev/null -c "$help_page.$help_code_lang" -b "$help_page.$help_code_lang" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$help_code_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+    done
+    errors_before=$(web_errors)
+    help_empty=0
+    for help_code_lang in no de fr; do
+        curl -s -b "$help_page.$help_code_lang" -o "$help_page" "$base/hosted-mail/adminhelp.php" || true
+        help_empty=$((help_empty + $(grep -c -e '<p id="[a-z_]*">[[:space:]]*</p>' -e '<p></p>' -e '<b></b>' "$help_page" || true)))
+        rm -f "$help_page.$help_code_lang"
+    done
+    errors_after=$(web_errors)
+    help_links=$(grep -c -e 'href="admindex.php' "$help_page" || true)
+    help_bad=$(grep -c -e 'adminindex.php' "$help_page" || true)
+    # the anchor, as the original themes write it (name=) or the redesigned page (id=)
+    help_ids=$(grep -c -e 'id="install_languages"' -e 'name="install_languages"' "$help_page" || true)
+    lang_link=$(curl -s -b "$list_jar" "$base/hosted-mail/adminlanguages.php" | grep -c 'adminhelp.php[^"]*#install_languages["?]' || true)
+    help_transport=1
+    if has_fix themes/common/templates/adminhelp.tpl 'id="domain_transport"'; then
+        help_transport=$(grep -c 'id="domain_transport"' "$help_page" || true)
+    fi
+    if [ "$errors_after" = "$errors_before" ] && [ "$help_empty" = 0 ] && [ "$help_links" -ge 1 ] && [ "$help_bad" = 0 ] \
+            && [ "$help_ids" -ge 1 ] && [ "$lang_link" -ge 1 ] && [ "$help_transport" -ge 1 ]; then
+        ok "Admin Help in Norwegian, German and French has every paragraph, logs no PHP warnings, and its links and anchors lead somewhere"
+    else
+        fail "Admin Help: $((errors_after - errors_before)) PHP warnings, $help_empty empty paragraphs, admindex.php link $help_links, adminindex.php $help_bad, install_languages anchor $help_ids, Languages' [?] to it $lang_link, domain_transport anchor $help_transport"
+    fi
+    rm -f "$help_page"
+else
+    skipped "this Maia source's Admin Help has missing paragraphs and links that lead nowhere"
+fi
+
+# Admin > Languages, Virus Aliases, Users and Domains. Installing or
+# uninstalling a language, and adding or deleting a virus alias, stopped with
+# a PHP error (the queries were written for the old database library), and
+# the alias page offered no viruses to choose from (its list of viruses was
+# never queried). Looking up an account with / or ( in the name gave PHP
+# warnings, and a "." in it matched any character. Deleting a domain without
+# ticking "Delete all addresses" gave a PHP warning, and a list of no domain
+# numbers an SQL error. When the mail with a new account's login name and
+# password could not be sent the page stopped with an error after making the
+# account (or said the address had not been added).
+if has_fix xadminlanguages.php "preg_match('/^[a-z]{2}\$/'" && has_fix xadminviruses.php 'AS both_names' \
+        && has_fix xadminusers.php 'preg_quote($lookup' && has_fix xadmindomains.php "!empty(\$_POST['deleteaddresses'])"; then
+    # web_errors: the PHP warnings and errors the web container has logged so far
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    adm_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminusers.php" | grep -o 'name="ufid" value="[^"]*"' \
+                   | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    # adm_post PAGE FIELD...: the form sent to the page as the administrator;
+    # prints the answer's status, and keeps the answer in $adm_page
+    adm_page=$(mktemp)
+    adm_post() {
+        local page=$1 args=() field; shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o "$adm_page" -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$adm_ufid" "${args[@]}" \
+            "$base/hosted-mail/$page" || true
+    }
+    errors_before=$(web_errors)
+
+    # Languages: install Dutch, then uninstall it with the box of the
+    # redesigned page and with the field of the old one; an account that had
+    # chosen it is moved to the default language (the instance's own, then
+    # the site's, as config.php takes them).
+    site_lang=$(docker exec "$web" sh -c 'printf %s "${MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE:-${MAIA_DEFAULT_LANGUAGE:-en}}"' 2>/dev/null || true)
+    nl_was=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    nl_id=$(echo "SELECT id FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    other_lang=$(echo "SELECT language FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_languages SET installed = 'N' WHERE abbreviation = 'nl';" | sql
+    install_code=$(adm_post xadminlanguages.php "install=Install" "language=nl")
+    installed=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET language = 'nl' WHERE id = $other_id;" | sql
+    uninstall_code=$(adm_post xadminlanguages.php "uninstall=Uninstall" "languages[]=$nl_id")
+    uninstalled=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    moved=$(echo "SELECT language FROM maia_users WHERE id = $other_id;" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_languages SET installed = 'Y' WHERE abbreviation = 'nl';" | sql
+    old_code=$(adm_post xadminlanguages.php "uninstall=Uninstall" "nl=$nl_id")
+    old_uninstalled=$(echo "SELECT installed FROM maia_languages WHERE abbreviation = 'nl';" | sql | tr -d '[:space:]')
+    odd_code=$(adm_post xadminlanguages.php "install=Install" "language=../nl")
+    if [ "$install_code$uninstall_code$old_code$odd_code" = 302302302302 ] && [ "$installed" = Y ] && [ "$uninstalled" = N ] \
+            && [ "$moved" = "${site_lang:-en}" ] && [ "$old_uninstalled" = N ]; then
+        ok "Admin > Languages installs and uninstalls a language (from either page's form), and moves its accounts to the default language"
+    else
+        fail "languages: install HTTP $install_code (installed '$installed'), uninstall HTTP $uninstall_code ('$uninstalled', account now '$moved', default '${site_lang:-en}'), old form HTTP $old_code ('$old_uninstalled'), '../nl' HTTP $odd_code"
+    fi
+    echo "UPDATE maia_languages SET installed = '${nl_was:-N}' WHERE abbreviation = 'nl';
+          UPDATE maia_users SET language = '${other_lang:-en}' WHERE id = $other_id;" | sql
+
+    # Virus aliases: both test viruses are offered; making B an alias of A
+    # adds B's count to A's and removes B; the alias is deleted with the box
+    # of the redesigned page, and another with the field of the old one.
+    sql <<SQL
+DELETE FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';
+DELETE FROM maia_viruses WHERE virus_name LIKE 'Maia.Test.%';
+INSERT INTO maia_viruses (id, virus_name, count) VALUES (930001, 'Maia.Test.Virus-A', 3), (930002, 'Maia.Test.Virus-B', 2);
+SQL
+    offered=$(curl -s -b "$list_jar" "$base/hosted-mail/adminviruses.php" | grep -c -e '>Maia.Test.Virus-A<' -e '>Maia.Test.Virus-B<' || true)
+    add_code=$(adm_post xadminviruses.php "add=Add" "alias=930002" "virus=930001")
+    aliases=$(echo "SELECT CONCAT(virus_id, '=', virus_alias, ';') FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';" | sql | tr -d '\n ')
+    a_count=$(echo "SELECT count FROM maia_viruses WHERE id = 930001;" | sql | tr -d '[:space:]')
+    b_left=$(echo "SELECT COUNT(*) FROM maia_viruses WHERE id = 930002;" | sql | tr -d '[:space:]')
+    self_code=$(adm_post xadminviruses.php "add=Add" "alias=930001" "virus=930001")
+    del_code=$(adm_post xadminviruses.php "delete=Delete" "aliases[]=930001:Maia.Test.Virus-B")
+    echo "INSERT INTO maia_virus_aliases (virus_id, virus_alias) VALUES (930001, 'Maia.Test.Alias C');" | sql
+    old_del_code=$(adm_post xadminviruses.php "delete=Delete" "Maia_Test_Alias_C=930001")
+    left=$(echo "SELECT COUNT(*) FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';" | sql | tr -d '[:space:]')
+    a_left=$(echo "SELECT COUNT(*) FROM maia_viruses WHERE id = 930001;" | sql | tr -d '[:space:]')
+    if [ "$offered" -ge 2 ] && [ "$add_code$self_code$del_code$old_del_code" = 302302302302 ] \
+            && [ "$aliases" = "930001=Maia.Test.Virus-B;" ] && [ "$a_count" = 5 ] && [ "$b_left" = 0 ] \
+            && [ "$left" = 0 ] && [ "$a_left" = 1 ]; then
+        ok "Admin > Virus Aliases offers the viruses, makes one an alias of another (counted as one), and deletes aliases (from either page's form)"
+    else
+        fail "virus aliases: offered $offered of 2; add HTTP $add_code (aliases '$aliases', count $a_count, alias's own row left $b_left); alias of itself HTTP $self_code; delete HTTP $del_code and $old_del_code ($left left, virus kept $a_left)"
+    fi
+    echo "DELETE FROM maia_virus_aliases WHERE virus_alias LIKE 'Maia.Test.%';
+          DELETE FROM maia_viruses WHERE virus_name LIKE 'Maia.Test.%';" | sql
+
+    # Users: looking up names with / ( and . in them.
+    adm_found() { grep -c 'ximpersonate.php' "$adm_page" || true; }
+    slash_code=$(adm_post xadminusers.php "button_find=Find" "lookup=a/b")
+    paren_code=$(adm_post xadminusers.php "button_find=Find" "lookup=admin(")
+    adm_post xadminusers.php "button_find=Find" "lookup=$admin" >/dev/null; exact=$(adm_found)
+    adm_post xadminusers.php "button_find=Find" "lookup=${admin%?}." >/dev/null; dotted=$(adm_found)
+    adm_post xadminusers.php "button_find=Find" "lookup=${admin%%@*}*" >/dev/null; starred=$(adm_found)
+    if [ "$slash_code$paren_code" = 200200 ] && [ "$exact" -ge 1 ] && [ "$dotted" = 0 ] && [ "$starred" -ge 1 ]; then
+        ok "Admin > Users looks up names with / and ( in them, takes a . as a dot and * as any characters"
+    else
+        fail "looking up accounts: 'a/b' HTTP $slash_code, 'admin(' HTTP $paren_code; '$admin' found $exact, '${admin%?}.' found $dotted (should be 0), '${admin%%@*}*' found $starred"
+    fi
+
+    # Domains: delete one without its addresses, and send no domain number.
+    add_code=$(adm_post xadmindomains.php "adddomain=Add" "newdomain=@maia-test-del.example")
+    dom_id=$(echo "SELECT id FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql | tr -d '[:space:]')
+    domains_before=$(echo "SELECT COUNT(*) FROM maia_domains;" | sql | tr -d '[:space:]')
+    odd_code=$(adm_post xadmindomains.php "delete=Delete" "domains[]=abc")
+    odd_count=$(echo "SELECT COUNT(*) FROM maia_domains;" | sql | tr -d '[:space:]')
+    del_code=$(adm_post xadmindomains.php "delete=Delete" "domains[]=${dom_id:-0}")
+    dom_left=$(echo "SELECT COUNT(*) FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql | tr -d '[:space:]')
+    if [ "$add_code$odd_code$del_code" = 302302302 ] && [ -n "$dom_id" ] && [ "$odd_count" = "$domains_before" ] && [ "$dom_left" = 0 ]; then
+        ok "Admin > Domains deletes a domain without its addresses, and nothing when no domain's number is sent"
+    else
+        fail "domains: add HTTP $add_code (id '${dom_id}'), no number HTTP $odd_code ($odd_count domains, were $domains_before), delete HTTP $del_code ($dom_left left)"
+    fi
+    echo "DELETE FROM maia_users WHERE user_name = '@maia-test-del.example';
+          DELETE FROM users WHERE email = '@maia-test-del.example';
+          DELETE FROM maia_domains WHERE domain = '@maia-test-del.example';" | sql
+
+    errors_after=$(web_errors)
+    if [ "$errors_after" = "$errors_before" ]; then
+        ok "the administration pages logged no PHP warnings or errors doing all that"
+    else
+        fail "the administration pages logged $((errors_after - errors_before)) PHP warnings or errors:"
+        docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' | tail -n $((errors_after - errors_before)) | sed 's/^/     /'
+    fi
+
+    # A new account whose login mail cannot be sent is still made, and the
+    # page says both.
+    if has_fix xadminusers.php 'login mail not sent'; then
+        tpl_was=$(echo "SELECT newuser_template_file FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        auth_was=$(echo "SELECT internal_auth FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        echo "UPDATE maia_config SET newuser_template_file = '/nonexistent/newuser.tpl', internal_auth = 'Y' WHERE id = 0;" | sql
+        mail_code=$(adm_post xadminusers.php "button_add=Add" "new_email=maia-test-nomail@example.com")
+        made=$(echo "SELECT COUNT(*) FROM users WHERE email = 'maia-test-nomail@example.com';" | sql | tr -d '[:space:]')
+        if [ "$mail_code" = 200 ] && [ "$made" = 1 ] && grep -q -F 'maia-test-nomail@example.com has been added' "$adm_page" \
+                && grep -q -F '/nonexistent/newuser.tpl' "$adm_page"; then
+            ok "a new account whose login mail cannot be sent is made, and the page says it was added and that the mail was not sent"
+        else
+            fail "adding an account with no mail template: HTTP $mail_code, made $made; the page says: $(grep -o -e 'has been added' -e 'could NOT be added' -e 'could not be sent[^<]*' "$adm_page" | tr '\n' ' ')"
+        fi
+        echo "UPDATE maia_config SET newuser_template_file = '${tpl_was}', internal_auth = '${auth_was:-N}' WHERE id = 0;
+              DELETE FROM maia_users WHERE id IN (SELECT maia_user_id FROM users WHERE email = 'maia-test-nomail@example.com');
+              DELETE FROM users WHERE email = 'maia-test-nomail@example.com';" | sql
+    else
+        skipped "this Maia source's Admin > Users stops with an error when a new account's login mail cannot be sent"
+    fi
+    rm -f "$adm_page"
+else
+    skipped "this Maia source's Admin > Languages and Virus Aliases stop with PHP errors"
+fi
+
+# Admin > System Configuration: a setting the database would refuse (an
+# empty or too large number, too long a text) stopped the save with an error
+# (HTTP 500), and nothing was saved. Now nothing is saved and the page comes
+# back with what was entered; a save that sends only some settings
+# changes those and keeps the rest; values no form offers are refused.
+if has_fix xadminsystem.php 'adminsystem_invalid'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    sys_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -o 'name="ufid" value="[^"]*"' \
+                   | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    sys_post() {
+        local args=() field
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$sys_ufid" "${args[@]}" \
+            "$base/hosted-mail/xadminsystem.php" || true
+    }
+    sys_now() { echo "SELECT CONCAT(size_limit, '|', expiry_period, '|', smtp_port, '|', banner_title, '|', oversize_policy, '|', currency_label)
+                       FROM maia_config WHERE id = 0;" | sql | tr -d '\n'; }
+    sys_was=$(sys_now)
+    errors_before=$(web_errors)
+    bad_code=$(sys_post "size_limit=" "expiry_period=12" "smtp_port=70000" "currency_label=XXXXXXXXXXXXXXXXXXXX")
+    after_bad=$(sys_now)
+    # the page shows what was entered again (expiry period 12, not what is stored)
+    reshown=$(curl -s -b "$list_jar" "$base/hosted-mail/adminsystem.php" | grep -o '<input[^>]*name="expiry_period"[^>]*>' \
+                  | grep -c 'value="12"' || true)
+    part_code=$(sys_post "banner_title=Maia Test Banner")
+    after_part=$(sys_now)
+    odd_code=$(sys_post "oversize_policy=X" "use_icons=maybe" "expiry_period=13")
+    after_odd=$(sys_now)
+    errors_after=$(web_errors)
+    want_part=$(printf '%s' "$sys_was" | awk -F'|' -v OFS='|' '{ $4 = "Maia Test Banner"; print }')
+    if [ "$bad_code$part_code$odd_code" = 302302302 ] && [ "$after_bad" = "$sys_was" ] && [ "${reshown:-0}" = 1 ] \
+            && [ "$after_part" = "$want_part" ] && [ "$after_odd" = "$want_part" ] && [ "$errors_after" = "$errors_before" ]; then
+        ok "Admin > System Configuration saves nothing when a setting is wrong (and shows what was entered), saves only what is sent, and logs no PHP errors"
+    else
+        fail "System Configuration: wrong values HTTP $bad_code (stored '$after_bad', was '$sys_was', entered values shown: $reshown); only the banner HTTP $part_code ('$after_part'); values no form offers HTTP $odd_code ('$after_odd'); PHP errors $((errors_after - errors_before))"
+    fi
+    banner_was=$(printf '%s' "$sys_was" | cut -d'|' -f4)
+    sys_post "banner_title=$banner_was" >/dev/null
+else
+    skipped "this Maia source's Admin > System Configuration stops with an error when a setting is wrong"
+fi
+
+# The Czech and Latvian names in the schema's list of languages had a
+# control character (U+009A, a Windows-1252 byte converted as if it were
+# Latin-1) where "š" belongs. A new install's database has them right.
+if docker exec "$web" grep -q -F 'Latvie&#x0161;u' /usr/share/maia/schema/maia-mysql.sql 2>/dev/null; then
+    lang_names=$(echo "SELECT CONCAT(abbreviation, '=', language_name, ';') FROM maia_languages
+                       WHERE abbreviation IN ('cs', 'lv') ORDER BY abbreviation;" | sql | tr -d '\n')
+    if [ "$lang_names" = "cs=&#x010C;e&#x0161;tina;lv=Latvie&#x0161;u;" ]; then
+        ok "a new install names Czech and Latvian with the right letters"
+    else
+        fail "the Czech and Latvian names in a new install: '$lang_names'"
+    fi
+else
+    skipped "this Maia source's schema has a control character in the Czech and Latvian names"
+fi
+
 # The Welcome page names the protection level in use: one of the four presets,
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
 # preset ever matched, and the page said "Custom" whatever had been chosen.
+# Both themes Maia comes with are tested: Ocean Surf marks the level with a
+# radio button ("checked"), Desert Sand with the entry of a drop-down
+# ("selected").
 if has_fix welcome.php 'numbers compared as numbers'; then
+    # welcome_marked: the levels the Welcome page shows as the one in use
+    welcome_marked() {
+        local page
+        page=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" || true; } | tr '\n' ' ')
+        {
+            grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' <<<"$page" || true
+            if grep -q '<select name="protection_level"' <<<"$page"; then
+                sed 's/.*<select name="protection_level"//; s#</select>.*##' <<<"$page" \
+                    | grep -o '<option value="[a-z]*"[^>]*selected' || true
+            fi
+        } | sed 's/.*value="//; s/".*//' | tr '\n' ' '
+    }
     # (Choosing a level rewrites the policy of each of the account's
-    # addresses: each one is noted first, column by column, and put back.)
+    # addresses: each one is noted first, column by column, and put back.
+    # So is the account's theme.)
+    welcome_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
     policies_before=""
     for policy_id in $(echo "SELECT DISTINCT policy_id FROM users WHERE maia_user_id = $admin_user_id;" | sql); do
         policy_set=""
@@ -1296,27 +2130,68 @@ if has_fix welcome.php 'numbers compared as numbers'; then
         done
         policies_before="$policies_before$policy_id|${policy_set#, }"$'\n'
     done
-    welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
-                       | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
-    levels_named=""
-    for level in high medium low off; do
-        curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
-            -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
-        marked=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" \
-                     | grep -o 'name="protection_level" value="[a-z]*"[^>]*checked' | sed 's/.*value="//; s/".*//' | tr '\n' ' '; } || true)
-        levels_named="$levels_named $level:${marked:-none}"
+    welcome_results=""
+    for welcome_theme_path in ocean_surf desert_sand; do
+        case $welcome_theme_path in ocean_surf) welcome_theme_name="Ocean Surf" ;; *) welcome_theme_name="Desert Sand" ;; esac
+        echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$welcome_theme_path')
+              WHERE id = $admin_user_id;" | sql
+        welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
+                           | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+        levels_named=""
+        for level in high medium low off; do
+            curl -s -o /dev/null -b "$list_jar" --data-urlencode "ufid=$welcome_ufid" -d "protection_level=$level" \
+                -d 'change_protection=Change' "$base/hosted-mail/welcome.php" || true
+            marked=$(welcome_marked)
+            levels_named="$levels_named $level:${marked:-none}"
+        done
+        welcome_results="$welcome_results$welcome_theme_name|$levels_named"$'\n'
     done
     # Back as they were, before anything else is filtered for the administrator.
     while IFS='|' read -r policy_id policy_set; do
         [ -z "$policy_id" ] || echo "UPDATE policy SET $policy_set WHERE id = $policy_id;" | sql
     done <<<"$policies_before"
-    if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
-        ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off)"
-    else
-        fail "the Welcome page after choosing each level (chosen:marked):$levels_named"
-    fi
+    case "$welcome_theme" in
+        ''|NULL) echo "UPDATE maia_users SET theme_id = NULL WHERE id = $admin_user_id;" | sql ;;
+        *)       echo "UPDATE maia_users SET theme_id = $welcome_theme WHERE id = $admin_user_id;" | sql ;;
+    esac
+    while IFS='|' read -r welcome_theme_name levels_named; do
+        [ -n "$welcome_theme_name" ] || continue
+        if [ "$(tr -d ' ' <<<"$levels_named")" = "high:highmedium:mediumlow:lowoff:off" ]; then
+            ok "the Welcome page names each preset protection level after it is chosen (High, Medium, Low, Off), in $welcome_theme_name"
+        else
+            fail "the Welcome page in $welcome_theme_name after choosing each level (chosen:marked):$levels_named"
+        fi
+    done <<<"$welcome_results"
 else
     skipped "this Maia source's Welcome page compares the protection level with the presets as text"
+fi
+
+# The tab of the Settings page, and the domain of domainsettings.php, are
+# numbers in the page's address. They were put into the page as they came,
+# so that a link could carry markup or a script into it.
+if ! has_fix settings.php "assign('tab', \$_GET['tab'])" && ! has_fix domainsettings.php 'trim($_GET["domain"])'; then
+    param_bad=""
+    # param_page PAGE PARAMETER VALUE: the page, asked for with that value
+    param_page() { curl -s -G -b "$list_jar" --data-urlencode "$2=$3" "$base/hosted-mail/$1" || true; }
+    # (the page's own part comes first: it is no use to look for the value
+    # in a page that is not shown)
+    param_text=$(param_page settings.php tab '1});maia_test(1);//</script><i>maia-test</i>')
+    grep -q -F 'action="xsettings.php' <<<"$param_text" || param_bad="$param_bad settings.php is not shown;"
+    ! grep -q -e 'maia_test(1)' -e '<i>maia-test' <<<"$param_text" || param_bad="$param_bad settings.php has the tab as it came;"
+    param_text=$(param_page settings.php tab 1)
+    grep -q -E 'selected: *1 *\}|settings\.php[^"]*tab=' <<<"$param_text" || param_bad="$param_bad settings.php?tab=1 does not open the second tab;"
+    if docker exec "$web" test -e /var/www/maia/domainsettings.php; then
+        param_text=$(param_page domainsettings.php domain "$admin_domain\"><i>maia-test</i>")
+        grep -q -F "name=\"domain_id\" value=\"$admin_domain\"" <<<"$param_text" || param_bad="$param_bad domainsettings.php is not shown;"
+        ! grep -q -F '<i>maia-test' <<<"$param_text" || param_bad="$param_bad domainsettings.php has the domain as it came;"
+    fi
+    if [ -z "$param_bad" ]; then
+        ok "the Settings pages take the tab and the domain in their address as numbers alone"
+    else
+        fail "the tab or domain in the address of the Settings pages:$param_bad"
+    fi
+else
+    skipped "this Maia source's Settings pages take the tab and the domain in their address as they come"
 fi
 
 # The allow/block list stores a whole domain as "*@domain" but looked it up
@@ -1344,6 +2219,116 @@ if has_fix maia_db/wblist.php 'It is given that form before'; then
     fi
 else
     skipped "this Maia source's allow/block list cannot add a domain that is already in it"
+fi
+
+# Words missing from languages. Eleven had none for the tabs of the Settings
+# page, a domain's transport and the mail viewer's links, German none for the
+# buttons of the mail lists; each was a blank label and a PHP warning. 21
+# language files were not UTF-8, so that their accented letters were not
+# shown. View Raw logged warnings in every language, and so did the settings
+# of a domain with no user left to make its administrator.
+if has_fix locale/de/listcache.php "'button_ns_delete'" && has_fix view.php "assign('headers', array())"; then
+    # Every string English has, unless no page uses it, is in some file of
+    # each language, and every file is UTF-8. (The Help page's own strings
+    # are not looked at here.)
+    lw_files=$(docker exec -w /var/www/maia "$web" php -r '
+        $has = array(); $bad = array();
+        foreach (glob("locale/*/*.php") as $file) {
+            if (!preg_match("//u", file_get_contents($file))) { $bad[] = "$file is not UTF-8"; }
+            $lang = array();
+            include $file;
+            $code = basename(dirname($file));
+            $has[$code] = (isset($has[$code]) ? $has[$code] : array()) + $lang;
+            if ($code == "en" && basename($file) == "help.php") { $help = $lang; }
+        }
+        $pages = "";
+        foreach (array_merge(glob("*.php"), glob("maia_db/*.php"), glob("themes/*/templates/*.tpl"), glob("themes/*/templates/*/*.tpl")) as $file) {
+            $pages .= file_get_contents($file);
+        }
+        foreach ($has as $code => $lang) {
+            foreach (array_keys(array_diff_key($has["en"], $lang, $help)) as $key) {
+                if (preg_match("/lang(\\.|\\[.)$key\\b/", $pages)) { $bad[] = "$code has no $key"; }
+            }
+        }
+        echo count($has), " languages\n", implode("\n", $bad), "\n";' 2>&1 || true)
+    if [ "$lw_files" = "13 languages" ]; then
+        ok "each of the 13 languages has every string that a page uses, and its files are UTF-8"
+    else
+        fail "the language files: $(grep -c -e ' has no ' -e ' is not UTF-8' <<<"$lw_files" || true) things wrong"
+        head -n 12 <<<"$lw_files" | sed 's/^/       /'
+    fi
+
+    # The pages themselves, in each language and theme: the settings of an
+    # account and of a domain, and a mail as shown and raw.
+    lw_errors() { docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    lw_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lw_mail=$(put_item "Maia regression languages" "words@sender.example" 120 9 \
+        "$(printf 'From: words@example.net\nTo: %s\nSubject: words\n\na few words\n' "$admin")" S "$admin_id")
+    lw_post() {
+        # lw_post PAGE FIELD...: a form with the token of the page last shown
+        local page=$1 args=() field; shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -L -o "$lw_jar.page" -b "$lw_jar" "${args[@]}" \
+            --data-urlencode "ufid=$({ grep -o 'name="ufid" value="[^"]*"' "$lw_jar.page" | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)" \
+            "$base/hosted-mail/$page" || true
+    }
+    lw_said() { { grep -A 2 'class="messagebox"' "$lw_jar.page" | sed 's/<[^>]*>//g; s/^.*class="messagebox".*>//' | tr -d '\n'; } || true; }
+    lw_bad="" lw_pages=0 lw_themes="" lw_domain='@maia-test-words.example'
+    lw_before=$(lw_errors | wc -l)
+    for lw_path in ocean_surf desert_sand; do
+        lw_id=$(echo "SELECT id FROM maia_themes WHERE path = '$lw_path';" | sql | tr -d '[:space:]')
+        [ -n "$lw_id" ] || continue
+        lw_themes="$lw_themes $lw_path"
+        echo "UPDATE maia_users SET theme_id = $lw_id WHERE id = $admin_id;" | sql
+        for lw_lang in cs da de en fr hu it ja nl no pt ru sv; do
+            lw_jar=$(mktemp)
+            curl -s -o /dev/null -c "$lw_jar" -b "$lw_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d "language=$lw_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            lw_get() {
+                # lw_get PAGE WORDS: the page has these words
+                lw_pages=$((lw_pages + 1))
+                curl -s -L -o "$lw_jar.page" -b "$lw_jar" "$base/hosted-mail/$1" || true
+                grep -q -F -- "$2" "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang ${1%%[?]*}: no '$2';"
+            }
+            lw_get settings.php '#addresslist_settings"'
+            lw_get "view.php?id=$lw_mail&cache_type=spam" 'words@sender.example'
+            # (Ocean Surf has links there, with words of their own)
+            [ "$lw_path/$lw_lang" != desert_sand/de ] || grep -q 'Unbestimmt - Löschen' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/de: the viewer's Delete button;"
+            lw_get "view.php?id=$lw_mail&cache_type=spam&raw=y" 'words@sender.example'
+            grep -q 'Subject: words' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang: the raw mail is not shown;"
+            lw_get admindomains.php 'name="newdomain"'
+            lw_post xadmindomains.php "newdomain=$lw_domain" 'adddomain=Add'
+            [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after adding a domain;"
+            lw_user=$(echo "SELECT id FROM maia_users WHERE user_name = '$lw_domain';" | sql | tr -d '[:space:]')
+            curl -s -o /dev/null -b "$lw_jar" "$base/hosted-mail/ximpersonate.php?id=$lw_user" || true
+            lw_get settings.php '#transport"'
+            lw_post xsettings.php "domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')" \
+                'routing_domain=' 'transport=smtp:[mx.example.net]' 'set_transport=Set'
+            [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after setting a transport;"
+            rm -f "$lw_jar" "$lw_jar.page"
+        done
+    done
+    sleep 1
+    lw_log=$(lw_errors | tail -n +"$((lw_before + 1))")
+    echo "UPDATE maia_users SET theme_id = ${lw_theme:-1} WHERE id = $admin_id;
+          DELETE FROM maia_mail_recipients WHERE mail_id = $lw_mail; DELETE FROM maia_mail WHERE id = $lw_mail;" | sql
+    # (the domain is removed as it was added, with its form)
+    lw_domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')
+    lw_jar=$(mktemp)
+    cp "$list_jar" "$lw_jar"
+    curl -s -o "$lw_jar.page" -b "$lw_jar" "$base/hosted-mail/admindomains.php" || true
+    lw_post xadmindomains.php "domains[]=$lw_domain_id" 'deleteaddresses=on' 'delete=Delete'
+    rm -f "$lw_jar" "$lw_jar.page"
+    lw_left=$(echo "SELECT COUNT(*) FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')
+    if [ -z "$lw_bad$lw_log" ] && [ "$lw_pages" -gt 0 ] && [ "$lw_left" = 0 ]; then
+        ok "the settings of an account and of a domain, and a mail as shown and raw, log no PHP warnings in any of the 13 languages ($lw_pages pages; themes:$lw_themes)"
+    else
+        fail "the settings and the mail viewer in each language ($lw_pages pages; themes:${lw_themes:- none}; test domain left: $lw_left):${lw_bad:- all pages shown}"
+        sed 's/^.*PHP /PHP /; s/ in \/.*\//, /' <<<"$lw_log" | sort | uniq -c | head -n 12 | sed 's/^/       /'
+    fi
+else
+    skipped "this Maia source's languages lack words outside the Help page"
 fi
 
 # Languages. Nine languages lacked files that pages require: logging in with
@@ -1394,7 +2379,152 @@ else
     skipped "this Maia source lacks language files that its pages require"
 fi
 wblist_remove "*@$wb_domain"
+
+# The Help page. With icons off, two of its headings read a variable that
+# does not exist, so their menu names were blank; English named buttons the
+# allow/block page no longer has ("select the list ( or ) and click the
+# button"); the links to its Mail Viewer section had the session ID after
+# the "#", and led nowhere; and Danish, Norwegian and Swedish lacked other
+# words of it. Each was a PHP warning too, but for the links. Danish lacked
+# the same words on the Statistics page. In every language, with icons on
+# and off, in each installed theme that has a Help page of its own.
+if has_fix help.php '. $sid . "#mail_viewer"' && has_fix locale/da/display.php '"suspected_ham"'; then
+    web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    hp_icons=$(echo "SELECT use_icons FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+    hp_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    hp_bad="" hp_pages=0 hp_themes=""
+    for hp_path in ocean_surf desert_sand ocean_surf_legacy desert_sand_legacy; do
+        has_fix "themes/$hp_path/templates/help.tpl" '[{$lang.menu_quarantine}]' || continue
+        hp_id=$(echo "SELECT id FROM maia_themes WHERE path = '$hp_path';" | sql | tr -d '[:space:]')
+        [ -n "$hp_id" ] || continue
+        hp_themes="$hp_themes $hp_path"
+        echo "UPDATE maia_users SET theme_id = $hp_id WHERE id = $admin_id;" | sql
+        for hp_lang in cs da de en fr hu it ja nl no pt ru sv; do
+            hp_jar=$(mktemp)
+            curl -s -o /dev/null -c "$hp_jar" -b "$hp_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d "language=$hp_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            for hp_icon in Y N; do
+                echo "UPDATE maia_config SET use_icons = '$hp_icon' WHERE id = 0;" | sql
+                hp_before=$(web_errors)
+                hp_code=$(curl -s -o "$hp_jar.page" -w '%{http_code}' -b "$hp_jar" "$base/hosted-mail/help.php" || true)
+                [ "$hp_lang" != da ] || curl -s -o /dev/null -b "$hp_jar" "$base/hosted-mail/stats.php" || true
+                hp_after=$(web_errors)
+                hp_pages=$((hp_pages + 1))
+                hp_blank=$(grep -c -e '<b></b>' -e '( *or *)' -e '^ *\[\]' "$hp_jar.page" || true)
+                if [ "$hp_code" != 200 ] || [ "$hp_after" != "$hp_before" ] || [ "$hp_blank" != 0 ]; then
+                    hp_bad="$hp_bad $hp_path/$hp_lang/icons $hp_icon (HTTP $hp_code, $((hp_after - hp_before)) PHP warnings, $hp_blank lines with blank words);"
+                fi
+                if [ "$hp_lang" = en ]; then
+                    grep -q -F 'and press <b>Allow</b> or <b>Block</b>' "$hp_jar.page" || hp_bad="$hp_bad $hp_path/en: no Allow or Block button in the text;"
+                    # (every link to the section ends with its name)
+                    hp_links=$(grep -o 'help\.php[^"]*#mail_viewer[^"]*"' "$hp_jar.page" | sort -u | tr -d '\n' || true)
+                    case "$hp_links" in
+                        *'#mail_viewer"') ;;
+                        *) hp_bad="$hp_bad $hp_path/en: the Mail Viewer links ($hp_links);" ;;
+                    esac
+                fi
+            done
+            rm -f "$hp_jar" "$hp_jar.page"
+        done
+    done
+    echo "UPDATE maia_config SET use_icons = '${hp_icons:-Y}' WHERE id = 0; UPDATE maia_users SET theme_id = ${hp_theme:-1} WHERE id = $admin_id;" | sql
+    if [ -z "$hp_bad" ] && [ "$hp_pages" -gt 0 ]; then
+        ok "the Help page has all its words and no PHP warnings in each of the 13 languages, with icons on and off ($hp_pages pages; themes:$hp_themes), and so has the Statistics page in Danish"
+    else
+        fail "the Help page ($hp_pages pages; themes:${hp_themes:- none}):${hp_bad:- none looked at}"
+    fi
+else
+    skipped "this Maia source's Help page has blank words, labels and links that lead nowhere"
+fi
+
+# A language code from outside: pages load the files of the language they
+# are given. login.php?lang=.. (or any code Maia lacks) stopped with an
+# error, and so did logging in with such a code (with a longer one, every
+# page after it). A code sent to Settings was kept for the account, and all
+# its pages stopped. A code Maia lacks now gives the default language, and
+# Settings keeps only a language Maia has.
+if has_fix maia_db/util.php 'function language_or_default'; then
+    lc_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    lc_errors_before=$(lc_errors)
+    lc_bad=""
+    for lc_query in 'lang=..' 'prevlang=..' 'lang=zz' 'lang=%2e%2e'; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' "$base/hosted-mail/login.php?$lc_query" || true)
+        [ "$code" = 200 ] || lc_bad="$lc_bad login.php?$lc_query (HTTP $code);"
+    done
+    for lc_sent in '..' '../x'; do
+        lc_jar=$(mktemp)
+        code=$(curl -s -o /dev/null -w '%{http_code}' -c "$lc_jar" -b "$lc_jar" \
+                   -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                   --data-urlencode "language=$lc_sent" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true)
+        page=$(curl -s -w '\n%{http_code}' -b "$lc_jar" "$base/hosted-mail/welcome.php" || true)
+        if [ "$code" != 302 ] || [ "$(tail -n 1 <<<"$page")" != 200 ] || ! grep -q '</html>' <<<"$page"; then
+            lc_bad="$lc_bad logging in with language '$lc_sent' (HTTP $code, then the Welcome page HTTP $(tail -n 1 <<<"$page"));"
+        fi
+        rm -f "$lc_jar"
+    done
+    lc_was=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/settings.php" | grep -o 'name="ufid" value="[^"]*"' \
+                  | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+    lc_settings() {
+        curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$lc_ufid" -d 'update_misc=1' \
+            --data-urlencode "language=$1" "$base/hosted-mail/xsettings.php" || true
+    }
+    code=$(lc_settings '../x')
+    lc_kept=$(echo "SELECT language FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lc_after=$(curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" "$base/hosted-mail/welcome.php" || true)
+    if [ "$lc_kept" != "$lc_was" ] || [ "$lc_after" != 200 ]; then
+        lc_bad="$lc_bad Settings with language '../x' (HTTP $code, kept '$lc_kept', then the Welcome page HTTP $lc_after);"
+    fi
+    echo "UPDATE maia_users SET language = '$lc_was' WHERE id = $admin_id;" | sql
+    lc_settings "$lc_was" >/dev/null
+    lc_errors_after=$(lc_errors)
+    if [ -z "$lc_bad" ] && [ "$lc_errors_after" = "$lc_errors_before" ]; then
+        ok "a language code Maia lacks, in the login page's address, the login form or Settings, gives the default language"
+    else
+        fail "language codes:$lc_bad PHP warnings or errors $((lc_errors_after - lc_errors_before))"
+        docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' | tail -n 5
+    fi
+else
+    skipped "this Maia source loads the files of any language code it is given (login.php?lang=.. stops with an error)"
+fi
+
 rm -f "$list_jar"
+
+# --- the web interface's PHP files, compiled with every notice on ------------------------
+# The image's PHP compiles every .php file of the web interface (php -l) with
+# all notices on, which the image's settings leave out: nothing may be
+# deprecated, warned about or refused. "${var}" in a string, deprecated since
+# PHP 8.2 and gone in PHP 9, was in two themes' form tag and in the Japanese
+# texts; (double) as a cast and "case ...;" with a semicolon, deprecated since
+# PHP 8.5, in the settings pages and the allow/block list. Once is enough.
+if [ "$kind" = maia-database ]; then
+    if has_fix themes/ocean_surf/code/function.form.php "{\$params['action']}"; then
+        # shellcheck disable=SC2016  # expanded in the container
+        php_lint=$(docker exec "$web" sh -c '
+            n=0
+            for f in $(find /var/www/maia -name "*.php" -type f | sort); do
+                n=$((n + 1))
+                php -n -d error_reporting=-1 -d display_errors=1 -d log_errors=0 -l "$f" 2>&1 \
+                    | grep -E "Deprecated|Warning|Notice|Parse error|Fatal error" | sed "s|^|$f: |"
+            done
+            echo "files: $n"' 2>&1) || true
+        php_files=$(sed -n 's/^files: //p' <<<"$php_lint")
+        php_notices=$(grep -v '^files: ' <<<"$php_lint" || true)
+        if [ "${php_files:-0}" -gt 100 ] && [ -z "$php_notices" ]; then
+            ok "all $php_files PHP files of the web interface compile without a notice, with every notice on"
+        else
+            fail "PHP files of the web interface ($php_files) that do not compile cleanly: $(grep -c . <<<"$php_notices" || true) notices"
+            # Each file once, with what PHP said and on which lines.
+            sed -E 's/^([^:]+): [A-Za-z ]+: (.*) in [^ ]+ on line ([0-9]+)$/\1|\2|\3/' <<<"$php_notices" \
+                | awk -F'|' '{ k = $1 ": " $2; if (!(k in l)) { o[++n] = k; l[k] = $3 } else if (index(" " l[k] " ", " " $3 " ") == 0) l[k] = l[k] " " $3 }
+                             END { for (i = 1; i <= n; i++) print o[i] " (line " l[o[i]] ")" }' \
+                | cut -c 1-220 | sed 's/^/     /'
+        fi
+    else
+        skipped "this Maia source's themes use \${var} in strings, deprecated since PHP 8.2"
+    fi
+fi
 
 # --- logging in to the web interface with a mailbox's password (IMAP, POP3) -------------
 # A Dovecot server, as a mail server whose mailboxes Maia's users log in
@@ -1454,10 +2584,11 @@ CONF
     # server whichever its settings make of the address.
     printf '%s\n' 'mailbox@example.com:{PLAIN}mailbox-password' 'mailbox:{PLAIN}mailbox-password' >"$imap_dir/users"
     chmod -R a+rX "$imap_dir"
-    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    docker rm -f -v "$imap" "$imap_plain" "$web_auth" >/dev/null 2>&1 || true
     # web_login_as WHO PASSWORD SETTINGS: a maia-web with those lines in its
     # config.local.php; logs in, and prints where the login sent the browser
-    # ("index.php" when it worked).
+    # ("index.php" when it worked). What the page sent with it is in
+    # $imap_dir/login-body.
     web_login_as() {
         printf '<?php\n%s\n' "$3" >"$imap_dir/web/config.local.php"
         chmod 0644 "$imap_dir/web/config.local.php"
@@ -1473,7 +2604,7 @@ CONF
         done
         local auth_base
         auth_base="http://127.0.0.1:$(docker port "$web_auth" 80/tcp | head -n 1 | sed 's/.*://')"
-        curl -s -o /dev/null -D - \
+        curl -s -o "$imap_dir/login-body" -D - \
             -d "username=$1" -d "address=$1" --data-urlencode "pwd=$2" -d 'super=' -d 'offset=0' \
             -d 'language=en' -d 'charset=UTF-8' -d 'submit=Login' "$auth_base/maia/xlogin.php" \
             | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p'
@@ -1539,6 +2670,84 @@ DOCKERFILE
         else
             fail "a wrong password logs in over POP3"
         fi
+        # A mail server that offers no STARTTLS gets the password as it is,
+        # as with PEAR's Net_IMAP, and the mailbox logs in. With
+        # $auth_imap_allow_plaintext false (MAIA_IMAP_ALLOW_PLAINTEXT=0, in
+        # web/config.php), the login is refused and the server sees no
+        # attempt at all.
+        cat >"$imap_dir/dovecot-plain.conf" <<'CONF'
+protocols = imap
+listen = *
+log_path = /dev/stderr
+auth_mechanisms = plain login
+disable_plaintext_auth = no
+ssl = no
+passdb {
+  driver = passwd-file
+  args = scheme=PLAIN /etc/dovecot/users
+}
+userdb {
+  driver = static
+  args = uid=dovecot gid=dovecot home=/tmp/mail/%u
+}
+first_valid_uid = 1
+first_valid_gid = 1
+mail_location = maildir:/tmp/mail/%u
+CONF
+        chmod a+r "$imap_dir/dovecot-plain.conf"
+        # a fresh server each time, so that its log is one login's
+        plain_imap_start() {
+            docker rm -f -v "$imap_plain" >/dev/null 2>&1 || true
+            docker run -d --name "$imap_plain" --network "$net" --network-alias imap-plain.test \
+                -v "$imap_dir/dovecot-plain.conf:/etc/dovecot/dovecot.conf:ro" -v "$imap_dir/users:/etc/dovecot/users:ro" \
+                "$dovecot_image" >/dev/null
+        }
+        # plain_imap_log PATTERN: the server's log, once it has PATTERN in it
+        # (or after five seconds)
+        plain_imap_log() {
+            local attempt log=""
+            for attempt in $(seq 1 10); do
+                log=$(docker logs "$imap_plain" 2>&1)
+                if grep -q -e "$1" <<<"$log"; then break; fi
+                sleep 0.5
+            done
+            printf '%s\n' "$log"
+        }
+        plain_server="\$auth_method = 'imap'; \$auth_imap_host = 'imap-plain.test'; \$auth_imap_port = 143;"
+        plain_imap_start
+        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server")
+        plain_log=$(plain_imap_log 'Login: user=')
+        if grep -q 'index\.php' <<<"$where" && grep -q 'Login: user=<mailbox' <<<"$plain_log"; then
+            ok "a mail server that offers no STARTTLS gets the password as it is, and the mailbox logs in"
+        else
+            fail "a mail server without STARTTLS: sent to '${where:-nowhere}'; the server's log:"
+            tail -n 6 <<<"$plain_log"
+            docker logs "$web_auth" 2>&1 | tail -n 5
+        fi
+        plain_imap_start
+        where=$(web_login_as mailbox@example.com mailbox-password "$plain_server \$auth_imap_allow_plaintext = false;")
+        plain_log=$(plain_imap_log 'no auth attempts')
+        if ! grep -q 'index\.php' <<<"$where" && grep -q 'no auth attempts' <<<"$plain_log" \
+                && ! grep -q -e 'Login: user=' -e 'auth failed' <<<"$plain_log"; then
+            ok "with \$auth_imap_allow_plaintext false, that server is not given the password: the login is refused, and the server saw no attempt"
+        else
+            fail "a mail server without STARTTLS, with \$auth_imap_allow_plaintext false: sent to '${where:-nowhere}'; the server's log:"
+            tail -n 6 <<<"$plain_log"
+            docker logs "$web_auth" 2>&1 | tail -n 5
+        fi
+        # MAIA_IMAP_ALLOW_PLAINTEXT is that setting: on unless it says 0.
+        # (Asked of the suite's own maia-web, whose settings file sets nothing.)
+        plain_setting() {
+            docker exec "$@" -w /var/www/maia "$web" php -r \
+                'require "config.php"; echo $auth_imap_allow_plaintext ? "allowed" : "refused";' 2>&1 | tail -n 1
+        }
+        if [ "$(plain_setting)" = allowed ] && [ "$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=0)" = refused ] \
+                && [ "$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=1)" = allowed ]; then
+            ok "MAIA_IMAP_ALLOW_PLAINTEXT=0 refuses such a login; without it, and with 1, it is allowed"
+        else
+            fail "MAIA_IMAP_ALLOW_PLAINTEXT: '$(plain_setting)' without it (allowed expected), '$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=0)' with 0 (refused expected), '$(plain_setting -e MAIA_IMAP_ALLOW_PLAINTEXT=1)' with 1 (allowed expected)"
+        fi
+        docker rm -f -v "$imap_plain" >/dev/null 2>&1 || true
         # An account made at its first login has no statistics row yet. The
         # scripts that keep the statistics make one for it, and used to warn
         # "Use of uninitialized value" on the way. An old item of the
@@ -1584,6 +2793,7 @@ SQL
 [ "$#" -eq 2 ] && [ "$1" = extuser ] || exit 1
 case "$2" in
     'ext-password' | 'pa&ss;w(or)d' | 'two" "words') exit 0 ;;
+    'ext-chatty') echo 'maia-auth-test says hello'; exit 0 ;;
 esac
 exit 1
 SH
@@ -1620,12 +2830,27 @@ SH
     else
         skipped "this Maia source hands the external program a password with backslashes added, or split in two"
     fi
+    # The program's output: auth_external() ran it with system(), which sends
+    # whatever it prints to the browser, before the login page has sent its
+    # redirect. With PHP's output buffering off, the redirect is then lost and
+    # a right password ends on a blank page; with it on, the output still
+    # reaches whoever is at the login page. With exec() it is kept from both.
+    if has_fix auth.php 'exec("$auth_external'; then
+        where=$(web_login_as extuser@example.com ext-chatty "$external")
+        if grep -q 'index\.php' <<<"$where" && ! grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body"; then
+            ok "an external program that prints something logs in, and what it prints stays out of the page"
+        else
+            fail "an external program that prints something: sent to '${where:-nowhere}', its output in the page: $(grep -q -F 'maia-auth-test says hello' "$imap_dir/login-body" && echo yes || echo no)"
+        fi
+    else
+        skipped "this Maia source sends what the external program prints to the browser"
+    fi
     sql <<SQL
 DELETE FROM maia_stats WHERE user_id IN (SELECT maia_user_id FROM users WHERE email = 'extuser');
 DELETE FROM users WHERE email = 'extuser';
 DELETE FROM maia_users WHERE user_name IN ('extuser', 'extuser@example.com');
 SQL
-    docker rm -f -v "$imap" "$web_auth" >/dev/null 2>&1 || true
+    docker rm -f -v "$imap" "$imap_plain" "$web_auth" >/dev/null 2>&1 || true
     docker run --rm -v "$imap_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
     rmdir "$imap_dir" 2>/dev/null || true
 fi

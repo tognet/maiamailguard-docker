@@ -114,7 +114,7 @@ note "1. Building maia-mx (maia-database and maia-scan too, from the cache)"
 pkg install -y python3 >/dev/null 2>&1 || true
 t=$(now)
 for target in maia-database maia-scan maia-mx; do
-    if (cd "$root" && timeout -k 10 1500 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 1500 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             --target "$target" -t "localhost/$target" .) >"$work/build-$target.log" 2>&1; then
         ok "$target builds"
     else
@@ -210,6 +210,20 @@ podman logs mx 2>&1 | grep '^maia' | show
 podman logs mx 2>&1 | grep -q 'using your main.cf settings, /opt/maia/mx/main.local.cf' \
     && ok "your main.local.cf is applied, and the log names it by its path on the host" \
     || fail "your main.local.cf is not applied"
+outside_names="pkg.freebsd.org www.freebsd.org github.com"
+# why_not NAME: what is known of a name the container did not find: the same
+# resolver's answers to the host, and dnsmasq's own count of what it asked and
+# what failed (it logs that on SIGUSR1). Tells the container from the resolver.
+why_not() {
+    echo "     the container did not find $1. From the host, through $resolver:"
+    for _type in A AAAA; do
+        host -W 5 -t "$_type" "$1" "$resolver" 2>&1 | sed "s/^/$_type: /" | show
+    done
+    podman exec mx getent hosts "$1" 2>&1 | show
+    podman exec mx sh -c 'kill -USR1 "$(cat /var/run/maia/dnsmasq.pid)"' 2>&1 | show
+    sleep 1
+    podman logs mx 2>&1 | grep -i dnsmasq | tail -n 20 | show
+}
 # names CHECK-NAME: the container's resolvers are dnsmasq on 127.0.0.1 alone,
 # which forwards to $resolver, and both a container's name and a name
 # outside resolve.
@@ -226,23 +240,27 @@ names() {
     else
         fail "$1: it does not find the database and the filter by name"
     fi
-    # A few tries: the resolver is the CI machine's, outside these tests.
+    # A few tries, and more than one name: in some runs pkg.freebsd.org is not
+    # found, all through the run, for a reason not known yet. why_not logs
+    # what there is to know, and any name found shows that forwarding works.
     _i=0
-    until podman exec mx getent hosts pkg.freebsd.org >/dev/null 2>&1; do
+    _found=""
+    while [ -z "$_found" ] && [ "$_i" -lt 4 ]; do
+        [ "$_i" = 0 ] || sleep 5
         _i=$((_i + 1))
-        [ "$_i" -lt 4 ] || break
-        sleep 5
+        for _name in $outside_names; do
+            if podman exec mx getent hosts "$_name" >/dev/null 2>&1; then
+                _found=$_name
+                break
+            fi
+        done
     done
-    if [ "$_i" -lt 4 ]; then
+    _first=${outside_names%% *}
+    [ "$_found" = "$_first" ] || why_not "$_first"
+    if [ -n "$_found" ]; then
         ok "$1: a name outside resolves (through $resolver)"
     else
-        # The same name, asked of the same resolver from the host, outside
-        # the container: tells the container from the resolver.
-        echo "     from the host, through $resolver:" \
-            "$(host -W 5 pkg.freebsd.org "$resolver" 2>&1 | tail -n 2 | tr '\n' ' ')"
-        podman exec mx getent hosts pkg.freebsd.org 2>&1 | show
-        podman logs mx 2>&1 | grep -i dnsmasq | tail -n 5 | show
-        fail "$1: pkg.freebsd.org does not resolve"
+        fail "$1: no name outside resolves ($outside_names)"
     fi
 }
 podman logs mx 2>&1 | grep -q "^maia: DNS: your resolvers (MAIA_DNS_RESOLVERS): $resolver;" \

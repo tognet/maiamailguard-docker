@@ -42,6 +42,11 @@ ini_set('log_errors', '0');
 
 $root     = rtrim(getenv('MAIA_ROOT') ?: '/var/www/maia', '/');
 $purifier = rtrim(getenv('MAIA_PURIFIER') ?: '/var/htmlpurifier', '/');
+// The PEAR modules, as Maia's own pages get them: core.php loads this before
+// anything else.
+if (is_file("$root/autoload.php")) {
+    require_once "$root/autoload.php";
+}
 $tmp      = sys_get_temp_dir() . '/maia-smoke-' . getmypid();
 @mkdir($tmp, 0700, true);
 
@@ -153,8 +158,9 @@ check('PEAR Log', function () {
 });
 check("Maia's logging (maia_log.php) on this PEAR Log", function () use ($root) {
     // Every page loads maia_log.php (through core.php). PEAR Log 1.14 types
-    // its parameters, and this file passes '' where 1.14 wants an array: a
-    // TypeError here is a TypeError on every page.
+    // its parameters, and a Maia source from before December 2026 passes ''
+    // where 1.14 wants an array: a TypeError here is a TypeError on every
+    // page. (maia-web-modules says which Log the image has.)
     require_once 'Log.php';
     foreach (['logger', 'loglevel', 'debuglevel', 'debug_popup'] as $name) {
         unset($GLOBALS[$name]);
@@ -228,8 +234,8 @@ check('Smarty loads', function () {
     expect(class_exists('Smarty'), 'class Smarty not defined');
     return 'version ' . Smarty::SMARTY_VERSION;
 });
-// The themes Maia's database schema offers. Other theme directories shipped
-// upstream (dgm) are unfinished and not selectable, so they are not tested.
+// The themes Maia's database schema offers, the two Maia ships (the
+// unfinished dgm theme, never selectable, was removed in 1.0.6).
 $themes = preg_split('/[\s,]+/', getenv('MAIA_SMOKE_THEMES') ?: 'ocean_surf desert_sand', -1, PREG_SPLIT_NO_EMPTY);
 foreach ($themes as $name) {
     $theme = "$root/themes/$name";

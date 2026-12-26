@@ -74,11 +74,19 @@ rspamd_real=maia-test-$kind-rspamd-real
 valkey_real=maia-test-$kind-valkey
 valkey_volume=maia-test-$kind-valkey-data
 imap=maia-test-$kind-imap
+imap_plain=maia-test-$kind-imap-plain
 web_auth=maia-test-$kind-web-auth
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 dns_a=maia-test-$kind-dns-a
 dns_b=maia-test-$kind-dns-b
+ch_scan=maia-test-$kind-ch-scan
+ch_web=maia-test-$kind-ch-web
+ch_dns=maia-test-$kind-ch-dns
+ch_volume=maia-test-$kind-ch-rules
+clean_scan=maia-test-$kind-clean-scan
+from_scan=maia-test-$kind-from-scan
+share_cron=maia-test-$kind-share-cron
 # The test network has addresses of its own choosing, so that the mail server
 # and the second filter can be told about each other by address, the way two
 # hosts would be.
@@ -105,11 +113,11 @@ mx_local=""
 own=""
 web_own=""
 cleanup() {
-    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$web_auth" \
-        "$dns_a" "$dns_b" "$scan_rspamd" "$rspamd_stub" "$rspamd_real" "$valkey_real" >/dev/null 2>&1 || true
+    docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
+        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" "$from_scan" "$share_cron" \
+        "$scan_rspamd" "$rspamd_stub" "$rspamd_real" "$valkey_real" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
-    docker volume rm "$db_volume" >/dev/null 2>&1 || true
-    docker volume rm "$valkey_volume" >/dev/null 2>&1 || true
+    docker volume rm "$db_volume" "$ch_volume" "$valkey_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
     if [ -n "$certs" ]; then rm -rf "$certs"; fi
     if [ -n "$mx_local" ]; then rm -f "$mx_local"; fi
@@ -121,6 +129,26 @@ cleanup() {
     if [ -n "$own" ]; then
         docker run --rm -v "$own:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$own" 2>/dev/null || true
+    fi
+    # maia-share's folder: the containers may have written in it as root.
+    if [ -n "${share_work:-}" ]; then
+        docker run --rm -v "$share_work:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$share_work" 2>/dev/null || true
+    fi
+    # maia-setup --from's folder: the containers wrote in it as root.
+    if [ -n "${from_work:-}" ]; then
+        docker run --rm -v "$from_work:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$from_work" 2>/dev/null || true
+    fi
+    # The cleaner's folder: it wrote its copies there as root.
+    if [ -n "${clean_dir:-}" ]; then
+        docker run --rm -v "$clean_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$clean_dir" 2>/dev/null || true
+    fi
+    # The channel test's folder: the filter and the fixtures wrote in it as root.
+    if [ -n "${ch_dir:-}" ]; then
+        docker run --rm -v "$ch_dir:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+        rmdir "$ch_dir" 2>/dev/null || true
     fi
     # clamd's own user ends up owning this directory; a container removes it.
     if [ -n "$signatures" ]; then
@@ -355,6 +383,19 @@ case "$row" in
     "Y Y" | "N N") ok "its default account keeps or discards clean mail as the system default does" ;;
     *) fail "discard_ham of the first domain and of the system default: '$row'" ;;
 esac
+# The largest message maiad takes, as the Maia source's schema sets it, and
+# what the mail server here takes unless told otherwise (MAIA_MESSAGE_SIZE_LIMIT).
+row=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+if [ "$db_type" = mysql ]; then size_schema=maia-mysql.sql; else size_schema=maia-pgsql.sql; fi
+if docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F '26214400' "/usr/share/maia/schema/$size_schema"; then
+    if [ "$row" = 26214400 ]; then
+        ok "a new database's maiad takes messages of up to 25 MB (maia_config.size_limit)"
+    else
+        fail "a new database's maia_config.size_limit is '$row', not 26214400"
+    fi
+else
+    skipped "this Maia source's schema does not set the 25 MB message size limit"
+fi
 
 if [ "$kind" = maia-database ]; then
     # MAIA_START_FILTERING=0: a second, throw-away database that must start
@@ -682,9 +723,14 @@ for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/sm
     esac
 done
 
+text="" rows=""
 if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     text=$(printf '%s\n' "$page" | sed -e 's/<\/tr>/\n/g' | sed -e 's/<[^>]*>/ /g' -e 's/[[:space:]]\+/ /g')
-    if grep 'FAILED' <<<"$text" | sed 's/^/       /' | grep .; then
+    # One line per row of the page's table: " NAME STATUS : what it found".
+    rows=$(printf '%s\n' "$page" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
+    failed_rows=$(grep 'FAILED' <<<"$rows" || true)
+    if [ -n "$failed_rows" ]; then
+        sed 's/^/       /' <<<"$failed_rows"
         fail "admin/configtest.php reports failures (above)"
     else
         ok "admin/configtest.php reports no failures"
@@ -698,6 +744,39 @@ if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
     fi
 else
     fail "admin/configtest.php could not be fetched"
+fi
+
+# The PEAR modules Maia loads: installed by Composer from the lock file in
+# Maia's source (files/composer), with no PEAR installer in the image.
+if modules=$(docker exec "$web" maia-web-modules 2>&1); then
+    ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
+    grep '^module ' <<<"$modules" | sed 's/^/       /'
+else
+    sed 's/^/       /' <<<"$modules"
+    fail "maia-web-modules reports a problem with the PEAR modules (above)"
+fi
+# Nothing of PHP's settings loads them: Maia does, in core.php.
+prepend=$(docker exec "$web" php -r 'echo ini_get("auto_prepend_file");' 2>&1)
+if [ -z "$prepend" ]; then
+    ok "PHP's auto_prepend_file is not set: Maia loads the modules itself"
+else
+    fail "PHP's auto_prepend_file is set: $prepend"
+fi
+if docker exec "$web" sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
+    fail "the image has a PEAR installer: $(docker exec "$web" sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
+else
+    ok "the image has no PEAR installer (pear, pecl)"
+fi
+# Under Apache: the page says where it finds the modules, and names versions
+# that only Composer's loader knows.
+log_version=$(awk '$1 == "module" && $2 == "pear/log" { print $3 }' <<<"$modules")
+if grep -q '^ *PEAR modules from OK : Composer, in /usr/share/maia/vendor *$' <<<"$rows" \
+        && [ -n "$log_version" ] && grep -q "^ *PEAR::Log OK : $log_version *\$" <<<"$rows"; then
+    ok "admin/configtest.php, run by Apache, finds the modules in Composer's folder and names PEAR Log $log_version and the others' versions"
+    grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
+else
+    grep '^ *PEAR' <<<"$rows" | sed 's/^/       /'
+    fail "admin/configtest.php, run by Apache, does not find the modules in /usr/share/maia/vendor, or does not name PEAR Log ${log_version:-(version unknown)}"
 fi
 
 # A login with a wrong password goes through the database code.
@@ -733,11 +812,99 @@ case "$got" in
     200) ok "the administration pages open for that account" ;;
     *) fail "admindex.php returned HTTP $got for the administrator" ;;
 esac
+# The virus and rule charts are drawn with GD. They used PEAR's Image_Graph,
+# which no current install has, and ended in a fatal error (the web log is
+# checked for those below). Sources from before the change skip this.
+if docker exec "$web" test -f /var/www/maia/chart_bars.php; then
+    sql <<'SQL'
+INSERT INTO maia_viruses (virus_name, count) VALUES ('Maia.Test.Chart-Virus', 2);
+INSERT INTO maia_sa_rules (rule_name, rule_count) VALUES ('MAIA_TEST_CHART_RULE', 3);
+SQL
+    for chart in chart_virus.php chart_rules.php; do
+        for size in '?thumb=1' ''; do
+            png=$(mktemp)
+            got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/$chart$size" || true)
+            if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+                ok "$chart$size is a PNG drawn with GD"
+            else
+                fail "$chart$size answered '$got' and not a PNG"
+                head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+            fi
+            rm -f "$png"
+        done
+    done
+    sql <<'SQL'
+DELETE FROM maia_viruses WHERE virus_name = 'Maia.Test.Chart-Virus';
+DELETE FROM maia_sa_rules WHERE rule_name = 'MAIA_TEST_CHART_RULE';
+SQL
+    # The statistics chart: the administrator's own, and an account with
+    # no statistics at all, which draws the "nothing yet" text from the
+    # language files (it was a fixed Dutch sentence).
+    for query in '?thumb=1' '?id=999999'; do
+        png=$(mktemp)
+        got=$(curl -s -o "$png" -w '%{http_code} %{content_type}' -b "$jar" "$base/hosted-mail/chart_stats.php$query" || true)
+        if [ "$got" = "200 image/png" ] && [ "$(head -c 8 "$png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; then
+            ok "chart_stats.php$query is a PNG"
+        else
+            fail "chart_stats.php$query answered '$got' and not a PNG"
+            head -c 400 "$png" | tr -d '\r' | sed 's/^/       /'
+        fi
+        rm -f "$png"
+    done
+else
+    skipped "this Maia source draws the virus and rule charts with PEAR's Image_Graph"
+fi
 rm -f "$jar"
 if docker exec "$web" maia-create-admin second@example.com >/dev/null 2>&1; then
     fail "a second maia-create-admin should be refused"
 else
     ok "a second maia-create-admin is refused"
+fi
+
+# The public statistics page (public.php) is off unless config.php enables
+# it, and draws without PHP warnings when it is. It is turned on in the copy
+# of config.local.php that maia-web reads on every request, and that copy is
+# put back as it was afterwards. Sources from before the change skip this.
+if docker exec "$web" grep -q 'enable_public_stats' /var/www/maia/public.php 2>/dev/null; then
+    got=$(curl -s --max-time 60 -o /dev/null -w '%{http_code}' "$base/hosted-mail/public.php" || true)
+    if [ "$got" = 404 ]; then
+        ok "public.php answers 404 while config.php does not enable it"
+    else
+        fail "public.php answered HTTP $got with \$enable_public_stats not set"
+    fi
+    local_conf=/var/lib/maia/config.local.php
+    had_local=$(docker exec "$web" sh -c "if [ -e $local_conf ]; then echo yes; fi")
+    if [ "$had_local" = yes ]; then
+        docker exec "$web" cp -p "$local_conf" "$local_conf.public-test"
+        docker exec "$web" sh -c "printf '\n<?php \$enable_public_stats = true;\n' >>$local_conf"
+    else
+        docker exec "$web" sh -c "printf '<?php\n\$enable_public_stats = true;\n' >$local_conf && chmod 0644 $local_conf"
+    fi
+    # The page is in the instance's default language (German for
+    # /hosted-mail in these tests): its heading comes from that language.
+    site_lang=$(docker exec "$web" sh -c 'printf %s "${MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE:-${MAIA_DEFAULT_LANGUAGE:-en}}"' 2>/dev/null || true)
+    heading=$(docker exec "$web" php -r '$lang = array(); include "/var/www/maia/locale/'"${site_lang:-en}"'/display.php"; echo $lang["header_systemwide"];' 2>/dev/null || true)
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    # (a time limit: a page that never answers fails here, not at the job's)
+    page=$(curl -s --max-time 60 -w '\n%{http_code}' "$base/hosted-mail/public.php" || true)
+    sleep 1
+    php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    if [ "$(tail -n 1 <<<"$page")" = 200 ] && [ -n "$heading" ] && grep -qF "$heading" <<<"$page" && ! grep -q 'list-cache.php' <<<"$page" \
+            && [ -z "$php_lines" ]; then
+        ok "with \$enable_public_stats = true, public.php shows the statistics of all users ('$heading'), with no links into mail lists and no PHP warnings"
+    else
+        fail "public.php with \$enable_public_stats = true: HTTP $(tail -n 1 <<<"$page"), heading '$heading' ($site_lang) found $(grep -cF "${heading:-no heading}" <<<"$page") times, $(grep -c 'list-cache.php' <<<"$page") links into mail lists, $(grep -c . <<<"$php_lines") PHP log lines"
+        head -n 10 <<<"$php_lines" | sed 's/^/       /'
+        sed 's/<[^>]*>/ /g' <<<"$page" | tr -s ' \t' ' ' | grep -v '^ *$' | head -n 15 | sed 's/^/       /'
+    fi
+    if [ "$had_local" = yes ]; then
+        docker exec "$web" mv "$local_conf.public-test" "$local_conf"
+    else
+        docker exec "$web" rm -f "$local_conf"
+    fi
+else
+    skipped "this Maia source shows public.php to anyone, with no setting"
 fi
 
 if docker exec "$web" maia-web-healthcheck; then ok "health check passes"; else fail "health check fails"; fi
@@ -750,6 +917,38 @@ else
 fi
 if grep -E 'PHP (Warning|Notice|Deprecated)' <<<"$web_log" | sort | uniq -c | head -n 20; then
     echo "note - PHP warnings in the maia-web log (above); not counted as a failure"
+fi
+
+# The Welcome page in every language, as the first administrator: no PHP
+# warnings or errors in maia-web's log for those requests. The Japanese
+# strings filled in an unset $user_name when they were loaded, two warnings
+# on every Welcome page. Sources that still have those strings skip this.
+if docker exec "$web" grep -q 'blocked_prefix.*user_name' /var/www/maia/locale/ja/welcome.php 2>/dev/null; then
+    skipped "this Maia source's Japanese Welcome strings fill in an unset \$user_name"
+else
+    since=$(date -u +%Y-%m-%dT%H:%M:%S)
+    sleep 1
+    languages=$(docker exec "$web" sh -c 'cd /var/www/maia/locale && for d in */; do [ -f "$d/welcome.php" ] && echo "${d%/}"; done')
+    shown=0
+    for language in $languages; do
+        ljar=$(mktemp)
+        curl -s -o /dev/null -c "$ljar" -b "$ljar" \
+            -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+            -d "language=$language" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+        if [ "$(curl -s -o /dev/null -w '%{http_code}' -b "$ljar" "$base/hosted-mail/welcome.php" || true)" = 200 ]; then
+            shown=$((shown + 1))
+        fi
+        rm -f "$ljar"
+    done
+    sleep 1
+    php_lines=$(docker logs --since "$since" "$web" 2>&1 | grep -E 'PHP (Fatal|Parse|Warning|Notice|Deprecated)' || true)
+    count=$(wc -w <<<"$languages")
+    if [ "$count" -gt 1 ] && [ "$shown" = "$count" ] && [ -z "$php_lines" ]; then
+        ok "the Welcome page in all $count languages, with no PHP warnings or errors"
+    else
+        fail "the Welcome page in $count languages: $shown shown, $(grep -c . <<<"$php_lines") PHP log lines"
+        head -n 10 <<<"$php_lines" | sed 's/^/       /'
+    fi
 fi
 
 # --- outgoing mail from the web interface ------------------------------------------
@@ -941,6 +1140,27 @@ else
         ok "the form without the session's form token is refused and changes nothing"
     else
         fail "a POST without the form token answered '$got' (item '$(item_type "$item_token")', sender listed $(listed) times)"
+    fi
+    # 3b. A release the mail server does not take leaves the message in the
+    # list and says why. The page used to count every message it tried as
+    # rescued, whatever the delivery answered. (Maia sources from before the
+    # fix skip this.)
+    if docker exec "$web" grep -q -F 'function rescued(' /var/www/maia/rescue.php 2>/dev/null; then
+        smtp_port_was=$(echo "SELECT smtp_port FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        echo "UPDATE maia_config SET smtp_port = 1 WHERE id = 0;" | sql
+        page=$(curl -s -L -c "$djar" -b "$djar" "$link" || true)
+        ufid=$(form_field ufid <<<"$page"); action=$(form_action <<<"$page")
+        answer=$(curl -s -L -c "$djar" -b "$djar" --data-urlencode "ufid=$ufid" -d 'digest_confirm=x' "$base/hosted-mail/$action" || true)
+        echo "UPDATE maia_config SET smtp_port = ${smtp_port_was:-2525} WHERE id = 0;" | sql
+        if [ -n "$ufid" ] && [ "$(item_type "$item_token")" = S ] && ! grep -q -F 'items were rescued' <<<"$answer" \
+                && grep -q -F 'Failed to connect' <<<"$answer"; then
+            ok "a release the mail server does not take stays in the list, and the page shows the error instead of 'rescued'"
+        else
+            fail "an undelivered release: item '$(item_type "$item_token")', 'rescued' on the page $(grep -c -F 'items were rescued' <<<"$answer") times, the error $(grep -c -F 'Failed to connect' <<<"$answer") times (form token of ${#ufid} characters)"
+            show_page "$answer"
+        fi
+    else
+        skipped "this Maia source counts an undelivered release as rescued"
     fi
     # 4. The form as the page sends it releases the message and lists the sender.
     page=$(curl -s -L -c "$djar" -b "$djar" "$link&wblist=true" || true)
@@ -1392,6 +1612,15 @@ if grep -q '^loadplugin Mail::SpamAssassin::Plugin::TxRep$' <<<"$txrep_conf" && 
 else
     fail "the generated TxRep settings:"; echo "$txrep_conf"
 fi
+cron_extra=(-e MAIA_TXREP_USER=vscan)
+names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>/dev/null)
+cron_extra=()
+if [ "$names_conf" = "bayes_sql_override_username $bayes_user
+user_awl_sql_override_username vscan" ]; then
+    ok "MAIA_TXREP_USER gives the sender reputation a name of its own, as an older installation may have it"
+else
+    fail "with MAIA_TXREP_USER=vscan: $names_conf"
+fi
 cron_extra=(-e MAIA_TXREP_SQL=0)
 off=$(cron ls "$sa_etc" </dev/null 2>&1)
 cron_extra=()
@@ -1686,7 +1915,72 @@ if [ "$scan_up" = 1 ]; then
     else
         skipped "this Maia source's configtest.pl does not check where maiad is installed"
     fi
+    # SpamAssassin asks Pyzor and Razor about every message: their plugins are
+    # loaded, on FreeBSD as on Linux.
+    plugins=$(docker exec "$scan" maia-as-maia spamassassin --lint -D plugin 2>&1 || true)
+    if grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Pyzor ' <<<"$plugins" \
+            && grep -q 'plugin: loading Mail::SpamAssassin::Plugin::Razor2 ' <<<"$plugins"; then
+        ok "SpamAssassin in the filter loads its Pyzor and Razor plugins"
+    else
+        fail "SpamAssassin in the filter does not load Pyzor and Razor: $(grep -i -e pyzor -e razor <<<"$plugins" | head -n 4 | tr '\n' '|')"
+    fi
+    # Its Message size limit row, with MySQL and MariaDB: maiad's limit
+    # against the server's max_allowed_packet (64M in both test servers).
+    if [ "$db_type" = mysql ] && docker exec "$scan" grep -q 'Message size limit' /var/lib/maia/scripts/configtest.pl; then
+        configtest=$(docker exec -u maia "$scan" /var/lib/maia/scripts/configtest.pl 2>&1 || true)
+        size_now=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
+        if grep -q "^Message size limit *: OK ($size_now bytes; max_allowed_packet 67108864)\$" <<<"$configtest"; then
+            ok "configtest.pl's Message size limit row: OK, maiad's limit under max_allowed_packet (64 MB)"
+        else
+            fail "configtest.pl's Message size limit row: $(grep 'Message size limit' <<<"$configtest" | tr '\n' ' ')"
+        fi
+    elif [ "$db_type" = mysql ]; then
+        skipped "this Maia source's configtest.pl has no Message size limit row"
+    fi
 
+    # On Linux, SpamAssassin is the release Maia's source names (its
+    # files/spamassassin.pin, which the images keep), the same in the filter
+    # and in maia-cron, and Debian's is not there.
+    if [ "$MAIA_OS" != FreeBSD ]; then
+        for image in "$SCAN_IMAGE" "$CRON_IMAGE"; do
+            sa_wanted=$(docker run --rm --entrypoint sed "$image" -n 's/^VERSION=//p' \
+                /usr/share/doc/spamassassin/spamassassin.pin 2>&1) || true
+            sa_said=$(docker run --rm --entrypoint sh "$image" -c '
+                perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version(), qq(\n)"
+                dpkg -s spamassassin >/dev/null 2>&1 && echo "and a package of it"
+                ls /usr/share/spamassassin/72_active.cf /usr/share/doc/spamassassin/LICENSE >/dev/null || echo "files missing"' 2>&1) || true
+            if [ -n "$sa_wanted" ] && [ "$sa_said" = "$sa_wanted" ]; then
+                ok "SpamAssassin in $image is $sa_wanted, the release Maia's files/spamassassin.pin names"
+            else
+                fail "SpamAssassin in $image is not ${sa_wanted:-(no VERSION in its spamassassin.pin)}: $sa_said"
+            fi
+        done
+    fi
+    # Mail that is HTML alone: rules see its text and its links. (Since 4.0.3
+    # that hangs on one line of v403.pre; without it no rule sees any.)
+    html_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia HTML test\nMessage-ID: <maia-html-test@example.net>\nDate: Fri, 25 Dec 2026 20:00:00 -0500\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n<html><body><p>Some <b>words</b> to find</p><a href="http://html-link.example.net/x">here</a></body></html>\n'
+    html_report=$(printf '%s' "$html_message" | docker exec -i "$scan" maia-as-maia spamassassin -L -t \
+        --cf='use_bayes 0' --cf='use_txrep 0' --cf='body MAIA_TEST_HTML_TEXT /Some words to find/' \
+        --cf='uri MAIA_TEST_HTML_LINK /html-link\.example\.net/' 2>/dev/null || true)
+    if grep -q MAIA_TEST_HTML_TEXT <<<"$html_report" && grep -q MAIA_TEST_HTML_LINK <<<"$html_report"; then
+        ok "SpamAssassin's rules see the text and the links of mail that is HTML alone"
+    else
+        fail "SpamAssassin's rules do not see HTML mail: $(grep -o 'MAIA_TEST_HTML_[A-Z]*' <<<"$html_report" | sort -u | tr '\n' ' ')"
+    fi
+
+    # On Linux, ClamAV is built from the release the Dockerfile names, and
+    # clamd, running, answers with that version.
+    if [ "$MAIA_OS" != FreeBSD ]; then
+        clamav_wanted=$(sed -n 's/^ARG CLAMAV_VERSION=//p' "$root/Dockerfile")
+        clamav_said=$(docker exec "$scan" perl -MIO::Socket::UNIX -e '
+            my $s = IO::Socket::UNIX->new(Peer => "/run/clamav/clamd.ctl") or die "clamd socket: $!\n";
+            print $s "VERSION\n"; print <$s>;' 2>&1 || true)
+        if [ -n "$clamav_wanted" ] && grep -Eq "^ClamAV ${clamav_wanted//./\\.}(/|\$)" <<<"$clamav_said"; then
+            ok "clamd is ClamAV $clamav_wanted, built from its source"
+        else
+            fail "clamd is not ClamAV ${clamav_wanted:-(no CLAMAV_VERSION in the Dockerfile)}: $clamav_said"
+        fi
+    fi
     # ClamAV's RAR support: clamd, as it runs in the container, has to find the
     # text inside the RAR self-test archive, and the license text of that
     # support has to be in the image.
@@ -3292,6 +3586,169 @@ DELETE FROM policy WHERE policy_name LIKE 'data-%';
 SQL
 fi
 
+# --- addresses sharing a policy ---------------------------------------------------
+# Maia gives each address a policy of its own, but addresses can share one:
+# amavisd-new's own design shares policies, and a database set up or changed
+# by hand may do so. Deleting an address or an account in the web interface,
+# or with maiadbtool.pl --delete-address, deleted the address's policy even
+# when another address still used it: that address was left with no settings,
+# and maiad gave it its domain's or the system's defaults. Adding an address
+# in the web interface took the policy of that name it found first, so an
+# older one of the same name won over the one just made. And shared between
+# accounts, a change one account makes to its settings changes the other's
+# too: --check-data reports that and --repair-data gives the address a copy
+# of its own. Accounts, addresses and policies here have ids (or names) from
+# 930001 (share-...).
+note "addresses sharing a policy"
+sp_value() { echo "$1" | sql | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+sql <<SQL
+INSERT INTO policy (policy_name, spam_tag_level, spam_tag2_level, spam_kill_level, discard_spam, spam_modifies_subj)
+  VALUES ('share-a@example.com', 3.25, 13.5, 21, 'Y', 'N');
+INSERT INTO policy (policy_name) VALUES ('share-c@example.com'), ('share-d@example.com'), ('share-f@example.com');
+INSERT INTO policy (policy_name, spam_tag2_level) VALUES ('share-new@example.com', 77);
+INSERT INTO users (id, priority, policy_id, email, maia_user_id, maia_domain_id) VALUES
+  (930001, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-a@example.com', 930001, 0),
+  (930002, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-b@example.com', 930002, 0),
+  (930003, 7, (SELECT id FROM policy WHERE policy_name = 'share-c@example.com'), 'share-c@example.com', 930003, 0),
+  (930004, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-c-alias@example.com', 930003, 0),
+  (930005, 7, (SELECT id FROM policy WHERE policy_name = 'share-d@example.com'), 'share-d@example.com', 930005, 0),
+  (930006, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-e@example.com', 930006, 0),
+  (930007, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-g@example.com', 930007, 0),
+  (930008, 7, (SELECT id FROM policy WHERE policy_name = 'share-a@example.com'), 'share-a2@example.com', 930001, 0),
+  (930009, 7, (SELECT id FROM policy WHERE policy_name = 'share-f@example.com'), 'share-f@example.com', 930009, 0);
+INSERT INTO maia_users (id, user_name, primary_email_id) VALUES
+  (930001, 'share-a@example.com', 930001), (930002, 'share-b@example.com', 930002),
+  (930003, 'share-c@example.com', 930003), (930005, 'share-d@example.com', 930005),
+  (930006, 'share-e@example.com', 930006), (930007, 'share-g@example.com', 930007),
+  (930009, 'share-f@example.com', 930009);
+INSERT INTO maia_stats (user_id) VALUES (930001), (930002), (930003), (930005), (930006), (930007), (930009);
+SQL
+# Rows put in with ids of their own leave PostgreSQL's sequences behind, which
+# --check-data waits for: moved on here, as --upgrade-layout would.
+if [ "$db_type" = pgsql ]; then
+    for sp_table in users maia_users; do
+        echo "SELECT setval(pg_get_serial_sequence('$sp_table', 'id'), (SELECT MAX(id) FROM $sp_table));" | sql >/dev/null
+    done
+fi
+sp_shared=$(sp_value "SELECT id FROM policy WHERE policy_name = 'share-a@example.com';")
+# sp_on IDS: the policy of each of these addresses, in order ("-" for one gone)
+sp_on() {
+    local id out=""
+    for id in "$@"; do
+        out+=" $(sp_value "SELECT COALESCE(MAX(policy_id), -1) FROM users WHERE id = $id;")"
+    done
+    sed 's/^ //; s/-1/-/g' <<<"$out"
+}
+
+if ! has_fix maia_db/addresses.php 'AND NOT EXISTS (SELECT 1 FROM users WHERE users.policy_id = ?)'; then
+    skipped "this Maia source's web interface deletes a policy other addresses still use, so that is not tested"
+else
+    sp_jar=$(mktemp)
+    wp_login "$sp_jar" "$admin" "$admin_pw"
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    # Delete Users: an account on the shared policy, and one with its own.
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" -d "del_user[]=930002" \
+        -d "del_user[]=930005" -d "button_delete_user=Delete" "$base/hosted-mail/xadminusers.php"
+    # Delete Email Address: another account's address on the shared policy,
+    # not its account's primary address.
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" -d "delete_email[]=930004" \
+        -d "button_delete_email=Delete" "$base/hosted-mail/xadminusers.php"
+    sp_left=$(sp_on 930001 930002 930004 930005 930006 930007 930008)
+    sp_policies=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE id = $sp_shared),
+                                   (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-d@example.com');")
+    if [ "$sp_left" = "$sp_shared - - - $sp_shared $sp_shared $sp_shared" ] && [ "$sp_policies" = "1 0" ]; then
+        ok "deleting an account or an address in the web interface keeps a policy other accounts' addresses still use, and removes one no other address uses"
+    else
+        fail "web deletion: policies of the addresses '$sp_left' ('$sp_shared - - - $sp_shared $sp_shared $sp_shared' expected); the shared policy and the deleted account's own: '$sp_policies' ('1 0' expected)"
+    fi
+    rm -f "$sp_jar"
+fi
+
+if ! has_fix maia_db/addresses.php 'SELECT MAX(id) AS id FROM policy WHERE policy_name'; then
+    skipped "this Maia source's web interface gives a new address the first policy of its name, so that is not tested"
+else
+    # An older policy named after the address is there already, with a level
+    # of 77: the new address must have the policy made for it.
+    sp_jar=$(mktemp)
+    wp_login "$sp_jar" "$admin" "$admin_pw"
+    sp_ufid=$(curl -s -b "$sp_jar" "$base/hosted-mail/adminusers.php" | form_field ufid)
+    curl -s -o /dev/null -b "$sp_jar" -c "$sp_jar" --data-urlencode "ufid=$sp_ufid" \
+        --data-urlencode "new_email=share-new@example.com" -d "button_add=Add" "$base/hosted-mail/xadminusers.php"
+    rm -f "$sp_jar"
+    sp_new=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-new@example.com'),
+                              (SELECT p.spam_tag2_level FROM users u, policy p
+                                 WHERE u.email = 'share-new@example.com' AND p.id = u.policy_id),
+                              (SELECT COUNT(*) FROM users WHERE email = 'share-new@example.com'
+                                 AND policy_id = (SELECT MAX(id) FROM policy WHERE policy_name = 'share-new@example.com'));")
+    if [[ "$sp_new" == "2 "* ]] && [[ "$sp_new" == *" 1" ]] && ! [[ "$sp_new" == "2 77"* ]]; then
+        ok "an address added in the web interface gets the policy made for it, not an older one of the same name"
+    else
+        fail "the address added beside an older policy of its name: policies of that name, its level, on the newest: '$sp_new' ('2 <not 77> 1' expected)"
+    fi
+fi
+# (the older one, unused, is not what the data check below is about)
+echo "DELETE FROM policy WHERE policy_name = 'share-new@example.com'
+        AND NOT EXISTS (SELECT 1 FROM users WHERE users.policy_id = policy.id);" | sql
+
+if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'which another address still uses' /var/lib/maia/scripts/maiadbtool.pl; then
+    skipped "this Maia source's maiadbtool.pl --delete-address deletes a policy other addresses still use, so that is not tested"
+else
+    sp_out=$(cron maia-cron-run maiadbtool.pl --delete-address share-e@example.com </dev/null 2>&1 || true)
+    cron maia-cron-run maiadbtool.pl --delete-address share-f@example.com </dev/null >/dev/null 2>&1 || true
+    sp_left=$(sp_on 930001 930006 930009)
+    sp_policies=$(sp_value "SELECT (SELECT COUNT(*) FROM policy WHERE id = $sp_shared),
+                                   (SELECT COUNT(*) FROM policy WHERE policy_name = 'share-f@example.com');")
+    if [ "$sp_left" = "$sp_shared - -" ] && [ "$sp_policies" = "1 0" ] \
+            && grep -q -F "Keeping policy id '$sp_shared', which another address still uses" <<<"$sp_out"; then
+        ok "maiadbtool.pl --delete-address keeps a policy other addresses still use, and says so; it removes one no other address uses"
+    else
+        fail "maiadbtool.pl --delete-address: policies of the addresses '$sp_left' ('$sp_shared - -' expected), the shared policy and the deleted address's own '$sp_policies' ('1 0' expected)"
+        tail -n 5 <<<"$sp_out"
+    fi
+fi
+
+if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q -F 'shares the policy' /var/lib/maia/scripts/maiadbtool.pl; then
+    skipped "this Maia source's maiadbtool.pl --check-data does not look at policies shared between accounts, so that is not tested"
+else
+    # Left now on the shared policy: share-a@ and share-a2@ (one account, which
+    # the policy is named after) and share-g@ (another account).
+    sp_rc=0
+    sp_out=$(cron maia-cron-run maiadbtool.pl --check-data </dev/null 2>&1) || sp_rc=$?
+    sp_left=$(sp_on 930001 930007 930008)
+    if [ "$sp_rc" = 2 ] && [ "$sp_left" = "$sp_shared $sp_shared $sp_shared" ] \
+            && grep -q -F "The address 'share-g@example.com' of account 'share-g@example.com' (id 930007) shares the policy 'share-a@example.com' (id $sp_shared) with another account's address" <<<"$sp_out" \
+            && ! grep -q -F "'share-a2@example.com' of account" <<<"$sp_out" && ! grep -q -F "'share-a@example.com' of account" <<<"$sp_out"; then
+        ok "maiadbtool.pl --check-data reports an address sharing its policy with another account's (exit 2), not one sharing it within its account, and changes nothing"
+    else
+        fail "maiadbtool.pl --check-data on a policy shared between accounts: exit $sp_rc (2 expected), policies '$sp_left'"
+        tail -n 8 <<<"$sp_out"
+    fi
+    sp_rc=0
+    sp_out=$(cron maia-cron-run maiadbtool.pl --repair-data </dev/null 2>&1) || sp_rc=$?
+    sp_copy=$(sp_value "SELECT COUNT(*) FROM policy a, policy b, users u
+                          WHERE a.id = $sp_shared AND u.id = 930007 AND b.id = u.policy_id AND b.id <> a.id
+                            AND b.policy_name = 'share-g@example.com' AND b.spam_tag_level = a.spam_tag_level
+                            AND b.spam_tag2_level = a.spam_tag2_level AND b.spam_kill_level = a.spam_kill_level
+                            AND b.discard_spam = a.discard_spam AND b.spam_modifies_subj = a.spam_modifies_subj;")
+    sp_left=$(sp_on 930001 930008)
+    if [ "$sp_rc" = 0 ] && [ "$sp_copy" = 1 ] && [ "$sp_left" = "$sp_shared $sp_shared" ] \
+            && grep -q -F "Repaired: the address 'share-g@example.com' of account 'share-g@example.com' (id 930007) has a copy of its own" <<<"$sp_out"; then
+        ok "maiadbtool.pl --repair-data gives that address a copy of its own, with the same settings, and the other account keeps the policy (exit 0)"
+    else
+        fail "maiadbtool.pl --repair-data on a policy shared between accounts: exit $sp_rc (0 expected), a copy with the same settings: $sp_copy (1 expected), the other account's policies '$sp_left'"
+        tail -n 8 <<<"$sp_out"
+    fi
+fi
+
+# Out of the way of the tests that follow.
+sql <<SQL
+DELETE FROM maia_stats WHERE user_id IN (SELECT id FROM maia_users WHERE user_name LIKE 'share-%');
+DELETE FROM maia_users WHERE user_name LIKE 'share-%';
+DELETE FROM users WHERE email LIKE 'share-%';
+DELETE FROM policy WHERE policy_name LIKE 'share-%';
+SQL
+
 # --- maia-mx: the inbound mail server ---------------------------------------------------
 # The whole path a message takes: in by SMTP on port 25 of maia-mx, over LMTP to
 # a filter, back to maia-mx on port 10025, and on to the final mail server (the
@@ -3334,6 +3791,39 @@ if [ "$scan_up" = 1 ]; then
             -c 'maia-mx-configure 2>/tmp/said; status=$?; postconf -h smtpd_client_restrictions; cat /tmp/said; exit $status' 2>&1
     }
     if [ "$kind" = maia-database ]; then
+        # The largest message, unless MAIA_MESSAGE_SIZE_LIMIT says otherwise:
+        # 25 MB, what a new database's maiad takes.
+        out=$(docker run --rm --network none --entrypoint sh \
+            -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+            -e MAIA_DELIVER_HOST=mail.example.com "$MX_IMAGE" \
+            -c 'maia-mx-configure 2>/dev/null; postconf -h message_size_limit' 2>&1) || true
+        if [ "$out" = 26214400 ]; then
+            ok "maia-mx takes messages of up to 25 MB unless told otherwise, as a new database's maiad does"
+        else
+            fail "maia-mx's message_size_limit without MAIA_MESSAGE_SIZE_LIMIT: $out"
+        fi
+        # The kinds of database this Postfix can read, listed slowly. The list
+        # went through a pipe to grep -q, which stops at the line it looks
+        # for: when the list was not all written by then, maia-mx said it was
+        # built for another database, and did not start.
+        # shellcheck disable=SC2016  # expanded in the container
+        out=$(docker run --rm --network none --entrypoint bash \
+            -e MAIA_DB_HOST=db.invalid -e MAIA_DB_PASSWORD=x -e MAIA_MX_HOSTNAME=mx.example.com \
+            -e MAIA_DELIVER_HOST=mail.example.com "$MX_IMAGE" -c '
+                printf() {
+                    if [ -n "${lookup_types:-}" ] && [ "${2:-}" = "$lookup_types" ]; then
+                        while IFS= read -r line; do builtin printf "%s\n" "$line"; sleep 0.05; done <<<"$2"
+                    else
+                        builtin printf "$@"
+                    fi
+                }
+                export -f printf
+                maia-mx-configure 2>&1 >/dev/null; echo "exit $?"' 2>&1) || true
+        if grep -q -x 'exit 0' <<<"$out"; then
+            ok "maia-mx finds its kind of database in Postfix's list, however slowly the list is written"
+        else
+            fail "maia-mx, with Postfix's list of databases written slowly: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+        fi
         out=$(mx_rbls "zen.spamhaus.org bl.example.net") || true
         if grep -q -x 'permit_mynetworks, reject_rbl_client zen.spamhaus.org=127.0.0.\[2..11\], reject_rbl_client bl.example.net' <<<"$out" \
                 && grep -q 'zen.spamhaus.org is asked as zen.spamhaus.org=127.0.0.\[2..11\]' <<<"$out"; then
@@ -3597,6 +4087,30 @@ if [ "$scan_up" = 1 ]; then
             fail "the message for routed.example did not reach its own destination"
         fi
 
+        # Each domain's Transport, as Postfix reads it (maia-mx-transports): at
+        # start, then with one that is a host name by itself, as an older Maia
+        # database may hold.
+        if grep -E -q 'maia: the Transports of [1-9][0-9]* domain\(s\) with a route of their own can be used' <<<"$(docker logs "$mx" 2>&1)"; then
+            ok "at start, maia-mx found the domains' Transports usable, and said so"
+        else
+            fail "maia-mx's start did not report the Transports: $(docker logs "$mx" 2>&1 | grep 'maia: .*Transport' | head -n 3)"
+        fi
+        echo "UPDATE maia_domains SET transport = 'smtp.test' WHERE domain = '@routed.example';" | sql
+        if transports=$(docker exec "$mx" maia-mx-transports 2>&1); then transports_status=0; else transports_status=$?; fi
+        if [ "$transports_status" = 1 ] && grep -q "the Transport of routed.example is 'smtp.test'" <<<"$transports" \
+                && grep -q "'smtp.test' is not one of its delivery services" <<<"$transports" \
+                && grep -q 'smtp:\[mail.routed.example\]:25' <<<"$transports"; then
+            ok "a Transport that is a host name by itself is named, with how to write it (status 1)"
+        else
+            fail "maia-mx-transports with an unusable Transport: status $transports_status: $transports"
+        fi
+        echo "UPDATE maia_domains SET transport = 'smtp:[smtp.test]:2526' WHERE domain = '@routed.example';" | sql
+        if transports=$(docker exec "$mx" maia-mx-transports 2>&1); then
+            ok "corrected, it can be used again (status 0)"
+        else
+            fail "maia-mx-transports after the correction: $transports"
+        fi
+
         expect 250 "a message with the EICAR test file is accepted for filtering" \
             --to "$admin" --subject "Maia MX EICAR test" --kind virus --retries 10
         in_virus_quarantine() { [ "$(quarantined 'Maia MX EICAR test' "'V'")" = 1 ]; }
@@ -3674,6 +4188,754 @@ if [ "$scan_up" = 1 ]; then
     docker rm -f -v "$mx" "$scan2" >/dev/null 2>&1 || true
 else
     fail "skipped, because the mail filter did not come up"
+fi
+
+# --- SpamAssassin update channels of your own (maia-sa-update) -------------------
+# Channels served here: a stub resolver answers their TXT records
+# (VERSION.CHANNEL and mirrors.CHANNEL), and a web server serves their mirror
+# lists, archives and signatures, which tests/sa-channel-fixtures.sh makes with
+# throwaway keys. The filter's channel.d holds five files, read in this order:
+#   10_broken.conf       no CHANNELURL                      not used, said why
+#   20_forged.conf       its update signed by another key   refused, by name
+#   30_unreachable.conf  its mirror list cannot be fetched  fails, by name
+#   40_wrongid.conf      KEYID not its key's                not used, said why
+#   50_good.conf         one rule, MAIA_TEST_CHANNEL        installed; the rule fires
+# SpamAssassin's own channel fails here (the stub does not know it), which
+# must stop none of them. The filter is given the stub as its resolver
+# ("dns:"), and the database by its address, which needs no name.
+#
+# Its rules folder is a volume of its own, left empty (nocopy), as it is at a
+# Linux filter's first start: SpamAssassin's own rules are not there yet, and
+# the channels must wait. Then those rules are put there (the image's own,
+# signed with the test key, installed as sa-update installs an update), and
+# the channels run.
+if [ "$kind" = maia-database ]; then
+    note "SpamAssassin update channels of your own"
+    ch_dir=$(mktemp -d)
+    chmod 0777 "$ch_dir"
+    mkdir -p "$ch_dir/fx/srv" "$ch_dir/spamassassin"
+    chmod 0777 "$ch_dir/fx" "$ch_dir/fx/srv" "$ch_dir/spamassassin"
+    docker rm -f -v "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
+    docker volume rm "$ch_volume" >/dev/null 2>&1 || true
+    docker volume create "$ch_volume" >/dev/null
+    docker run -d --name "$ch_web" --network "$net" -v "$ch_dir:/ch:ro" \
+        "$PYTHON_IMAGE" python -m http.server 8080 --directory /ch/fx/srv >/dev/null
+    ch_web_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ch_web")
+    ch_db_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$db")
+    if docker run --rm -v "$ch_dir:/ch" -v "$root/tests/sa-channel-fixtures.sh:/usr/local/bin/sa-channel-fixtures.sh:ro" \
+            --entrypoint bash "$SCAN_IMAGE" /usr/local/bin/sa-channel-fixtures.sh /ch/fx "$ch_web_ip" 8080 \
+            >"$ch_dir/fixtures.log" 2>&1; then
+        ch_txt=""
+        for ch in good forged; do
+            ch_txt+="mirrors.$ch.channel.maia-test http://$ch_web_ip:8080/$ch/MIRRORED.BY"$'\n'"*.$ch.channel.maia-test 100"$'\n'
+        done
+        ch_txt+="mirrors.unreachable.channel.maia-test http://$ch_web_ip:1/MIRRORED.BY"$'\n'"*.unreachable.channel.maia-test 100"
+        docker run -d --name "$ch_dns" --network "$net" --entrypoint perl -e STUB_TXT="$ch_txt" \
+            -v "$root/tests/dns-stub.pl:/usr/local/bin/dns-stub.pl:ro" \
+            "$SCAN_IMAGE" /usr/local/bin/dns-stub.pl >/dev/null
+        sleep 2
+        ch_dns_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ch_dns")
+        cp -R "$ch_dir/fx/channel.d" "$ch_dir/spamassassin/"
+        fpr_a=$(cat "$ch_dir/fx/fpr-a")
+        ch_env=()
+        for arg in "${scan_env[@]}"; do
+            case "$arg" in
+                MAIA_SA_UPDATE=0) arg=MAIA_SA_UPDATE=1 ;;
+                "MAIA_DB_HOST=$db") arg=MAIA_DB_HOST=$ch_db_ip ;;
+            esac
+            ch_env+=("$arg")
+        done
+        ch_opts=(--network "$net" --dns "$ch_dns_ip" "${ch_env[@]}" -e MAIA_DIR=/opt/maia
+                 -v "$ch_volume:/var/lib/spamassassin:nocopy" -v "$ch_dir/spamassassin:/etc/maia/spamassassin")
+        # update_dirs: the folders in the rules volume named after a SpamAssassin version
+        update_dirs() {
+            docker run --rm -v "$ch_volume:/v:nocopy" --entrypoint sh "$SCAN_IMAGE" \
+                -c 'find /v -mindepth 1 -maxdepth 1 -name "[0-9]*"' 2>/dev/null
+        }
+
+        # 1. SpamAssassin's own rules are not there: the channels wait.
+        out=$(docker run --rm "${ch_opts[@]}" "$SCAN_IMAGE" maia-sa-update 2>&1) || true
+        if grep -q "SpamAssassin's own channel (updates.spamassassin.org) could not be checked" <<<"$out" \
+                && grep -q "your channels (forged.channel.maia-test, unreachable.channel.maia-test, good.channel.maia-test) wait until SpamAssassin's own rules have arrived" <<<"$out" \
+                && ! grep -q 'new rules from channel' <<<"$out"; then
+            ok "without SpamAssassin's own rules in the update folder, the channels wait, and the log says why"
+        else
+            printf '%s\n' "$out" | grep 'maia-scan:' | sed 's/^/       /'
+            fail "without SpamAssassin's own rules, the channels did not wait (above)"
+        fi
+        if [ -z "$(update_dirs)" ]; then
+            ok "and the update folder SpamAssassin's failed download left is gone, so SpamAssassin keeps the rules it has"
+        else
+            fail "an update folder without SpamAssassin's own rules was left: $(update_dirs | tr '\n' ' ')"
+        fi
+        if grep -q '10_broken.conf is not used: it has no CHANNELURL= line' <<<"$out" \
+                && grep -q "40_wrongid.conf is not used: its key is $fpr_a and not KEYID DEADBEEF" <<<"$out"; then
+            ok "a channel file without CHANNELURL, and one whose KEYID is not its key's, are not used, and the log names each and says why"
+        else
+            fail "the broken channel files were not reported as expected"
+        fi
+
+        # 2. Those rules arrive; the filter starts and runs the channels.
+        if docker run --rm -v "$ch_volume:/var/lib/spamassassin:nocopy" -v "$ch_dir:/ch:ro" --entrypoint sh "$SCAN_IMAGE" \
+                -c 'sa-update --gpghomedir /tmp/keys --import /ch/fx/a.pub && sa-update --gpghomedir /tmp/keys --gpgkey "$(cat /ch/fx/fpr-a)" --install /ch/fx/default/100.tar.gz' \
+                >"$ch_dir/install.log" 2>&1; then
+            docker run -d --name "$ch_scan" "${ch_opts[@]}" "$SCAN_IMAGE" >/dev/null
+            if wait_for_scan "$ch_scan"; then
+                ok "with channels that fail, the filter starts all the same"
+            else
+                fail "the filter with channels of its own did not come up"
+            fi
+            ch_log=$(docker logs "$ch_scan" 2>&1)
+            if grep -q 'new rules from channel good.channel.maia-test (/opt/maia/spamassassin/channel.d/50_good.conf)' <<<"$ch_log"; then
+                ok "the channel's update is fetched, its signature checked, and installed; the log names it"
+            else
+                grep 'maia-scan:' <<<"$ch_log" | sed 's/^/       /' | tail -n 20
+                fail "the good channel's rules were not installed"
+            fi
+            if grep -q 'channel forged.channel.maia-test (/opt/maia/spamassassin/channel.d/20_forged.conf) could not be updated' <<<"$ch_log" \
+                    && grep -q "channel 'forged.channel.maia-test': GPG validation failed" <<<"$ch_log"; then
+                ok "an update signed with a key that is not the channel's is refused, and the log says so"
+            else
+                fail "the forged channel's refusal is not in the log"
+            fi
+            if grep -q 'channel unreachable.channel.maia-test (/opt/maia/spamassassin/channel.d/30_unreachable.conf) could not be updated' <<<"$ch_log"; then
+                ok "a channel that cannot be reached fails by name, and the channels after it run"
+            else
+                fail "the unreachable channel's failure is not in the log"
+            fi
+            installed=$(docker exec "$ch_scan" sh -c 'ls "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin->new->sed_path(q(__local_state_dir__/__version__))")"' 2>&1)
+            if grep -qx 'good_channel_maia-test.cf' <<<"$installed" && ! grep -qx 'forged_channel_maia-test.cf' <<<"$installed"; then
+                ok "the good channel's rules are in the update folder, and the forged one's are not"
+            else
+                fail "the update folder holds: $(tr '\n' ' ' <<<"$installed")"
+            fi
+            ch_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia channel test\nMessage-ID: <maia-channel-test@example.net>\nDate: Wed, 16 Dec 2026 23:00:00 -0500\n\nThis carries MAIA-CHANNEL-RULE-4b8e.\n'
+            ch_report() {
+                printf '%s' "$ch_message" | docker exec -i "$ch_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null
+            }
+            if grep -q 'MAIA_TEST_CHANNEL' <<<"$(ch_report)"; then
+                ok "SpamAssassin uses the channel's rule: MAIA_TEST_CHANNEL fires on a message"
+            else
+                fail "the channel's rule MAIA_TEST_CHANNEL did not fire"
+            fi
+            if docker exec "$ch_scan" gpg --homedir "$sa_etc/sa-update-keys" --batch --list-keys "$fpr_a" >/dev/null 2>&1; then
+                fail "the channel's key is in sa-update's own keyring"
+            else
+                ok "the channel's key stays in a keyring of its own, not in sa-update's"
+            fi
+            if [ -f "$ch_dir/spamassassin/channel.d/KAM_channel.conf.example" ] && ! grep -q 'kam.sa-channels' <<<"$ch_log"; then
+                ok "KAM's channel file arrives in channel.d as an example, switched off"
+            else
+                fail "KAM's example channel file did not arrive, or is in use"
+            fi
+            # The first filter's folder had no channel.d: the filter made it.
+            own_owner=$(ls -ldn "$own/spamassassin" | awk '{print $3":"$4}')
+            channel_owner=$(ls -ldn "$own/spamassassin/channel.d" 2>/dev/null | awk '{print $3":"$4}')
+            if [ -f "$own/spamassassin/channel.d/KAM_channel.conf.example" ] && [ "$channel_owner" = "$own_owner" ]; then
+                ok "channel.d, made by the filter, belongs to whoever owns the folder it is in ($own_owner)"
+            else
+                fail "channel.d belongs to ${channel_owner:-nobody}, the folder it is in to $own_owner"
+            fi
+
+            # 3. Again: nothing new.
+            status=0
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || status=$?
+            if [ "$status" = 1 ] && grep -q 'channel good.channel.maia-test (/opt/maia/spamassassin/channel.d/50_good.conf): its rules are current' <<<"$out"; then
+                ok "run again, it finds nothing newer and says so (status 1: maiad is not restarted)"
+            else
+                fail "run again: status $status; $(grep 'good.channel' <<<"$out" | tr '\n' ' ')"
+            fi
+
+            # 4. A rules file of yours with the name of one the channel brings.
+            printf '# a copy kept by hand\n' >"$ch_dir/spamassassin/72_maia_test_channel.cf"
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || true
+            if grep -q 'warning: your /opt/maia/spamassassin/72_maia_test_channel.cf has the name of a file channel good.channel.maia-test brings' <<<"$out"; then
+                ok "a rules file of yours with the name of one the channel brings is named in the log: yours would win"
+            else
+                fail "no warning for a file of yours with a channel file's name"
+            fi
+            rm -f "$ch_dir/spamassassin/72_maia_test_channel.cf"
+
+            # 5. The channel's file goes: its rules go.
+            rm -f "$ch_dir/spamassassin/channel.d/50_good.conf"
+            status=0
+            out=$(docker exec "$ch_scan" maia-sa-update 2>&1) || status=$?
+            installed=$(docker exec "$ch_scan" sh -c 'ls "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin->new->sed_path(q(__local_state_dir__/__version__))")"' 2>&1)
+            if [ "$status" = 0 ] && grep -q 'removed the rules of channel good.channel.maia-test' <<<"$out" \
+                    && ! grep -q 'good_channel_maia-test' <<<"$installed" && grep -qx 'updates_spamassassin_org.cf' <<<"$installed"; then
+                ok "when a channel's file is taken away, its rules are removed (status 0: maiad restarts), and SpamAssassin's own stay"
+            else
+                fail "a channel whose file is gone: status $status; the update folder holds $(tr '\n' ' ' <<<"$installed")"
+            fi
+            if grep -q 'MAIA_TEST_CHANNEL' <<<"$(ch_report)"; then
+                fail "the removed channel's rule still fires"
+            else
+                ok "and its rule no longer fires"
+            fi
+            if [ "$failures" -gt 0 ]; then
+                echo "--- channel test filter log"
+                docker logs "$ch_scan" 2>&1 | grep 'maia' | tail -n 40
+            fi
+        else
+            tail -n 20 "$ch_dir/install.log"
+            fail "SpamAssassin's own rules could not be installed into the test volume"
+        fi
+    else
+        tail -n 20 "$ch_dir/fixtures.log"
+        fail "the test channels could not be made"
+    fi
+    docker rm -f -v "$ch_scan" "$ch_web" "$ch_dns" >/dev/null 2>&1 || true
+    docker volume rm "$ch_volume" >/dev/null 2>&1 || true
+fi
+
+# --- maia-sa-clean: SpamAssassin files from an earlier installation ----------------
+# A folder as an older installation leaves it (tests/sa-old-fixture.sh), made
+# ready by maia-sa-clean in the filter's image: what it leaves out, changes and
+# carries over, what it says for .env, that it changes nothing of the old
+# folder and refuses the filter's own, and that a filter given the result
+# reads it without a complaint and runs its rule.
+if [ "$kind" = maia-database ]; then
+    note "maia-sa-clean: SpamAssassin files from an earlier installation"
+    clean_dir=$(mktemp -d)
+    chmod 0777 "$clean_dir"
+    sh "$root/tests/sa-old-fixture.sh" "$clean_dir/old"
+    clean_before=$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)
+    clean_rc=0
+    clean_out=$(docker run --rm --network "$net" "${scan_env[@]}" -v "$clean_dir/old:/old" \
+                    "$SCAN_IMAGE" maia-sa-clean /old 2>&1) || clean_rc=$?
+    cleaned=$clean_dir/old/cleaned
+    clean_local=$(cat "$cleaned/local.cf" 2>/dev/null) || clean_local=""
+    clean_report=$(cat "$cleaned/REPORT.txt" 2>/dev/null) || clean_report=""
+    if [ "$clean_rc" = 0 ] && grep -q 'reads the result without a complaint' <<<"$clean_report" \
+            && [ "$(cd "$cleaned" && LC_ALL=C ls | tr '\n' ' ')" = "KAM.cf MaiaOldTest.pm REPORT.txt local.cf oldplugin.pre " ]; then
+        ok "maia-sa-clean writes cleaned copies beside the old files, with a report, and SpamAssassin reads them without a complaint"
+    else
+        fail "maia-sa-clean: status $clean_rc; written: $(ls "$cleaned" 2>/dev/null | tr '\n' ' ')"
+        tail -n 30 <<<"$clean_out"
+    fi
+    if ! grep -q -e '^bayes_' -e '^user_awl' -e '^dcc_path' -e '^pyzor_path' -e '^dns_server' -e '^auto_whitelist' \
+                -e 'MAIA_OLD_GONE_RULE' -e '^pyzor_max' <<<"$clean_local" \
+            && grep -q -x 'required_score 4.5' <<<"$clean_local"; then
+        ok "the old host's database, tool and resolver settings are left out, and an unreadable line and a score of a rule that is gone; the rest stays"
+    else
+        fail "the cleaned local.cf:"
+        sed 's/^/     /' <<<"$clean_local"
+    fi
+    if grep -q -x 'pyzor_count_min 1' <<<"$clean_local" && grep -q -x 'score USER_IN_WELCOMELIST -6.0' <<<"$clean_local" \
+            && grep -q -x 'score MAIA_OLD_PLUGIN_RULE 1.0' <<<"$clean_local" \
+            && grep -q -x 'score RCVD_IN_DNSWL_HI -42' <<<"$clean_local" \
+            && grep -q 'left out: SpamAssassin has its rules itself now (RCVD_IN_DNSWL_HI)' <<<"$clean_report"; then
+        ok "a deprecated setting and a renamed rule take their new names, a score inside ifplugin stays, and a rule file SpamAssassin has itself is left out with its own score carried to local.cf"
+    else
+        fail "renames, ifplugin and the carried score: $(grep -e pyzor -e WELCOMELIST -e PLUGIN_RULE -e DNSWL <<<"$clean_local" | tr '\n' '|'); the report: $(grep -i -e pyzor -e WHITELIST <<<"$clean_report" | tr '\n' '|')"
+    fi
+    if grep -q -x "loadplugin MaiaOldTest $sa_etc/MaiaOldTest.pm" "$cleaned/oldplugin.pre" \
+            && grep -q 'v310.pre' <<<"$clean_report" && grep -q 'Mail::SpamAssassin::Plugin::AWL' <<<"$clean_report" \
+            && grep -q "KAM.cf (written)" <<<"$clean_report" && grep -q "Turn on KAM's update channel instead" <<<"$clean_report" \
+            && grep -q 'Not read by SpamAssassin, so left out: FuzzyOcr.words, local.cf.sample' <<<"$clean_report" \
+            && grep -q 'Folders, which SpamAssassin does not read, left out: archived/' <<<"$clean_report"; then
+        ok "a plugin of the old host's comes along with its path made the image's; SpamAssassin's own .pre files stay behind, with the plugins they loaded named; KAM.cf comes with advice; what SpamAssassin does not read is named"
+    else
+        fail "plugins, .pre files, KAM.cf and the rest: $(cat "$cleaned/oldplugin.pre" 2>/dev/null)"
+        sed 's/^/     /' <<<"$clean_report"
+    fi
+    if grep -q '^  MAIA_BAYES_USER=vscan ' <<<"$clean_report" && grep -q '^  MAIA_DNS_RESOLVERS=192.0.2.53 ' <<<"$clean_report" \
+            && ! grep -q '^  MAIA_TXREP_USER=' <<<"$clean_report"; then
+        ok "the report gives the lines for .env that do what the left-out settings did (MAIA_BAYES_USER, MAIA_DNS_RESOLVERS)"
+    else
+        fail "the settings for .env: $(grep '^  MAIA_' <<<"$clean_report" | tr '\n' '|')"
+    fi
+    if [ "$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)" = "$clean_before" ]; then
+        ok "the old files are as they were"
+    else
+        fail "maia-sa-clean changed the old files"
+    fi
+    clean_rc=0
+    clean_out=$(docker run --rm --network "$net" "${scan_env[@]}" -v "$clean_dir/old:/etc/maia/spamassassin" \
+                    "$SCAN_IMAGE" maia-sa-clean /etc/maia/spamassassin 2>&1) || clean_rc=$?
+    if [ "$clean_rc" = 1 ] && grep -q 'is the folder the filter reads your SpamAssassin files from' <<<"$clean_out"; then
+        ok "it refuses the folder the filter reads its files from"
+    else
+        fail "maia-sa-clean on the filter's own folder: status $clean_rc; $(tail -n 2 <<<"$clean_out")"
+    fi
+    # A filter with the cleaned copies as its own files.
+    mkdir "$clean_dir/own" "$clean_dir/own/spamassassin"
+    if cp "$cleaned/local.cf" "$cleaned/oldplugin.pre" "$cleaned/MaiaOldTest.pm" "$cleaned/KAM.cf" "$clean_dir/own/spamassassin/"; then
+        chmod -R a+rX "$clean_dir/own"
+        docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
+        docker run -d --name "$clean_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
+            -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" "$SCAN_IMAGE" >/dev/null
+        if wait_for_scan "$clean_scan"; then
+            clean_log=$(docker logs "$clean_scan" 2>&1)
+            clean_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia old rule test\nMessage-ID: <maia-old-rule@example.net>\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n\nOld rules.\n'
+            clean_hits=$(printf '%s' "$clean_message" | docker exec -i "$clean_scan" maia-as-maia spamassassin -L -t --cf='use_bayes 0' --cf='use_txrep 0' 2>/dev/null) || true
+            if ! grep -q 'spamassassin --lint' <<<"$clean_log" && grep -q 'MAIA_OLD_OWN_RULE' <<<"$clean_hits"; then
+                ok "a filter given the cleaned files starts without a complaint from SpamAssassin, and the old host's rule fires"
+            else
+                fail "the filter with the cleaned files: $(grep 'spamassassin --lint' <<<"$clean_log" | head -n 5 | tr '\n' '|')"
+            fi
+        else
+            fail "the filter with the cleaned files did not come up"
+            docker logs "$clean_scan" 2>&1 | tail -n 15
+        fi
+    else
+        fail "the cleaned copies were not there to start a filter with"
+    fi
+    docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
+fi
+
+# --- maia-setup --from: an earlier installation's settings, in these images --------
+# maia-setup --from reads an earlier installation's files on the host
+# (setup/from-earlier.awk, tests/setup.sh), and its choices rest on a table of
+# what Maia's templates ship with and of the settings maiad and the web
+# interface know (setup/maia-defaults.txt). Here: that table against the Maia
+# source these images are built from, and the settings it takes over from a
+# Maia 1.0.4 installation in the images themselves: the filter starts with
+# them (maiad.conf runs under "use strict"), and the scripts and the web
+# interface read theirs.
+if [ "$kind" = maia-database ]; then
+    note "maia-setup --from: an earlier installation's settings, in these images"
+    from_work=$(mktemp -d)
+    chmod 0777 "$from_work"
+    awk_from() { LC_ALL=C awk -f "$root/setup/from-earlier.awk" "$@"; }
+    docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/local/sbin/maiad >"$from_work/maiad"
+    docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/share/maia/maiad.conf.tmpl >"$from_work/maiad.conf.tmpl"
+    docker run --rm --entrypoint cat "$CRON_IMAGE" /usr/share/maia/maia.conf.tmpl >"$from_work/maia.conf.tmpl"
+    docker run --rm --entrypoint cat "$WEB_IMAGE" /var/www/maia/config.php.dist >"$from_work/config.php.dist"
+    from_table=$(grep -v '^#' "$root/setup/maia-defaults.txt" | LC_ALL=C sort -u)
+    from_known=$( { awk_from -v mode=maiad-vars "$from_work/maiad"
+                    awk_from -v mode=defaults -v with_knows=1 role=web "$from_work/config.php.dist" | grep '^K'; } | LC_ALL=C sort -u)
+    from_defaults=$(awk_from -v mode=defaults role=maiad "$from_work/maiad.conf.tmpl" role=maia "$from_work/maia.conf.tmpl" \
+                        role=web "$from_work/config.php.dist" | LC_ALL=C sort -u)
+    from_missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$from_defaults") <(printf '%s\n' "$from_table"))
+    from_known_diff=$(diff <(printf '%s\n' "$from_known") <(grep '^K' <<<"$from_table") || true)
+    if [ -n "$from_known" ] && [ -z "$from_known_diff" ] && [ -z "$from_missing" ]; then
+        ok "setup/maia-defaults.txt has this source's template values, and the settings its maiad and web interface know"
+    else
+        # A Maia source other than the pinned one may differ; the pinned one
+        # may not (MAIA_TESTS_STRICT=1). After a repin, make the K lines again
+        # and add the D lines, as the table's head says.
+        skipped "setup/maia-defaults.txt does not match this Maia source: settings known $(head -n 6 <<<"$from_known_diff" | tr '\t\n' ' |'); template values missing $(head -n 4 <<<"$from_missing" | cut -c1-80 | tr '\t\n' ' |')"
+    fi
+
+    sh "$root/tests/from-earlier-fixture.sh" "$from_work/old" freebsd-1.0.4
+    mkdir -p "$from_work/out" "$from_work/own/scan" "$from_work/own/cron" "$from_work/own/web"
+    (cd "$from_work/old" && awk_from -v out="$from_work/out" -v defaults="$root/setup/maia-defaults.txt" maia.conf maiad.conf config.php)
+    for part in scan:maiad.local.conf cron:maia.local.conf web:config.local.php; do
+        { cat "$root/opt-maia/${part%%:*}/${part#*:}"; echo; cat "$from_work/out/${part%%:*}"; } >"$from_work/own/${part%%:*}/${part#*:}"
+    done
+    chmod -R a+rX "$from_work/own"
+    docker rm -f -v "$from_scan" >/dev/null 2>&1 || true
+    docker run -d --name "$from_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
+        -v "$from_work/own/scan:/etc/maia/scan" "$SCAN_IMAGE" >/dev/null
+    if wait_for_scan "$from_scan"; then
+        from_conf=$(docker exec "$from_scan" cat /etc/maia/maiad.conf 2>/dev/null)
+        if grep -q '^\$MAXFILES = 3000;' <<<"$from_conf" && grep -q "^\$sa_spam_subject_tag = '\[SPAM\] ';" <<<"$from_conf" \
+                && grep -q "this site's own list" <<<"$from_conf"; then
+            ok "a filter given the maiad.local.conf that --from writes for Maia 1.0.4's settings starts, with them in its maiad.conf"
+        else
+            fail "the filter with --from's maiad.local.conf: $(grep -e MAXFILES -e sa_spam_subject_tag <<<"$from_conf" | tr '\n' '|')"
+        fi
+    else
+        fail "a filter given the maiad.local.conf that --from writes did not come up"
+        docker logs "$from_scan" 2>&1 | tail -n 15
+    fi
+    docker rm -f -v "$from_scan" >/dev/null 2>&1 || true
+    # shellcheck disable=SC2016 # Perl's variables
+    from_cron=$(cron_extra=(-v "$from_work/own/cron:/etc/maia/cron")
+        cron perl -e 'do "/etc/maia/maia.conf" or die "maia.conf: $@ $!\n"; print "$workers $autolearn_ham_threshold $autolearn_spam_threshold $report_options\n"' 2>&1 | tail -n 1)
+    if [ "$from_cron" = "4 -5 10 0" ]; then
+        ok "the scripts read the maia.local.conf that --from writes"
+    else
+        fail "maia.conf with --from's maia.local.conf: $from_cron"
+    fi
+    cat >"$from_work/web-check.php" <<'PHP'
+<?php
+chdir('/var/www/maia');
+require 'config.php';
+echo $chart_font, "\n";
+PHP
+    chmod a+r "$from_work/web-check.php"
+    from_web=$(docker run --rm --entrypoint sh -e MAIA_DB_HOST=db.example.net -v "$from_work/own/web:/etc/maia/web:ro" \
+        -v "$from_work/web-check.php:/tmp/web-check.php:ro" "$WEB_IMAGE" \
+        -c 'php -l /etc/maia/web/config.local.php >/dev/null && php /tmp/web-check.php' 2>&1 | tail -n 1)
+    if [ "$from_web" = /usr/local/share/fonts/site.ttf ]; then
+        ok "the web interface reads the config.local.php that --from writes"
+    else
+        fail "config.php with --from's config.local.php: $from_web"
+    fi
+fi
+
+# --- maia-share: the settings hosts share, through the database -------------------
+# The host that runs maia-cron publishes them (maia-setup --share switches
+# that on), encrypted under a passphrase; a host that joins fetches them with
+# maia-share in the filter's image (maia-setup --join). Here, with this
+# database: what is published, that it opens only with the passphrase and
+# unchanged, the same written to a file and read without the database
+# (maia-setup --share --to, --join --from-file), that only one host
+# publishes, the list of hosts (maia-setup --join and --sync put a host in
+# it; a new passphrase keeps it), and maia-cron publishing at its start and
+# from its nightly line.
+note "maia-share: the settings hosts share, through the database"
+share_work=$(mktemp -d)
+chmod 0777 "$share_work"
+share_pass="correct horse battery staple"
+mkdir -p "$share_work/keys" "$share_work/nokeys" "$share_work/spamassassin/channel.d" "$share_work/templates" \
+    "$share_work/shared/scan" "$share_work/shared/web" "$share_work/shared/mx" "$share_work/out" "$share_work/out2" "$share_work/out3" \
+    "$share_work/out4" "$share_work/file" "$share_work/out5" "$share_work/out6"
+printf 'score MAIA_SHARE_TEST 1.0\n' >"$share_work/spamassassin/local.cf"
+printf 'channel kam\n' >"$share_work/spamassassin/channel.d/KAM_channel.conf"
+printf 'not shared\n' >"$share_work/spamassassin/.hidden"
+printf '$MAXFILES = 3000;\n' >"$share_work/shared/scan/maiad.local.conf"
+printf '<?php\n$chart_font = "x";\n' >"$share_work/shared/web/config.local.php"
+printf '# mx\n' >"$share_work/shared/mx/main.local.cf"
+head -c 56 /dev/urandom >"$share_work/keys/blowfish.key"
+printf '# test\nhost=cron1.example.net\npassphrase=%s\n' "$share_pass" >"$share_work/keys/maia-share.conf"
+chmod 0644 "$share_work/keys/blowfish.key" "$share_work/keys/maia-share.conf"
+chmod -R a+rX "$share_work"
+share_mounts=(-v "$share_work/keys:/etc/maia/keys:ro" -v "$share_work/spamassassin:/etc/maia/spamassassin:ro"
+              -v "$share_work/templates:/etc/maia/templates:ro" -v "$share_work/shared/scan:/etc/maia/shared/scan:ro"
+              -v "$share_work/shared/web:/etc/maia/shared/web:ro" -v "$share_work/shared/mx:/etc/maia/shared/mx:ro")
+share_env=(-e MAIA_MAIL_DOMAIN=example.net -e MAIA_KEY_FILE=/etc/maia/keys/blowfish.key -e TZ=Europe/Berlin
+           -e MAIA_MX_HOSTNAME=mx1.example.net -e MAIA_SCAN_PROCESSES=4 -e MAIA_SCAN_HOST=filter1.example.net
+           -e COMPOSE_PROFILES=web,cron -e MAIA_INTERNAL_ADDRESS=10.0.0.1)
+# share ARGS... IMAGE COMMAND...: maia-share in a container of its own, as
+# maia-setup runs it.
+share() {
+    docker run --rm -i --network "$net" --entrypoint maia-share \
+        -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" "$@" 2>&1
+}
+share_value() { sed -n "s/^share $2=//p" <<<"$1" | head -n 1; }
+status=0; out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = published ] && [ "$(share_value "$out" settings)" = 3 ] \
+        && [ "$(share_value "$out" files)" = 6 ]; then
+    ok "published: three settings (not the database's, the server name, the filter it uses or the process count) and six files (not the hidden one)"
+else
+    fail "maia-share publish (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+if [ "$db_type" = mysql ]; then
+    share_row=$(sql <<<"SELECT host, LOCATE('MAIA_MAIL_DOMAIN', data), LOCATE('MAXFILES', data) FROM maia_docker_shared WHERE name = 'bundle';")
+else
+    share_row=$(sql <<<"SELECT host, position('MAIA_MAIL_DOMAIN'::bytea in data), position('MAXFILES'::bytea in data) FROM maia_docker_shared WHERE name = 'bundle';")
+fi
+if [ "$(tr -s ' \t' '  ' <<<"$share_row")" = "cron1.example.net 0 0" ]; then
+    ok "in the table maia_docker_shared: which host published, and nothing of the settings in clear"
+else
+    fail "the row: '$share_row'"
+fi
+out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || true
+if [ "$(share_value "$out" status)" = unchanged ]; then ok "published again with nothing changed: left as it is"; else fail "publish again: $(tr '\n' '|' <<<"$out")"; fi
+if grep -q $'^share host_entry=cron1.example.net\tshares\tweb,cron\t10.0.0.1\tmx1.example.net\t20' <<<"$out"; then
+    ok "the host that publishes is in the list of hosts: its parts, address and mail server"
+else
+    fail "the publisher in the list of hosts: $(grep host_entry <<<"$out" | tr '\n' '|')"
+fi
+# A host that joins puts itself in the list, in the filter's image, with the
+# passphrase on its input.
+status=0; out=$(printf '%s\n' "$share_pass" | share "$SCAN_IMAGE" register --name mx2.example.net --parts mx,scan \
+          --address 192.0.2.2 --mx mx2.example.net --passphrase-stdin --report) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = registered ] && [ "$(grep -c '^share host_entry=' <<<"$out")" = 2 ] \
+        && grep -q $'^share host_entry=mx2.example.net\tjoined\tmx,scan\t192.0.2.2\tmx2.example.net\t' <<<"$out"; then
+    ok "a host that joins is put in the list of hosts"
+else
+    fail "maia-share register (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+status=0; out=$(printf 'not the passphrase\n' | share "$SCAN_IMAGE" register --name mx3.example.net --passphrase-stdin --report) || status=$?
+if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ]; then
+    ok "without the passphrase, no host goes into the list"
+else
+    fail "register with a wrong passphrase (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+
+# Fetched as a host that joins does: in the filter's image, the passphrase on
+# its input, written as this account.
+status=0; out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
+want_env=$(printf '%s\t%s\n' MAIA_KEY_FILE /etc/maia/keys/blowfish.key MAIA_MAIL_DOMAIN example.net TZ Europe/Berlin)
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && [ "$(cat "$share_work/out/env")" = "$want_env" ] \
+        && cmp -s "$share_work/keys/blowfish.key" "$share_work/out/files/keys/blowfish.key" \
+        && cmp -s "$share_work/shared/scan/maiad.local.conf" "$share_work/out/files/scan/maiad.local.conf" \
+        && cmp -s "$share_work/spamassassin/channel.d/KAM_channel.conf" "$share_work/out/files/spamassassin/channel.d/KAM_channel.conf" \
+        && [ "$(ls -ln "$share_work/out/files/keys/blowfish.key" | awk '{ print $3 }')" = "$(id -u)" ] \
+        && grep -q $'^0644\tweb/config.local.php$' "$share_work/out/files.list" && grep -q '^host=cron1.example.net$' "$share_work/out/info" \
+        && [ "$(cut -f1,2 "$share_work/out/hosts" | tr '\t\n' ' |')" = "cron1.example.net shares|mx2.example.net joined|" ]; then
+    ok "fetched in the filter's image: the settings, each file as it was, and the list of hosts, for the account that asked"
+else
+    fail "maia-share fetch (status $status): $(tr '\n' '|' <<<"$out") env: $(tr '\t\n' ' |' <"$share_work/out/env" 2>&1)"
+fi
+status=0; out=$(printf 'not the passphrase\n' | share -v "$share_work/out2:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --passphrase-stdin --report) || status=$?
+if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ] && [ ! -e "$share_work/out2/env" ]; then
+    ok "another passphrase does not open it, and nothing is written"
+else
+    fail "a wrong passphrase (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+
+# The same, to a file (maia-setup --share --to), and read from it in the
+# filter's image with no database at all (--join --from-file).
+status=0; out=$(share "${share_env[@]}" "${share_mounts[@]}" -v "$share_work/file:/share-out" "$CRON_IMAGE" \
+          export --out /share-out/site.maia --owner "$(id -u):$(id -g)" --report </dev/null) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = exported ] && [ "$(share_value "$out" files)" = 6 ] \
+        && [ "$(head -c 8 "$share_work/file/site.maia")" = MAIASHR1 ] && [ "$(ls -l "$share_work/file/site.maia" | cut -c1-10)" = "-rw-------" ] \
+        && [ "$(ls -ln "$share_work/file/site.maia" | awk '{ print $3 }')" = "$(id -u)" ] && ! grep -q 'MAIA_MAIL_DOMAIN' "$share_work/file/site.maia"; then
+    ok "written to a file: sealed as in the database, for the account that asked only"
+else
+    fail "maia-share export (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+from_file() {
+    docker run --rm -i --network none --entrypoint maia-share -v "$share_work/file:/share-in:ro" "$@" 2>&1
+}
+status=0; out=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out5:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/site.maia --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
+if [ "$status" = 0 ] && [ "$(share_value "$out" status)" = opened ] && diff -r "$share_work/out/files" "$share_work/out5/files" >/dev/null \
+        && cmp -s "$share_work/out/env" "$share_work/out5/env" && cmp -s "$share_work/out/files.list" "$share_work/out5/files.list" \
+        && [ ! -s "$share_work/out5/hosts" ] && grep -q '^host=cron1.example.net$' "$share_work/out5/info"; then
+    ok "read from the file without a database: the same settings and files as fetched from it, and no list of hosts"
+else
+    fail "fetch --from-file (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+status=0; out=$(printf 'not the passphrase\n' | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/site.maia --out /share-out --passphrase-stdin --report) || status=$?
+cp "$share_work/file/site.maia" "$share_work/file/changed.maia"
+# One byte changed: an x there, or a y where there was an x already.
+if [ "$(dd if="$share_work/file/changed.maia" bs=1 skip=70 count=1 2>/dev/null)" = x ]; then byte=y; else byte=x; fi
+printf '%s' "$byte" | dd of="$share_work/file/changed.maia" bs=1 seek=70 conv=notrunc 2>/dev/null
+cmp -s "$share_work/file/site.maia" "$share_work/file/changed.maia" && fail "the file's byte 70 did not change"
+status2=0; out2=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/changed.maia --out /share-out --passphrase-stdin --report) || status2=$?
+printf 'not one\n' >"$share_work/file/other.maia"
+status3=0; out3=$(printf '%s\n' "$share_pass" | from_file -v "$share_work/out6:/share-out" "$SCAN_IMAGE" \
+          fetch --from-file /share-in/other.maia --out /share-out --passphrase-stdin --report) || status3=$?
+if [ "$status" = 5 ] && [ "$status2" = 5 ] && [ "$status3" = 7 ] && [ "$(share_value "$out3" status)" = not-a-bundle ] \
+        && [ ! -e "$share_work/out6/env" ]; then
+    ok "the file does not open with another passphrase, nor once changed; another file is not taken for one; nothing is written"
+else
+    fail "the file refused: $status/$status2/$status3: $(tr '\n' '|' <<<"$out") / $(tr '\n' '|' <<<"$out2") / $(tr '\n' '|' <<<"$out3")"
+fi
+
+# Only one host publishes: another one is refused, unless it takes over.
+sed -i.bak 's/^host=cron1/host=cron2/' "$share_work/keys/maia-share.conf"
+status=0; out=$(share "${share_env[@]}" -e MAIA_MAIL_DOMAIN=other.example "${share_mounts[@]}" "$CRON_IMAGE" publish --report </dev/null) || status=$?
+share_row=$(sql <<<"SELECT host FROM maia_docker_shared WHERE name = 'bundle';")
+if [ "$status" = 2 ] && [ "$(share_value "$out" status)" = other-host ] && [ "$share_row" = cron1.example.net ]; then
+    ok "another host's publishing is refused, and what was published stays"
+else
+    fail "another host (status $status, row '$share_row'): $(tr '\n' '|' <<<"$out")"
+fi
+out=$(share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --report </dev/null) || true
+share_row=$(sql <<<"SELECT host FROM maia_docker_shared WHERE name = 'bundle';")
+if [ "$(share_value "$out" status)" = published ] && [ "$share_row" = cron2.example.net ]; then
+    ok "with --take-over (maia-setup --share), it takes over"
+else
+    fail "--take-over: row '$share_row', $(tr '\n' '|' <<<"$out")"
+fi
+out=$(share "${share_mounts[@]}" "$CRON_IMAGE" hosts </dev/null) || true
+if grep -q '^cron2.example.net  *shares ' <<<"$out" && grep -q '^cron1.example.net  *shared before ' <<<"$out" \
+        && grep -q '^mx2.example.net  *joined  *mx,scan  *192.0.2.2 ' <<<"$out"; then
+    ok "the list of hosts: the one that took over shares, the other shared before, the one that joined stays"
+else
+    fail "maia-share hosts: $(tr '\n' '|' <<<"$out")"
+fi
+out=$(share "${share_mounts[@]}" "$CRON_IMAGE" forget cron1.example.net --report </dev/null) || true
+if [ "$(share_value "$out" status)" = forgotten ] && ! grep -q 'host_entry=cron1' <<<"$out" && grep -q 'host_entry=mx2' <<<"$out"; then
+    ok "a host is taken out of the list"
+else
+    fail "maia-share forget: $(tr '\n' '|' <<<"$out")"
+fi
+# A new passphrase (maia-setup --share): the old one, on its input, keeps the list.
+cp "$share_work/keys/maia-share.conf" "$share_work/keys/maia-share.conf.cron2"
+sed -i 's/^passphrase=.*/passphrase=another passphrase here/' "$share_work/keys/maia-share.conf"
+out=$(printf '%s\n' "$share_pass" | share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --old-passphrase-stdin --report) || true
+status=0; out2=$(printf 'another passphrase here\n' | share -v "$share_work/out4:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --owner "$(id -u):$(id -g)" --passphrase-stdin --report) || status=$?
+if [ "$(share_value "$out" status)" = published ] && grep -q 'host_entry=mx2.example.net' <<<"$out" \
+        && [ "$status" = 0 ] && grep -q '^mx2.example.net' "$share_work/out4/hosts"; then
+    ok "a new passphrase: with the old one given, the list of hosts is kept, sealed under the new one"
+else
+    fail "a new passphrase (fetch status $status): $(tr '\n' '|' <<<"$out") / $(tr '\n' '|' <<<"$out2")"
+fi
+mv "$share_work/keys/maia-share.conf.cron2" "$share_work/keys/maia-share.conf"
+mv "$share_work/keys/maia-share.conf.bak" "$share_work/keys/maia-share.conf"
+# Back to the first host and passphrase, for what follows.
+share "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" publish --take-over --report </dev/null >/dev/null || true
+
+# Changed in the database by someone without the passphrase: it does not open.
+if [ "$db_type" = mysql ]; then
+    sql <<<"UPDATE maia_docker_shared SET data = CONCAT(LEFT(data, 70), CHAR(ASCII(SUBSTRING(data, 71, 1)) ^ 1), SUBSTRING(data, 72)) WHERE name = 'bundle';"
+else
+    sql <<<"UPDATE maia_docker_shared SET data = overlay(data placing set_byte('\\x00'::bytea, 0, get_byte(data, 70) # 1) from 71 for 1) WHERE name = 'bundle';"
+fi
+status=0; out=$(printf '%s\n' "$share_pass" | share -v "$share_work/out3:/share-out" "$SCAN_IMAGE" \
+          fetch --out /share-out --passphrase-stdin --report) || status=$?
+if [ "$status" = 5 ] && [ "$(share_value "$out" status)" = wrong-passphrase ] && [ ! -e "$share_work/out3/env" ]; then
+    ok "a row changed by one byte does not open"
+else
+    fail "a changed row (status $status): $(tr '\n' '|' <<<"$out")"
+fi
+
+# Sharing off (no maia-share.conf): nothing at all, not even a connection.
+status=0; out=$(docker run --rm -i --network none --entrypoint maia-share -e MAIA_DB_HOST=nowhere.invalid -e MAIA_DB_PASSWORD=x \
+          -v "$share_work/nokeys:/etc/maia/keys:ro" "$CRON_IMAGE" publish --if-enabled 2>&1 </dev/null) || status=$?
+if [ "$status" = 0 ] && [ -z "$out" ]; then ok "with sharing off, publish --if-enabled does nothing"; else fail "sharing off (status $status): $out"; fi
+
+# maia-cron publishes at its start, and from its nightly line, with only what
+# that line has: the settings it kept at its start. (The changed row would
+# be refused, as another passphrase's: it goes first.)
+sql <<<"DELETE FROM maia_docker_shared;"
+docker rm -f -v "$share_cron" >/dev/null 2>&1 || true
+docker run -d --name "$share_cron" --network "$net" \
+    -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+    -e MAIA_BASE_URL="https://mail.example.com/mail/" -e MAIA_ADMIN_EMAIL="maia@example.com" \
+    -e MAIA_REINJECT_HOST="smtp.test" -e MAIA_REINJECT_PORT=2525 \
+    "${mail_env[@]}" "${share_env[@]}" "${share_mounts[@]}" "$CRON_IMAGE" >/dev/null
+share_log=""
+for _ in $(seq 1 45); do
+    share_log=$(docker logs "$share_cron" 2>&1)
+    grep -q 'schedule from' <<<"$share_log" && break
+    sleep 2
+done
+if grep -q 'maia-share: published [0-9]* settings and 6 files' <<<"$share_log"; then
+    ok "maia-cron publishes at its start"
+else
+    fail "maia-cron at its start: $(grep -e maia-share -e 'publish' <<<"$share_log" | tail -n 4 | tr '\n' '|')"
+fi
+share_line=$(docker exec "$share_cron" sed -n 's/^17 3 \* \* \* root //p' /etc/cron.d/maia-share 2>/dev/null) || true
+share_kept=$(docker exec "$share_cron" ls -l /run/maia-share/env | cut -c1-10) || true
+if [ -n "$share_line" ] && [ "$share_kept" = "-rw-------" ]; then
+    docker exec "$share_cron" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$share_line" || true
+    # On FreeBSD its output reaches the container's log through a pipe and
+    # a reader: a moment, at most.
+    for _ in $(seq 1 10); do
+        docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since' && break
+        sleep 1
+    done
+    if docker logs "$share_cron" 2>&1 | grep -q 'maia-share: the shared settings are unchanged since'; then
+        ok "its nightly line publishes as cron starts it, without the container's settings: here, unchanged"
+    else
+        fail "the nightly line ($share_line): $(docker logs "$share_cron" 2>&1 | grep maia-share | tail -n 3 | tr '\n' '|')"
+    fi
+else
+    fail "maia-cron's nightly line: '$share_line', /run/maia-share/env mode '$share_kept'"
+fi
+docker rm -f -v "$share_cron" >/dev/null 2>&1 || true
+
+# --- maia-db-check: what a database in use holds, a backup, the names moved --------
+# What maia-setup runs before it starts the containers on a database Maia
+# uses already. SpamAssassin's data is filed under several names here
+# (tests/sa-names-seed.sh), as an older installation can leave it: the report
+# names them, a backup holds the whole database, and --migrate-names moves
+# them to one, adding the counts where two hold the same token or sender. An
+# account's own Bayes data stays where it is, and so does testscan, the name
+# the filter of these tests uses.
+note "maia-db-check: a database in use, looked at before the start"
+if [ "$db_type" = mysql ]; then
+    names_hex="LOWER(HEX(t.token))" names_day="DATE_FORMAT(last_hit, '%Y-%m-%d')"
+else
+    names_hex="encode(t.token, 'hex')" names_day="to_char(last_hit, 'YYYY-MM-DD')"
+fi
+if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
+    names_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+    if grep -q '^report status=ok$' <<<"$names_report" && grep -q '^report tables=all$' <<<"$names_report" \
+            && grep -q '^report layout=current$' <<<"$names_report" \
+            && grep -q '^report bayes_name=vscan 3$' <<<"$names_report" && grep -q '^report bayes_name=maia 2$' <<<"$names_report" \
+            && grep -q '^report bayes_name=old2 1$' <<<"$names_report" && grep -q '^report txrep_name=vscan 2$' <<<"$names_report" \
+            && grep -q "^report bayes_user=$bayes_user\$" <<<"$names_report" && grep -q '^report backup=yes$' <<<"$names_report" \
+            && ! grep -q 'maia-user-' <<<"$names_report" \
+            && grep -q "^report size_limit=$(echo "SELECT size_limit FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')\$" <<<"$names_report" \
+            && if [ "$db_type" = mysql ]; then grep -q '^report max_allowed_packet=67108864$' <<<"$names_report"
+               else ! grep -q '^report max_allowed_packet=' <<<"$names_report"; fi; then
+        ok "maia-db-check --report: Maia's tables and the current layout, each name SpamAssassin's data is under, with counts, and no account's own, maiad's size limit and the server's max_allowed_packet"
+    else
+        fail "maia-db-check --report:"
+        sed 's/^/     /' <<<"$names_report"
+    fi
+    names_text=$(cron maia-db-check </dev/null 2>&1) || true
+    if grep -q '^Bayes data, by name (tokens): .*vscan (3), maia (2)' <<<"$names_text" \
+            && grep -q '^These containers use: testscan for Bayes' <<<"$names_text"; then
+        ok "and without --report, the same in words"
+    else
+        fail "maia-db-check in words: $(head -n 8 <<<"$names_text")"
+    fi
+    names_rc=0
+    names_out=$(cron_extra=(-e MAIA_DB_HOST=nowhere.invalid -e MAIA_DB_WAIT=1); cron maia-db-check --report </dev/null 2>&1) || names_rc=$?
+    if [ "$names_rc" = 3 ] && grep -q '^report status=unreachable$' <<<"$names_out"; then
+        ok "a database that does not answer: status 3, and the report says so"
+    else
+        fail "a database that does not answer: status $names_rc; $(tail -n 3 <<<"$names_out")"
+    fi
+
+    # The backup, into a folder of the host's.
+    names_backup=$(mktemp -d)
+    chmod 0777 "$names_backup"
+    names_rc=0
+    names_out=$(cron_extra=(-v "$names_backup:/backup" -e MAIA_BACKUP_HOST_DIR=/opt/maia/backups)
+                cron maia-db-check --backup /backup </dev/null 2>&1) || names_rc=$?
+    names_file=$(ls "$names_backup"/maia-maia-*.sql.gz 2>/dev/null | head -n 1)
+    # Looked into in a container, as the file is root's only, and there, so
+    # that only a few lines come back.
+    names_sql=$(docker run --rm --entrypoint sh -v "$names_backup:/backup:ro" "$CRON_IMAGE" -c '
+        f=$(ls /backup/maia-maia-*.sql.gz) && gzip -t "$f" \
+            && echo "bayes_token: $(gzip -dc "$f" | grep -c -i "CREATE TABLE.*bayes_token")" \
+            && gzip -dc "$f" | tail -n 8' 2>/dev/null) || names_sql=""
+    if [ "$names_rc" = 0 ] && [ -n "$names_file" ] && [ "$(ls -l "$names_file" | cut -c1-10)" = -rw------- ] \
+            && grep -q '^bayes_token: 1$' <<<"$names_sql" \
+            && grep -q -e '^-- Dump completed' -e '^-- PostgreSQL database dump complete' <<<"$names_sql" \
+            && grep -q 'backup complete: /opt/maia/backups/maia-maia-' <<<"$names_out"; then
+        ok "maia-db-check --backup: the whole database, complete, compressed, for its owner only, named as the host sees it"
+    else
+        fail "maia-db-check --backup: status $names_rc, file '${names_file:-none}' ($(ls -l "$names_file" 2>/dev/null | cut -c1-10)); in it: $(head -c 300 <<<"$names_sql")"
+        tail -n 4 <<<"$names_out"
+    fi
+    docker run --rm -v "$names_backup:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
+    rmdir "$names_backup" 2>/dev/null || true
+
+    # The names moved to maia.
+    names_rc=0
+    names_out=$(cron maia-db-check --migrate-names vscan,old2 --to maia </dev/null 2>&1) || names_rc=$?
+    names_vars=$(echo "SELECT username, token_count, spam_count, ham_count FROM bayes_vars
+                       WHERE username IN ('maia', 'vscan', 'old2', 'maia-user-907') ORDER BY username;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_tokens=$(echo "SELECT v.username, $names_hex, t.spam_count, t.ham_count, t.atime FROM bayes_token t
+                         JOIN bayes_vars v ON v.id = t.id WHERE v.username IN ('maia', 'maia-user-907')
+                         ORDER BY v.username, 2;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_seen=$(echo "SELECT COUNT(*) FROM bayes_seen s JOIN bayes_vars v ON v.id = s.id WHERE v.username = 'maia';" | sql | tr -d '[:space:]')
+    names_txrep=$(echo "SELECT username, email, msgcount, totscore FROM txrep
+                        WHERE username IN ('maia', 'vscan', 'old2') ORDER BY username, email;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    names_kept=$(echo "SELECT email, $names_day FROM txrep WHERE username = 'maia' AND email <> 'a@example.net' ORDER BY email;" | sql | tr -s ' \t' ' ' | tr '\n' '|')
+    if [ "$names_rc" = 0 ] && [ "$names_vars" = "maia 4 14 22|maia-user-907 1 5 5|" ] \
+            && [ "$names_tokens" = "maia 0101010101 11 22 500|maia 0202020202 5 2 200|maia 0303030303 0 4 300|maia 0404040404 1 1 400|maia-user-907 0101010101 7 7 9|" ] \
+            && [ "$names_seen" = 2 ]; then
+        ok "maia-db-check --migrate-names: the Bayes data of vscan and old2 is under maia, with the counts of shared tokens added, the account's own untouched"
+    else
+        fail "the Bayes data after --migrate-names (status $names_rc): $names_vars $names_tokens seen $names_seen"
+        tail -n 8 <<<"$names_out"
+    fi
+    if [ "$names_txrep" = "maia a@example.net 3 5|maia b@example.net 3 6|maia c@example.net 1 -1|" ] \
+            && [ "$names_kept" = "b@example.net 2025-06-01|c@example.net 2024-01-01|" ]; then
+        ok "and the sender reputation is under maia, a sender both had counted once, the others with the day they were last seen"
+    else
+        fail "the sender reputation after --migrate-names: $names_txrep; last seen: $names_kept"
+    fi
+    names_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+    if ! grep -q '^report status=ok$' <<<"$names_report" \
+            || grep -q -e '^report bayes_name=vscan' -e '^report bayes_name=old2' -e '^report txrep_name=vscan' <<<"$names_report"; then
+        fail "the report still names vscan or old2"
+    else
+        ok "the report no longer names the old names"
+    fi
+    names_rc=0
+    names_out=$(cron maia-db-check --migrate-names maia-user-907 </dev/null 2>&1) || names_rc=$?
+    if [ "$names_rc" = 1 ] && grep -q "maia-user-907 is an account's own Bayes data" <<<"$names_out"; then
+        ok "an account's own Bayes data is never moved"
+    else
+        fail "--migrate-names maia-user-907: status $names_rc; $(tail -n 2 <<<"$names_out")"
+    fi
+    # Back to how the rest of the tests expect things.
+    echo "DELETE FROM bayes_token WHERE id IN (SELECT id FROM bayes_vars WHERE username IN ('maia', 'maia-user-907'));
+          DELETE FROM bayes_seen WHERE id IN (SELECT id FROM bayes_vars WHERE username IN ('maia', 'maia-user-907'));
+          DELETE FROM bayes_vars WHERE username IN ('maia', 'maia-user-907');
+          DELETE FROM txrep WHERE username = 'maia';" | sql >/dev/null
+else
+    fail "SpamAssassin data under several names could not be put into the database"
 fi
 
 # --- a Maia 1.0.2a database brought to the current layout ------------------------
@@ -3774,6 +5036,13 @@ if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
             fail "the database could not be taken back to the 1.0.2a layout"
         fi
 
+        old_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+        if grep -q '^report layout=upgrade$' <<<"$old_report" \
+                && grep -q '^report layout_line=.*schema_info: version 9 to 15' <<<"$old_report"; then
+            ok "maia-db-check --report says the layout can be upgraded, in maiadbtool.pl's words (maia-setup asks with them)"
+        else
+            fail "maia-db-check --report on the 1.0.2a layout: $(grep -e layout <<<"$old_report" | head -n 4)"
+        fi
         old_rc=0
         old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
         if [ "$old_rc" = 2 ] && grep -q 'schema_info: version 9 to 15' <<<"$old_out" \
@@ -3784,18 +5053,22 @@ if [ "$kind" = mariadb ] || [ "$kind" = postgres ]; then
             fail "maiadbtool.pl --check-layout on the 1.0.2a layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 25
         fi
+        # Through maia-db-check, as maia-setup does it.
         old_rc=0
-        old_out=$(cron maia-cron-run maiadbtool.pl --upgrade-layout </dev/null 2>&1) || old_rc=$?
-        if [ "$old_rc" = 0 ] && grep -q 'Upgraded:' <<<"$old_out"; then
-            ok "maiadbtool.pl --upgrade-layout upgrades it"
+        old_out=$(cron maia-db-check --upgrade-layout </dev/null 2>&1) || old_rc=$?
+        if [ "$old_rc" = 0 ] && grep -q 'Upgraded:' <<<"$old_out" \
+                && grep -q '^maia-db-check: maiadbtool.pl --upgrade-layout$' <<<"$old_out"; then
+            ok "maia-db-check --upgrade-layout upgrades it (maiadbtool.pl --upgrade-layout)"
         else
-            fail "maiadbtool.pl --upgrade-layout on the 1.0.2a layout: exit $old_rc"
+            fail "maia-db-check --upgrade-layout on the 1.0.2a layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 15
         fi
         old_rc=0
         old_out=$(cron maia-cron-run maiadbtool.pl --check-layout </dev/null 2>&1) || old_rc=$?
-        if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out"; then
-            ok "afterwards --check-layout reports the current layout (exit 0)"
+        old_report=$(cron maia-db-check --report </dev/null 2>/dev/null) || true
+        if [ "$old_rc" = 0 ] && grep -q 'has the current layout' <<<"$old_out" \
+                && grep -q '^report layout=current$' <<<"$old_report"; then
+            ok "afterwards --check-layout reports the current layout (exit 0), and so does maia-db-check"
         else
             fail "afterwards --check-layout: exit $old_rc"
             sed 's/^.*\] //' <<<"$old_out" | tail -n 15
@@ -3907,6 +5180,14 @@ fi
 
 # --- result --------------------------------------------------------------------
 note "result for $kind"
+# Messages sent again because maiad was being restarted when they were first
+# sent (tests/send-mail.py): the maia-scan container's nightly restart, if a
+# run falls between 02:00 and 05:00 UTC.
+resent=$(docker exec "$sink" cat /tmp/send-mail-notes 2>/dev/null || true)
+if [ -n "$resent" ]; then
+    echo "sent once more, because nothing listened when they were first sent:"
+    sed 's/^/  - /' <<<"$resent"
+fi
 if [ "${#skipped_tests[@]}" -gt 0 ]; then
     echo "left out, because this Maia source lacks what they test:"
     printf '  - %s\n' "${skipped_tests[@]}"

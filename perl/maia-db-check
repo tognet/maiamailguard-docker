@@ -1,0 +1,598 @@
+#!/usr/bin/perl
+# maia-db-check: what an existing Maia database holds, before these containers
+# use it, and the changes maia-setup offers to make to it.
+#
+#   maia-db-check
+#       Says what the database holds, and changes nothing: whether Maia's
+#       tables are there, whether its layout is the current one (maiadbtool.pl
+#       --check-layout), the names SpamAssassin's Bayes data and sender
+#       reputation (TxRep) are filed under, against the names these containers
+#       use (MAIA_BAYES_USER, MAIA_TXREP_USER), and the largest message maiad
+#       takes (maia_config.size_limit; with MySQL or MariaDB, also the
+#       server's max_allowed_packet, which caps it).
+#   maia-db-check --report
+#       The same, as "report NAME=VALUE" lines for maia-setup.
+#   maia-db-check --backup DIR
+#       Writes the whole database to DIR as an SQL file, compressed
+#       (mariadb-dump or pg_dump), and checks that the dump is complete.
+#   maia-db-check --upgrade-layout
+#       maiadbtool.pl --upgrade-layout: brings an older layout to the current
+#       one.
+#   maia-db-check --migrate-names NAME[,NAME...] [--to maia]
+#       Files the site-wide Bayes data and sender reputation kept under NAME
+#       under "maia" (or the name given with --to), in one transaction:
+#       where both hold the same token or sender, their counts are added.
+#       An account's own Bayes data (maia-user-N) is never touched.
+#
+# Run in the maia-cron or maia-scan container, which have the database
+# settings:
+#   docker compose run --rm --no-deps maia-cron maia-db-check
+#
+# Exit status: 0 done (for the report: the database could be read); 1 failed,
+# nothing changed; 3 the database could not be reached.
+#
+# Nothing but --backup, --upgrade-layout and --migrate-names writes anything,
+# and those only to what they name. While they run, nothing else may write
+# to the database: stop maiad and Maia's scripts on every host first.
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value env_bool env_integer db_settings
+                  schema_tables present_tables sa_user_names);
+use DBI;
+use Getopt::Long qw(GetOptionsFromArray);
+use POSIX qw(strftime);
+
+$| = 1;
+
+my $maiadbtool = '/var/lib/maia/scripts/maiadbtool.pl';
+my $name_ok    = qr/^[A-Za-z0-9._\@-]+\z/;
+my $account_re = qr/^maia-user-[0-9]+\z/;
+
+my %opt = (to => 'maia');
+GetOptionsFromArray(\@ARGV, \%opt,
+    'report', 'backup=s', 'upgrade-layout', 'migrate-names=s', 'to=s', 'help|h')
+    or usage(1);
+usage(0) if $opt{help};
+usage(1) if @ARGV;
+my $actions = grep { defined $opt{$_} } qw(backup upgrade-layout migrate-names);
+usage(1) if $actions > 1 || ($actions && $opt{report});
+
+sub usage {
+    my ($status) = @_;
+    my $text = "usage: maia-db-check [--report]\n"
+             . "       maia-db-check --backup DIR\n"
+             . "       maia-db-check --upgrade-layout\n"
+             . "       maia-db-check --migrate-names NAME[,NAME...] [--to maia]\n";
+    if ($status) { print STDERR $text; } else { print $text; }
+    exit $status;
+}
+
+sub say_log { print STDERR "maia-db-check: @_\n"; }
+
+my $db       = db_settings();
+my $is_mysql = $db->{type} eq 'mysql';
+
+# --- the connection -------------------------------------------------------------
+# Not long: maia-setup waits for this, and a database in use is up already.
+sub connect_db {
+    my $wait     = env_integer('MAIA_DB_WAIT', 20);
+    my $deadline = time + $wait;
+    while (1) {
+        my $dbh = DBI->connect($db->{dsn}, $db->{user}, $db->{password},
+                               { PrintError => 0, RaiseError => 0, AutoCommit => 1 });
+        return $dbh if $dbh;
+        return (undef, $DBI::errstr) if time >= $deadline;
+        sleep 2;
+    }
+}
+
+my ($dbh, $connect_error) = connect_db();
+if (!$dbh) {
+    $connect_error =~ s/\s+\z//;
+    my $where = "$db->{user}\@$db->{host}:$db->{port}/$db->{name}";
+    if ($opt{report}) {
+        print "report status=unreachable\n";
+        print "report where=$where\n";
+        print "report error=" . one_line($connect_error) . "\n";
+    } else {
+        say_log("could not connect to the database $where: $connect_error");
+    }
+    exit 3;
+}
+$dbh->{RaiseError} = 1;
+
+sub one_line { my ($s) = @_; $s =~ s/\s*\n\s*/ /g; return $s; }
+
+# "1,234,567"
+sub grouped {
+    my ($n) = @_;
+    1 while $n =~ s/^(\d+)(\d{3})/$1,$2/;
+    return $n;
+}
+
+# --- what is there ----------------------------------------------------------------
+sub server_version {
+    if ($is_mysql) {
+        my ($v) = $dbh->selectrow_array("SELECT VERSION()");
+        return ($v =~ /mariadb/i ? 'MariaDB ' : 'MySQL ') . ($v =~ /^([0-9.]+)/ ? $1 : $v);
+    }
+    my ($v) = $dbh->selectrow_array("SHOW server_version");
+    return "PostgreSQL " . ($v =~ /^([0-9.]+)/ ? $1 : $v);
+}
+
+sub server_major_pg {
+    my ($n) = $dbh->selectrow_array("SHOW server_version_num");
+    return int($n / 10000);
+}
+
+sub database_bytes {
+    my ($bytes) = $dbh->selectrow_array(
+        $is_mysql
+            ? "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables "
+            . "WHERE table_schema = DATABASE()"
+            : "SELECT pg_database_size(current_database())");
+    return $bytes || 0;
+}
+
+# The largest message maiad takes, in bytes (Maia's System Configuration),
+# and the database server's max_allowed_packet, which caps it with MySQL and
+# MariaDB: maiad keeps a quarantined message in one row. undef where unknown.
+sub size_limits {
+    my ($limit, $packet);
+    eval {
+        local $dbh->{PrintError} = 0;
+        ($limit) = $dbh->selectrow_array("SELECT size_limit FROM maia_config WHERE id = 0");
+        ($packet) = $dbh->selectrow_array('SELECT @@max_allowed_packet') if $is_mysql;
+    };
+    $limit  = undef unless defined $limit && $limit =~ /^[0-9]+\z/;
+    $packet = undef unless defined $packet && $packet =~ /^[0-9]+\z/;
+    return ($limit, $packet);
+}
+
+# "25 MB", "1.5 MB", "900 KB"
+sub size_text {
+    my ($bytes) = @_;
+    return sprintf('%d KB', $bytes / 1024 + 0.5) if $bytes < 1048576;
+    my $mb = $bytes / 1048576;
+    return $mb == int($mb) ? sprintf('%d MB', $mb) : sprintf('%.1f MB', $mb);
+}
+
+# name => [tokens, spam, ham], and the number of accounts with their own.
+sub bayes_names {
+    my (%names, $accounts);
+    $accounts = 0;
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT username, token_count, spam_count, ham_count FROM bayes_vars");
+    for my $row (@$rows) {
+        my ($name, @counts) = @$row;
+        next unless defined $name;
+        if ($name =~ $account_re) { $accounts++; next; }
+        $names{$name} = [map { $_ || 0 } @counts];
+    }
+    return (\%names, $accounts);
+}
+
+# name => senders
+sub txrep_names {
+    my %names;
+    my $rows = $dbh->selectall_arrayref("SELECT username, COUNT(*) FROM txrep GROUP BY username");
+    for my $row (@$rows) {
+        next if !defined $row->[0] || $row->[0] =~ $account_re;
+        $names{$row->[0]} = $row->[1];
+    }
+    return \%names;
+}
+
+# The option maiadbtool.pl has for checking the layout: --check-layout, or in
+# Maia sources from before it, --check-pg-layout (PostgreSQL only).
+sub layout_option {
+    my ($what) = @_;    # check or upgrade
+    open(my $fh, '<', $maiadbtool) or return undef;
+    my $text = do { local $/; <$fh> };
+    close($fh);
+    return "--$what-layout" if $text =~ /\Q$what\E-layout/;
+    return "--$what-pg-layout" if !$is_mysql && $text =~ /\Q$what\E-pg-layout/;
+    return undef;
+}
+
+# maiadbtool.pl, as the maia user, the way maia-cron-run runs it: (status, output).
+sub run_maiadbtool {
+    my (@args) = @_;
+    open(my $out, '-|', 'maia-as-maia', $maiadbtool, @args)
+        or return (1, "maiadbtool.pl could not be started: $!");
+    my $text = do { local $/; <$out> };
+    close($out);
+    my $status = $? == -1 ? 1 : ($? & 127 ? 1 : $? >> 8);
+    $text = '' unless defined $text;
+    return ($status, $text);
+}
+
+# The program that dumps this database, and whether it can: (command, why not).
+sub dump_tool {
+    my $tool = $is_mysql ? 'mariadb-dump' : 'pg_dump';
+    my $path = find_program($tool);
+    return (undef, "$tool is not in this image") unless $path;
+    if (!$is_mysql) {
+        # pg_dump refuses a server newer than itself.
+        my $version = `$path --version 2>/dev/null` // '';
+        my ($mine) = $version =~ /PostgreSQL\)\s+(\d+)/;
+        my $server = server_major_pg();
+        if (defined $mine && $server > $mine) {
+            return (undef, "the image's pg_dump is of PostgreSQL $mine, and refuses a server of $server");
+        }
+    }
+    return ($path, undef);
+}
+
+sub find_program {
+    my ($name) = @_;
+    for my $dir (split /:/, ($ENV{PATH} || '/usr/local/bin:/usr/bin:/bin')) {
+        return "$dir/$name" if -x "$dir/$name";
+    }
+    return undef;
+}
+
+# --- the report ---------------------------------------------------------------------
+sub report {
+    my %r;
+    my @expected = schema_tables($db->{type});
+    my %present  = present_tables($dbh, $db->{type});
+    my @missing  = grep { !$present{$_} } @expected;
+    $r{version} = server_version();
+    $r{bytes}   = database_bytes();
+    $r{tables}  = !@missing ? 'all' : @missing == @expected ? 'none' : 'some';
+
+    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet);
+    if ($r{tables} eq 'all') {
+        my $option = layout_option('check');
+        if (!defined $option) {
+            $r{layout} = 'unknown';
+            @layout_lines = ("This Maia source's maiadbtool.pl can not check the layout.");
+        } else {
+            my ($status, $text) = run_maiadbtool($option);
+            @layout_lines = grep { /\S/ } split /\n/, $text;
+            s/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d Maia: \[maiadbtool\] // for @layout_lines;
+            # Its status, and its own words to go with it: a maiadbtool.pl that
+            # could not even start can end with 2 as well (a missing module).
+            $r{layout} = $status == 0 && $text =~ /current layout/i                ? 'current'
+                       : $status == 2 && $text =~ /--upgrade-(?:pg-)?layout/        ? 'upgrade'
+                       : $status == 1 && $text =~ /In the way of the upgrade/       ? 'blocked'
+                       :                                                              'error';
+        }
+        ($bayes, $accounts) = bayes_names();
+        ($limit, $packet) = size_limits();
+        $txrep = $present{txrep} ? txrep_names() : {};
+    }
+    my ($bayes_user, $txrep_user) = sa_user_names();
+    my ($tool, $why_not) = dump_tool();
+    # Maia's hosts of these containers share their settings in it already
+    # (maia-share): a host that comes to it joins them (maia-setup --join).
+    my $shared = ($present{maia_docker_shared}
+        && $dbh->selectrow_array("SELECT COUNT(*) FROM maia_docker_shared WHERE name = 'bundle'")) ? 1 : 0;
+
+    if ($opt{report}) {
+        print "report status=ok\n";
+        print "report version=$r{version}\n";
+        print "report size_mb=" . int($r{bytes} / 1048576 + 0.5) . "\n";
+        print "report tables=$r{tables}\n";
+        print "report missing=@missing\n" if $r{tables} eq 'some';
+        if ($r{tables} eq 'all') {
+            print "report layout=$r{layout}\n";
+            print "report layout_line=$_\n" for @layout_lines;
+            for my $name (sort { $bayes->{$b}[0] <=> $bayes->{$a}[0] || $a cmp $b } keys %$bayes) {
+                print "report bayes_name=$name $bayes->{$name}[0]\n";
+            }
+            print "report bayes_accounts=$accounts\n";
+            print "report size_limit=$limit\n" if defined $limit;
+            print "report max_allowed_packet=$packet\n" if defined $packet;
+            for my $name (sort { $txrep->{$b} <=> $txrep->{$a} || $a cmp $b } keys %$txrep) {
+                print "report txrep_name=$name $txrep->{$name}\n";
+            }
+        }
+        print "report bayes_user=$bayes_user\n";
+        print "report txrep_user=$txrep_user\n";
+        print "report bayes_sql=" . (env_bool('MAIA_BAYES_SQL', 1) ? 1 : 0) . "\n";
+        print "report txrep_sql=" . (env_bool('MAIA_TXREP_SQL', 1) ? 1 : 0) . "\n";
+        print "report backup=" . ($tool ? 'yes' : 'no') . "\n";
+        print "report backup_why=$why_not\n" unless $tool;
+        print "report shared=" . ($shared ? 'yes' : 'no') . "\n";
+        return 0;
+    }
+
+    my $size = $r{bytes} >= 1073741824 ? sprintf('%.1f GB', $r{bytes} / 1073741824)
+                                        : sprintf('%d MB', $r{bytes} / 1048576 + 0.5);
+    print "Database: $r{version}, $db->{user}\@$db->{host}/$db->{name}, $size\n";
+    if ($r{tables} eq 'none') {
+        print "Maia's tables: none. maia-db-init sets up an empty database.\n";
+        return 0;
+    }
+    if ($r{tables} eq 'some') {
+        print "Maia's tables: some are missing: @missing\n";
+        return 0;
+    }
+    print "Maia's tables: all " . scalar(@expected) . " are there\n";
+    print "Shared: Maia's hosts of these containers share their settings in it (maia-setup --join)\n" if $shared;
+    print "Layout (maiadbtool.pl --check-layout):\n";
+    print "  $_\n" for @layout_lines;
+
+    my $names = sub {
+        my ($h, $what) = @_;
+        return 'none yet' unless %$h;
+        return join(', ', map { "$_ (" . grouped($what->($_)) . ")" }
+                          sort { $what->($b) <=> $what->($a) || $a cmp $b } keys %$h);
+    };
+    print "Bayes data, by name (tokens): " . $names->($bayes, sub { $bayes->{$_[0]}[0] }) . "\n";
+    print "  and $accounts account(s) with Bayes data of their own (maia-user-N)\n" if $accounts;
+    print "Sender reputation, by name (senders): " . $names->($txrep, sub { $txrep->{$_[0]} }) . "\n";
+    if (defined $limit) {
+        my $line = "Largest message maiad takes: " . size_text($limit) . " (Message size limit, System Configuration)";
+        if (defined $packet) {
+            $line .= $limit > $packet
+                ? "; but the server's max_allowed_packet is " . size_text($packet)
+                  . ", so none above that less 1 KB: set max_allowed_packet = 64M under [mysqld]"
+                : "; max_allowed_packet " . size_text($packet);
+        }
+        print "$line\n";
+    }
+    print "These containers use: $bayes_user for Bayes (MAIA_BAYES_USER), "
+        . "$txrep_user for the sender reputation (MAIA_TXREP_USER)\n";
+    print "Backup before a change: " . ($tool ? "$tool, with --backup DIR" : "not from here: $why_not") . "\n";
+    return 0;
+}
+
+# --- the backup ---------------------------------------------------------------------
+sub backup {
+    my ($dir) = @_;
+    die "maia-db-check: $dir is not a folder\n" unless -d $dir;
+    my ($tool, $why_not) = dump_tool();
+    die "maia-db-check: no backup from here: $why_not\n" unless $tool;
+    require IO::Compress::Gzip;
+
+    my $stem = "$dir/maia-$db->{name}-" . strftime('%Y%m%d-%H%M%S', localtime);
+    my $file = "$stem.sql.gz";
+    for (my $i = 2; -e $file; $i++) { $file = "$stem-$i.sql.gz"; }
+    my @command;
+    local %ENV = %ENV;
+    if ($is_mysql) {
+        $ENV{MYSQL_PWD} = $db->{password};
+        my @where = defined $db->{socket}
+            ? ("--socket=$db->{socket}")
+            : ('--protocol=tcp', "--host=$db->{host}", "--port=$db->{port}", '--skip-ssl-verify-server-cert');
+        # One consistent snapshot of the InnoDB tables; binary columns as hex,
+        # so that nothing in them is changed on the way.
+        @command = ($tool, @where, "--user=$db->{user}", '--single-transaction', '--quick',
+                    '--routines', '--triggers', '--hex-blob', $db->{name});
+    } else {
+        $ENV{PGPASSWORD} = $db->{password};
+        $ENV{PGSSLMODE}  = $db->{sslmode} if defined $db->{sslmode};
+        @command = ($tool, '-h', $db->{host}, '-p', $db->{port}, '-U', $db->{user}, $db->{name});
+    }
+    say_log("writing the database to " . display_path($file) . " ($command[0])");
+    my $umask = umask(0077);
+    my $gz = IO::Compress::Gzip->new($file)
+        or die "maia-db-check: cannot write $file: " . do { no warnings 'once'; $IO::Compress::Gzip::GzipError } . "\n";
+    umask($umask);
+    open(my $in, '-|', @command) or die "maia-db-check: $tool could not be started: $!\n";
+    binmode($in);
+    my ($tail, $bytes) = ('', 0);
+    while (read($in, my $buffer, 1 << 20)) {
+        $gz->print($buffer);
+        $bytes += length $buffer;
+        $tail = substr($tail . $buffer, -4096);
+    }
+    close($in);
+    my $status = $?;
+    $gz->close();
+    # A dump that ends early lacks its last line.
+    my $complete = $is_mysql ? qr/^-- Dump completed/m : qr/^-- PostgreSQL database dump complete/m;
+    if ($status != 0 || $tail !~ $complete) {
+        unlink($file);
+        die "maia-db-check: $tool did not finish (status " . ($status >> 8)
+          . "); see above. No backup was kept.\n";
+    }
+    say_log(sprintf("backup complete: %s, %.1f MB of SQL", display_path($file), $bytes / 1048576));
+    return 0;
+}
+
+# A file in the folder maia-setup hands in is named by where it is on the
+# host, when it says (MAIA_BACKUP_HOST_DIR).
+sub display_path {
+    my ($path) = @_;
+    my $host = env_value('MAIA_BACKUP_HOST_DIR');
+    return $path unless defined $host && defined $opt{backup};
+    $path =~ s{^\Q$opt{backup}\E(?=/)}{$host};
+    return $path;
+}
+
+# --- the layout upgrade ------------------------------------------------------------
+sub upgrade_layout {
+    my $option = layout_option('upgrade');
+    die "maia-db-check: this Maia source's maiadbtool.pl can not upgrade the layout\n" unless $option;
+    say_log("maiadbtool.pl $option");
+    my $status = system('maia-as-maia', $maiadbtool, $option);
+    return $status == 0 ? 0 : 1;
+}
+
+# --- moving the data to one name --------------------------------------------------
+# The statements that differ: PostgreSQL's UPDATE ... FROM and DELETE ... USING
+# are MySQL's UPDATE ... JOIN and DELETE ... JOIN.
+sub sql_add_tokens {
+    return $is_mysql
+        ? "UPDATE bayes_token k JOIN bayes_token g ON g.token = k.token AND g.id = ? "
+        . "SET k.spam_count = k.spam_count + g.spam_count, k.ham_count = k.ham_count + g.ham_count, "
+        . "k.atime = GREATEST(k.atime, g.atime) WHERE k.id = ?"
+        : "UPDATE bayes_token k SET spam_count = k.spam_count + g.spam_count, "
+        . "ham_count = k.ham_count + g.ham_count, atime = GREATEST(k.atime, g.atime) "
+        . "FROM bayes_token g WHERE g.id = ? AND k.id = ? AND g.token = k.token";
+}
+# DELETE rows of table T under GONE that KEEP has too, by the columns given.
+sub sql_delete_both {
+    my ($table, $key, @columns) = @_;
+    my $on = join(' AND ', map { "k.$_ = g.$_" } @columns);
+    return $is_mysql
+        ? "DELETE g FROM $table g JOIN $table k ON $on AND k.$key = ? WHERE g.$key = ?"
+        : "DELETE FROM $table g USING $table k WHERE k.$key = ? AND g.$key = ? AND $on";
+}
+sub sql_add_senders {
+    my $on = "g.email = k.email AND g.ip = k.ip AND g.signedby = k.signedby";
+    return $is_mysql
+        ? "UPDATE txrep k JOIN txrep g ON $on AND g.username = ? "
+        . "SET k.msgcount = k.msgcount + g.msgcount, k.totscore = k.totscore + g.totscore, "
+        . "k.last_hit = GREATEST(k.last_hit, g.last_hit) WHERE k.username = ?"
+        : "UPDATE txrep k SET msgcount = k.msgcount + g.msgcount, totscore = k.totscore + g.totscore, "
+        . "last_hit = GREATEST(k.last_hit, g.last_hit) FROM txrep g "
+        . "WHERE g.username = ? AND k.username = ? AND $on";
+}
+
+sub count { my ($n) = @_; return (!defined $n || $n eq '0E0') ? 0 : $n + 0; }
+
+sub merge_bayes {
+    my ($to, @from) = @_;
+    my %id;
+    my $rows = $dbh->selectall_arrayref(
+        "SELECT username, id, token_count FROM bayes_vars WHERE username IN ("
+        . join(',', ('?') x (1 + @from)) . ")", undef, $to, @from);
+    my %tokens;
+    for (@$rows) { $id{$_->[0]} = $_->[1]; $tokens{$_->[0]} = $_->[2] || 0; }
+    my @gone = sort { $tokens{$b} <=> $tokens{$a} || $a cmp $b } grep { defined $id{$_} } @from;
+    return unless @gone;
+
+    # No data under the new name yet: the largest of the old ones takes it.
+    my $keep = $id{$to};
+    if (!defined $keep) {
+        my $first = shift @gone;
+        $keep = $id{$first};
+        $dbh->do("UPDATE bayes_vars SET username = ? WHERE id = ?", undef, $to, $keep);
+        say_log("Bayes: the data under $first is now under $to");
+    }
+    for my $name (@gone) {
+        my $gone = $id{$name};
+        my $both = count($dbh->do(sql_add_tokens(), undef, $gone, $keep));
+        $dbh->do(sql_delete_both('bayes_token', 'id', 'token'), undef, $keep, $gone);
+        my $moved = count($dbh->do("UPDATE bayes_token SET id = ? WHERE id = ?", undef, $keep, $gone));
+        $dbh->do(sql_delete_both('bayes_seen', 'id', 'msgid'), undef, $keep, $gone);
+        $dbh->do("UPDATE bayes_seen SET id = ? WHERE id = ?", undef, $keep, $gone);
+        $dbh->do("DELETE FROM bayes_expire WHERE id = ?", undef, $gone);
+        my ($spam, $ham, $oldest, $newest) = $dbh->selectrow_array(
+            "SELECT spam_count, ham_count, oldest_token_age, newest_token_age FROM bayes_vars WHERE id = ?",
+            undef, $gone);
+        $dbh->do("UPDATE bayes_vars SET spam_count = spam_count + ?, ham_count = ham_count + ?, "
+               . "oldest_token_age = LEAST(oldest_token_age, ?), "
+               . "newest_token_age = GREATEST(newest_token_age, ?) WHERE id = ?",
+                 undef, $spam || 0, $ham || 0, $oldest // 2147483647, $newest // 0, $keep);
+        $dbh->do("DELETE FROM bayes_vars WHERE id = ?", undef, $gone);
+        say_log("Bayes: $name merged into $to: " . grouped($both) . " token(s) both had, counts added; "
+              . grouped($moved) . " moved");
+    }
+    my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM bayes_token WHERE id = ?", undef, $keep);
+    $dbh->do("UPDATE bayes_vars SET token_count = ? WHERE id = ?", undef, $n, $keep);
+}
+
+sub merge_txrep {
+    my ($to, @from) = @_;
+    for my $name (@from) {
+        my $both = count($dbh->do(sql_add_senders(), undef, $name, $to));
+        $dbh->do(sql_delete_both('txrep', 'username', 'email', 'ip', 'signedby'), undef, $to, $name);
+        # Moved as new rows, keeping when each sender was last seen: an UPDATE
+        # would set that to now (PostgreSQL's trigger, MySQL's ON UPDATE).
+        my $moved = count($dbh->do(
+            "INSERT INTO txrep (username, email, ip, msgcount, totscore, signedby, last_hit) "
+          . "SELECT ?, email, ip, msgcount, totscore, signedby, last_hit FROM txrep WHERE username = ?",
+            undef, $to, $name));
+        $dbh->do("DELETE FROM txrep WHERE username = ?", undef, $name);
+        next unless $both || $moved;
+        say_log("sender reputation: $name merged into $to: " . grouped($both)
+              . " sender(s) both had, counts added; " . grouped($moved) . " moved");
+    }
+}
+
+sub migrate_names {
+    my ($list, $to) = @_;
+    die "maia-db-check: --to: '$to' may only contain letters, digits and . _ \@ -\n" unless $to =~ $name_ok;
+    die "maia-db-check: --to: $to is the name of an account's own Bayes data\n" if $to =~ $account_re;
+    my %seen;
+    my @from = grep { !$seen{$_}++ && $_ ne $to } split /,/, $list;
+    for (@from) {
+        die "maia-db-check: --migrate-names: '$_' is not a name SpamAssassin files data under\n"
+            unless /^[^\s,']+\z/;
+        die "maia-db-check: --migrate-names: $_ is an account's own Bayes data, which stays where it is\n"
+            if $_ =~ $account_re;
+    }
+    die "maia-db-check: --migrate-names: no name to move to $to\n" unless @from;
+
+    my %present = present_tables($dbh, $db->{type});
+    my @tables  = grep { $present{$_} } qw(bayes_vars bayes_token bayes_seen bayes_expire txrep);
+    die "maia-db-check: the database has no table bayes_vars: is it Maia's?\n" unless $present{bayes_vars};
+    if ($is_mysql) {
+        # Without InnoDB, a change that fails half-way cannot be undone.
+        my $engines = $dbh->selectall_arrayref(
+            "SELECT table_name, engine FROM information_schema.tables WHERE table_schema = DATABASE() "
+          . "AND table_name IN (" . join(',', ('?') x @tables) . ")", undef, @tables);
+        my @other = map { "$_->[0] ($_->[1])" } grep { ($_->[1] // '') !~ /^InnoDB\z/i } @$engines;
+        die "maia-db-check: these tables are not InnoDB, so the change could not be undone if it failed "
+          . "half-way: @other. Nothing was changed.\n" if @other;
+        $dbh->do("SET SESSION innodb_lock_wait_timeout = 60");
+    }
+
+    say_log("moving the data under " . join(', ', @from) . " to $to, in one transaction");
+    my $done = eval {
+        $dbh->begin_work;
+        $dbh->do("SET LOCAL lock_timeout = '60s'") unless $is_mysql;
+        merge_bayes($to, @from);
+        merge_txrep($to, @from) if $present{txrep};
+        # Nothing may be left under the old names.
+        my $in = join(',', ('?') x @from);
+        my ($left) = $dbh->selectrow_array("SELECT COUNT(*) FROM bayes_vars WHERE username IN ($in)",
+                                           undef, @from);
+        if (!$left && $present{txrep}) {
+            ($left) = $dbh->selectrow_array("SELECT COUNT(*) FROM txrep WHERE username IN ($in)",
+                                            undef, @from);
+        }
+        die "something is still filed under the old names\n" if $left;
+        $dbh->commit;
+        1;
+    };
+    if (!$done) {
+        my $why = $@ || 'unknown error';
+        eval { $dbh->rollback };
+        $why =~ s/^DBD::\w+::\w+ \w+ failed: //;
+        $why =~ s/ at \S+ line \d+.*//s;
+        $why =~ s/\s+\z//;
+        die "maia-db-check: nothing was changed: $why\n";
+    }
+    # Fresh statistics for the planner, after so many rows moved. Only the
+    # tables' owner may; without it they are brought up to date later anyway.
+    if (!$is_mysql) {
+        eval { $dbh->do("ANALYZE $_") for grep { $_ ne 'bayes_expire' } @tables; };
+    }
+    my ($bayes) = merge_summary_bayes($to);
+    say_log("done: $to now holds $bayes");
+    return 0;
+}
+
+sub merge_summary_bayes {
+    my ($to) = @_;
+    my ($tokens, $spam, $ham) = $dbh->selectrow_array(
+        "SELECT token_count, spam_count, ham_count FROM bayes_vars WHERE username = ?", undef, $to);
+    return 'no Bayes data' unless defined $tokens;
+    return sprintf('Bayes data of %s spam and %s ham messages, %s tokens',
+                   grouped($spam), grouped($ham), grouped($tokens));
+}
+
+# --- what was asked ------------------------------------------------------------------
+# A failure says why on one line, and ends with status 1.
+my $status = eval {
+    defined $opt{backup}            ? backup($opt{backup})
+  : $opt{'upgrade-layout'}          ? upgrade_layout()
+  : defined $opt{'migrate-names'}   ? migrate_names($opt{'migrate-names'}, $opt{to})
+  :                                   report();
+};
+if (!defined $status) {
+    my $why = $@ || "maia-db-check: unknown error\n";
+    $why = "maia-db-check: $why" unless $why =~ /^maia(?:-db-check)?:/;
+    print STDERR $why;
+    $status = 1;
+}
+eval { $dbh->disconnect };
+exit $status;

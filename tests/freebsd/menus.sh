@@ -58,20 +58,21 @@ while IFS= read -r _line; do
     esac
 done <"$work/menu-results"
 _count=$(wc -l <"$work/menu-results" | tr -d ' ')
-[ "$_count" -ge 17 ] || fail "tests/setup-menus.py gave $_count results, not the 17 it has"
+[ "$_count" -ge 18 ] || fail "tests/setup-menus.py gave $_count results, not the 18 it has"
 
 # --- 2 ------------------------------------------------------------------------------------
 note "2. The questions as plain text"
 plain=$work/plain
 mkdir -p "$plain"
 cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$plain/"
-# Enter takes what is offered. Answers, in order: layout; server name; domain;
+# Enter takes what is offered. Answers, in order: how this host begins (a
+# new Maia); layout; server name; domain;
 # final server; its port; DNS resolvers; the filter's memory ceiling; its
 # process count; web address; port 6141 (closed, by number); logins; IMAP
 # server; login name (by number); outgoing server; encryption; port; login;
 # password; sender; time zone; write. The host is prepared (the stand-in
 # says so), so there is no question about it.
-if printf '%s\n' "" "mx.example.org" "" "" "10025" "" "3G" "" "mailcp.example.org" "2" "" "" "2" \
+if printf '%s\n' "" "" "mx.example.org" "" "" "10025" "" "3G" "" "mailcp.example.org" "2" "" "" "2" \
         "smtp.example.org" "" "" "maia" "pass word" "" "UTC" "" \
         | HOST_STATE=prepared MAIA_SETUP_HOST_SETUP="$stub/host-setup" DOCKER_LOG="$plain/log" \
           MAIA_SETUP_DEFAULT_DIR="$work/default" \
