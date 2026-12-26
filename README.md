@@ -2093,8 +2093,9 @@ What a build of your own can change:
 - **ClamAV's RAR support** can be left out with `MAIA_CLAMAV_RAR=0`; see
   [RAR archives](ARCHITECTURE.md#rar-archives).
 - **SpamAssassin** on Linux is installed from its own release archive, at the
-  release Maia's source names (`files/spamassassin.pin`), which the build
-  fetches from Apache's servers. See [SpamAssassin](ARCHITECTURE.md#spamassassin).
+  release Maia's source names (`files/spamassassin.pin`; without one, this
+  repository's copy, `perl/spamassassin.pin`), which the build fetches from
+  Apache's servers. See [SpamAssassin](ARCHITECTURE.md#spamassassin).
 - **ClamAV** on Linux is built from ClamAV's release source, at the release
   named in the `Dockerfile`; that build fetches a Rust compiler from
   `static.rust-lang.org`. See [ClamAV](ARCHITECTURE.md#clamav).
