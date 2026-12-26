@@ -18,7 +18,9 @@
 #      for maia-database also the filter with DCC built in (maia-scan-dcc:ci),
 #      as the Linux workflow builds it
 #   3  what the Maia source provides, as the Linux workflow works it out
-#   4  tests/run.sh KIND
+#   4  tests/run.sh KIND, with watch.sh beside it: when the tests have been
+#      quiet for six minutes, that shows what the machine is doing and ends
+#      them (MAIA_TESTS_QUIET_LIMIT, in seconds, sets another limit)
 #
 # MAIA_REPO and MAIA_REF, when set, build from that Maia source in place of
 # the pinned one. MAIA_FREEBSD_PKG_MIRROR, when set, is the package mirror
@@ -26,7 +28,7 @@
 # a test left out because the Maia source lacks what it tests fails the run.
 #
 # The exit status is run.sh's: the number of its failures, or 1 when the
-# host or an image could not be made.
+# host or an image could not be made, or the tests were ended for hanging.
 set -u
 
 kind=${1:?usage: tests/freebsd/suite.sh maia-database|mariadb|postgres|postgres-text}
@@ -166,8 +168,28 @@ fi
 note "4. tests/run.sh $kind"
 echo "     $(($(now) - start)) s so far"
 t=$(now)
-bash "$root/tests/run.sh" "$kind"
-status=$?
+# The output goes through a pipe into a file as well, for watch.sh, so
+# run.sh's status is kept in a file: the pipe's would be tee's. The trace has
+# a file of its own, since on standard error it would end up in what the
+# tests capture. (bash opens it: FreeBSD's sh takes no file number above 9.)
+: >"$work/output"
+{
+    # shellcheck disable=SC2016  # expanded by that bash
+    bash -c 'exec 19>"$1"; shift; export BASH_XTRACEFD=19; exec bash -x "$@"' _ \
+        "$work/trace" "$root/tests/run.sh" "$kind" &
+    echo $! >"$work/pid"
+    wait $!
+    echo $? >"$work/status"
+} 2>&1 | tee "$work/output" &
+tests=$!
+while [ ! -s "$work/pid" ]; do sleep 1; done
+sh "$root/tests/freebsd/watch.sh" "$kind" "$work/output" "$work/trace" "$(cat "$work/pid")" &
+watcher=$!
+wait "$tests"
+touch "$work/output.done"
+wait "$watcher"
+status=$(cat "$work/status" 2>/dev/null)
+status=${status:-1}
 note "time"
 echo "     tests/run.sh $kind: $(($(now) - t)) s; all of it: $(($(now) - start)) s"
 exit "$status"
