@@ -102,7 +102,7 @@ RUN set -eux; \
     fi; \
     cp -R /src/files/composer /out/composer; \
     # The SpamAssassin release Maia names, for the spamassassin stage. (Empty
-    # for a source without it; only the images with SpamAssassin need it.)
+    # for a source without the file: that stage then uses the copy kept here.)
     if [ -s /src/files/spamassassin.pin ]; then cp /src/files/spamassassin.pin /out/; else : >/out/spamassassin.pin; fi
 
 # ---------------------------------------------------------------------------
@@ -463,6 +463,11 @@ ENTRYPOINT ["maia-web-entrypoint"]
 # them. Maia's installers read the same file. A new release is a change
 # there, and reaches the images with the next pin.
 #
+# perl/spamassassin.pin is a copy, for a Maia source without that file:
+# einheit's master, its 1.0.6 release, or a commit from before 25 December
+# 2026. CI fails when it is not the same as the file in the source pinned
+# above, so a pin that brings a new one brings the copy along.
+#
 # It goes where Debian's package puts it: programs in /usr/bin, modules in
 # /usr/share/perl5, settings in /etc/spamassassin, rules in
 # /usr/share/spamassassin, rule updates in /var/lib/spamassassin. It is Perl
@@ -480,15 +485,16 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=source /out/spamassassin.pin /build/spamassassin.pin
+COPY perl/spamassassin.pin /build/copy/spamassassin.pin
 
 RUN set -eux; \
     if [ ! -s /build/spamassassin.pin ]; then \
-        echo "maia: this Maia source has no files/spamassassin.pin, which names the SpamAssassin release that maia-cron and maia-scan install. Maia has it since 25 December 2026: build from a newer commit." >&2; \
-        exit 1; \
+        echo "maia: this Maia source has no files/spamassassin.pin; using the copy in perl/spamassassin.pin"; \
+        cp /build/copy/spamassassin.pin /build/spamassassin.pin; \
     fi; \
     pin() { sed -n "s/^$1=//p" /build/spamassassin.pin | head -n 1; }; \
     for name in VERSION SHA256 RULES RULES_SHA256 URL ARCHIVE; do \
-        if [ -z "$(pin "$name")" ]; then echo "maia: files/spamassassin.pin in this Maia source has no $name" >&2; exit 1; fi; \
+        if [ -z "$(pin "$name")" ]; then echo "maia: spamassassin.pin has no $name" >&2; exit 1; fi; \
     done; \
     version=$(pin VERSION); \
     rules=$(pin RULES); \
@@ -599,7 +605,7 @@ RUN set -eux; \
     # /var/lib/maia already exists (the base stage put templates in it).
     chown maia:maia /var/lib/maia; \
     install -d -m 0755 /etc/maia; \
-    # SpamAssassin is the version Maia names, finds its settings and rules,
+    # SpamAssassin is the version the file names, finds its settings and rules,
     # and nothing brought Debian's along.
     [ "$(perl -MMail::SpamAssassin -e 'print Mail::SpamAssassin::Version()')" = \
       "$(sed -n 's/^VERSION=//p' /usr/share/doc/spamassassin/spamassassin.pin)" ]; \

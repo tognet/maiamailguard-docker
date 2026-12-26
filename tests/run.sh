@@ -1928,9 +1928,9 @@ if [ "$scan_up" = 1 ]; then
         skipped "this Maia source's configtest.pl has no Message size limit row"
     fi
 
-    # On Linux, SpamAssassin is the release Maia's source names (its
-    # files/spamassassin.pin, which the images keep), the same in the filter
-    # and in maia-cron, and Debian's is not there.
+    # On Linux, SpamAssassin is the release the images were built from (the
+    # spamassassin.pin they keep: Maia's, or this repository's copy), the same
+    # in the filter and in maia-cron, and Debian's is not there.
     if [ "$MAIA_OS" != FreeBSD ]; then
         for image in "$SCAN_IMAGE" "$CRON_IMAGE"; do
             sa_wanted=$(docker run --rm --entrypoint sed "$image" -n 's/^VERSION=//p' \
@@ -1940,7 +1940,7 @@ if [ "$scan_up" = 1 ]; then
                 dpkg -s spamassassin >/dev/null 2>&1 && echo "and a package of it"
                 ls /usr/share/spamassassin/72_active.cf /usr/share/doc/spamassassin/LICENSE >/dev/null || echo "files missing"' 2>&1) || true
             if [ -n "$sa_wanted" ] && [ "$sa_said" = "$sa_wanted" ]; then
-                ok "SpamAssassin in $image is $sa_wanted, the release Maia's files/spamassassin.pin names"
+                ok "SpamAssassin in $image is $sa_wanted, the release its spamassassin.pin names"
             else
                 fail "SpamAssassin in $image is not ${sa_wanted:-(no VERSION in its spamassassin.pin)}: $sa_said"
             fi
