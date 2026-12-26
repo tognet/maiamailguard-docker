@@ -2193,6 +2193,116 @@ else
     skipped "this Maia source's allow/block list cannot add a domain that is already in it"
 fi
 
+# Words missing from languages. Eleven had none for the tabs of the Settings
+# page, a domain's transport and the mail viewer's links, German none for the
+# buttons of the mail lists; each was a blank label and a PHP warning. 21
+# language files were not UTF-8, so that their accented letters were not
+# shown. View Raw logged warnings in every language, and so did the settings
+# of a domain with no user left to make its administrator.
+if has_fix locale/de/listcache.php "'button_ns_delete'" && has_fix view.php "assign('headers', array())"; then
+    # Every string English has, unless no page uses it, is in some file of
+    # each language, and every file is UTF-8. (The Help page's own strings
+    # are not looked at here.)
+    lw_files=$(docker exec -w /var/www/maia "$web" php -r '
+        $has = array(); $bad = array();
+        foreach (glob("locale/*/*.php") as $file) {
+            if (!preg_match("//u", file_get_contents($file))) { $bad[] = "$file is not UTF-8"; }
+            $lang = array();
+            include $file;
+            $code = basename(dirname($file));
+            $has[$code] = (isset($has[$code]) ? $has[$code] : array()) + $lang;
+            if ($code == "en" && basename($file) == "help.php") { $help = $lang; }
+        }
+        $pages = "";
+        foreach (array_merge(glob("*.php"), glob("maia_db/*.php"), glob("themes/*/templates/*.tpl"), glob("themes/*/templates/*/*.tpl")) as $file) {
+            $pages .= file_get_contents($file);
+        }
+        foreach ($has as $code => $lang) {
+            foreach (array_keys(array_diff_key($has["en"], $lang, $help)) as $key) {
+                if (preg_match("/lang(\\.|\\[.)$key\\b/", $pages)) { $bad[] = "$code has no $key"; }
+            }
+        }
+        echo count($has), " languages\n", implode("\n", $bad), "\n";' 2>&1 || true)
+    if [ "$lw_files" = "13 languages" ]; then
+        ok "each of the 13 languages has every string that a page uses, and its files are UTF-8"
+    else
+        fail "the language files: $(grep -c -e ' has no ' -e ' is not UTF-8' <<<"$lw_files" || true) things wrong"
+        head -n 12 <<<"$lw_files" | sed 's/^/       /'
+    fi
+
+    # The pages themselves, in each language and theme: the settings of an
+    # account and of a domain, and a mail as shown and raw.
+    lw_errors() { docker logs "$web" 2>&1 | grep -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
+    lw_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lw_mail=$(put_item "Maia regression languages" "words@sender.example" 120 9 \
+        "$(printf 'From: words@example.net\nTo: %s\nSubject: words\n\na few words\n' "$admin")" S "$admin_id")
+    lw_post() {
+        # lw_post PAGE FIELD...: a form with the token of the page last shown
+        local page=$1 args=() field; shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -L -o "$lw_jar.page" -b "$lw_jar" "${args[@]}" \
+            --data-urlencode "ufid=$({ grep -o 'name="ufid" value="[^"]*"' "$lw_jar.page" | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)" \
+            "$base/hosted-mail/$page" || true
+    }
+    lw_said() { { grep -A 2 'class="messagebox"' "$lw_jar.page" | sed 's/<[^>]*>//g; s/^.*class="messagebox".*>//' | tr -d '\n'; } || true; }
+    lw_bad="" lw_pages=0 lw_themes="" lw_domain='@maia-test-words.example'
+    lw_before=$(lw_errors | wc -l)
+    for lw_path in ocean_surf desert_sand; do
+        lw_id=$(echo "SELECT id FROM maia_themes WHERE path = '$lw_path';" | sql | tr -d '[:space:]')
+        [ -n "$lw_id" ] || continue
+        lw_themes="$lw_themes $lw_path"
+        echo "UPDATE maia_users SET theme_id = $lw_id WHERE id = $admin_id;" | sql
+        for lw_lang in cs da de en fr hu it ja nl no pt ru sv; do
+            lw_jar=$(mktemp)
+            curl -s -o /dev/null -c "$lw_jar" -b "$lw_jar" \
+                -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+                -d "language=$lw_lang" -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+            lw_get() {
+                # lw_get PAGE WORDS: the page has these words
+                lw_pages=$((lw_pages + 1))
+                curl -s -L -o "$lw_jar.page" -b "$lw_jar" "$base/hosted-mail/$1" || true
+                grep -q -F -- "$2" "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang ${1%%[?]*}: no '$2';"
+            }
+            lw_get settings.php '#addresslist_settings"'
+            lw_get "view.php?id=$lw_mail&cache_type=spam" 'words@sender.example'
+            # (Ocean Surf has links there, with words of their own)
+            [ "$lw_path/$lw_lang" != desert_sand/de ] || grep -q 'Unbestimmt - Löschen' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/de: the viewer's Delete button;"
+            lw_get "view.php?id=$lw_mail&cache_type=spam&raw=y" 'words@sender.example'
+            grep -q 'Subject: words' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang: the raw mail is not shown;"
+            lw_get admindomains.php 'name="newdomain"'
+            lw_post xadmindomains.php "newdomain=$lw_domain" 'adddomain=Add'
+            [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after adding a domain;"
+            lw_user=$(echo "SELECT id FROM maia_users WHERE user_name = '$lw_domain';" | sql | tr -d '[:space:]')
+            curl -s -o /dev/null -b "$lw_jar" "$base/hosted-mail/ximpersonate.php?id=$lw_user" || true
+            lw_get settings.php '#transport"'
+            lw_post xsettings.php "domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')" \
+                'routing_domain=' 'transport=smtp:[mx.example.net]' 'set_transport=Set'
+            [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after setting a transport;"
+            rm -f "$lw_jar" "$lw_jar.page"
+        done
+    done
+    sleep 1
+    lw_log=$(lw_errors | tail -n +"$((lw_before + 1))")
+    echo "UPDATE maia_users SET theme_id = ${lw_theme:-1} WHERE id = $admin_id;
+          DELETE FROM maia_mail_recipients WHERE mail_id = $lw_mail; DELETE FROM maia_mail WHERE id = $lw_mail;" | sql
+    # (the domain is removed as it was added, with its form)
+    lw_domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')
+    lw_jar=$(mktemp)
+    cp "$list_jar" "$lw_jar"
+    curl -s -o "$lw_jar.page" -b "$lw_jar" "$base/hosted-mail/admindomains.php" || true
+    lw_post xadmindomains.php "domains[]=$lw_domain_id" 'deleteaddresses=on' 'delete=Delete'
+    rm -f "$lw_jar" "$lw_jar.page"
+    lw_left=$(echo "SELECT COUNT(*) FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')
+    if [ -z "$lw_bad$lw_log" ] && [ "$lw_pages" -gt 0 ] && [ "$lw_left" = 0 ]; then
+        ok "the settings of an account and of a domain, and a mail as shown and raw, log no PHP warnings in any of the 13 languages ($lw_pages pages; themes:$lw_themes)"
+    else
+        fail "the settings and the mail viewer in each language ($lw_pages pages; themes:${lw_themes:- none}; test domain left: $lw_left):${lw_bad:- all pages shown}"
+        sed 's/^.*PHP /PHP /; s/ in \/.*\//, /' <<<"$lw_log" | sort | uniq -c | head -n 12 | sed 's/^/       /'
+    fi
+else
+    skipped "this Maia source's languages lack words outside the Help page"
+fi
+
 # Languages. Nine languages lacked files that pages require: logging in with
 # one of them chosen stopped with an error (no errors.php), and so did the
 # mail lists and the mail viewer (no listcache.php); the Welcome page did in
