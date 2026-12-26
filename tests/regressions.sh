@@ -2166,6 +2166,34 @@ else
     skipped "this Maia source's Welcome page compares the protection level with the presets as text"
 fi
 
+# The tab of the Settings page, and the domain of domainsettings.php, are
+# numbers in the page's address. They were put into the page as they came,
+# so that a link could carry markup or a script into it.
+if ! has_fix settings.php "assign('tab', \$_GET['tab'])" && ! has_fix domainsettings.php 'trim($_GET["domain"])'; then
+    param_bad=""
+    # param_page PAGE PARAMETER VALUE: the page, asked for with that value
+    param_page() { curl -s -G -b "$list_jar" --data-urlencode "$2=$3" "$base/hosted-mail/$1" || true; }
+    # (the page's own part comes first: it is no use to look for the value
+    # in a page that is not shown)
+    param_text=$(param_page settings.php tab '1});maia_test(1);//</script><i>maia-test</i>')
+    grep -q -F 'action="xsettings.php' <<<"$param_text" || param_bad="$param_bad settings.php is not shown;"
+    ! grep -q -e 'maia_test(1)' -e '<i>maia-test' <<<"$param_text" || param_bad="$param_bad settings.php has the tab as it came;"
+    param_text=$(param_page settings.php tab 1)
+    grep -q -E 'selected: *1 *\}|settings\.php[^"]*tab=' <<<"$param_text" || param_bad="$param_bad settings.php?tab=1 does not open the second tab;"
+    if docker exec "$web" test -e /var/www/maia/domainsettings.php; then
+        param_text=$(param_page domainsettings.php domain "$admin_domain\"><i>maia-test</i>")
+        grep -q -F "name=\"domain_id\" value=\"$admin_domain\"" <<<"$param_text" || param_bad="$param_bad domainsettings.php is not shown;"
+        ! grep -q -F '<i>maia-test' <<<"$param_text" || param_bad="$param_bad domainsettings.php has the domain as it came;"
+    fi
+    if [ -z "$param_bad" ]; then
+        ok "the Settings pages take the tab and the domain in their address as numbers alone"
+    else
+        fail "the tab or domain in the address of the Settings pages:$param_bad"
+    fi
+else
+    skipped "this Maia source's Settings pages take the tab and the domain in their address as they come"
+fi
+
 # The allow/block list stores a whole domain as "*@domain" but looked it up
 # as "@domain": a domain already in the list was never found, and adding it
 # again stopped with a database error (HTTP 500).
