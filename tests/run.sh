@@ -1613,8 +1613,9 @@ if count_out=$(cron perl -e "$txrep_count" "$sa_etc" </dev/null 2>&1) \
 else
     fail "TxRep's counts: $(tail -n 8 <<<"$count_out")"
 fi
+# (its version is the release's, or with the tag of these fixes after it)
 sa_fix=$(cron sh -c 'pin=/usr/share/doc/spamassassin/spamassassin.pin
-    [ "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version()")" != "$(sed -n s/^VERSION=//p $pin)" ] \
+    [ "$(perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version()" | sed "s/-maia[0-9]*\$//")" != "$(sed -n s/^VERSION=//p $pin)" ] \
         || echo "fix: $(sed -n s/^PATCH=//p $pin)"' </dev/null 2>/dev/null | sed -n 's/^fix: //p')
 if [ -z "$sa_fix" ]; then
     echo "     SpamAssassin has no fix from spamassassin.pin here: its own counting is not tested"
@@ -1969,12 +1970,13 @@ if [ "$scan_up" = 1 ]; then
     fi
 
     # On Linux, SpamAssassin is the release the images were built from (the
-    # spamassassin.pin they keep: Maia's, or this repository's copy), the same
+    # spamassassin.pin they keep: Maia's, or this repository's copy), with the
+    # tag of the fixes that are added to it, where that file has one, the same
     # in the filter and in maia-cron, and Debian's is not there.
     if [ "$MAIA_OS" != FreeBSD ]; then
         for image in "$SCAN_IMAGE" "$CRON_IMAGE"; do
-            sa_wanted=$(docker run --rm --entrypoint sed "$image" -n 's/^VERSION=//p' \
-                /usr/share/doc/spamassassin/spamassassin.pin 2>&1) || true
+            sa_wanted=$(docker run --rm --entrypoint sed "$image" -n -e 's/^VERSION=//p' -e 's/^PATCH_TAG=/-/p' \
+                /usr/share/doc/spamassassin/spamassassin.pin 2>&1 | tr -d '\n') || true
             sa_said=$(docker run --rm --entrypoint sh "$image" -c '
                 perl -MMail::SpamAssassin -e "print Mail::SpamAssassin::Version(), qq(\n)"
                 dpkg -s spamassassin >/dev/null 2>&1 && echo "and a package of it"

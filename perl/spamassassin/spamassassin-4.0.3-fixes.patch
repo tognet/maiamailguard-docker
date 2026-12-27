@@ -32,10 +32,27 @@ were made there, unchanged, but for its tests:
                       ASN plugin's lookups off)
   r1942646  bug 8658  the score of --add-addr-to-welcomelist is kept
 
+And one line of Maia Mailguard's own: the version, where SpamAssassin has room
+for more than its number, ends in the date of this set of fixes, so that
+"spamassassin -V", and the X-Spam-Checker-Version of a message, tell it from
+the release: 4.0.3-maia20261227. (Its number, which rules and sa-update go by,
+is the release's.) The pin's PATCH_TAG says the same.
+
 From https://svn.apache.org/repos/asf/spamassassin/trunk, under
 SpamAssassin's license, the Apache License 2.0. A release that has them all
 needs no patch.
 
+--- a/lib/Mail/SpamAssassin.pm
++++ b/lib/Mail/SpamAssassin.pm
+@@ -94,7 +94,7 @@ our $IS_DEVEL_BUILD = 0;        # 0 for release versions including rc & pre rele
+ # Used during the prerelease/release-candidate part of the official release
+ # process. If you hacked up your SA, you should add a version_tag to your .cf
+ # files; this variable should not be modified.
+-our @EXTRA_VERSION = qw();
++our @EXTRA_VERSION = qw(maia20261227);
+ 
+ our @ISA = qw();
+ 
 --- a/lib/Mail/SpamAssassin/BayesStore/MySQL.pm
 +++ b/lib/Mail/SpamAssassin/BayesStore/MySQL.pm
 @@ -205,12 +205,12 @@ sub seen_put {
