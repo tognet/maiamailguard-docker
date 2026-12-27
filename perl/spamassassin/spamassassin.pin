@@ -8,8 +8,8 @@
 # To move to a newer release: change VERSION, SHA256, RULES and
 # RULES_SHA256, from the release's announcement
 # (https://svn.apache.org/repos/asf/spamassassin/trunk/build/announcements/),
-# take out PATCH and PATCH_REASON if that release has the fixes, and let the
-# tests run on it.
+# take out the PATCH lines if that release has the fixes,
+# and let the tests run on it.
 
 # The release, and the SHA-256 checksum of Mail-SpamAssassin-VERSION.tar.gz
 VERSION=4.0.3
@@ -30,7 +30,12 @@ REASON=fixes 60 security issues that every earlier release has
 
 # Fixes of SpamAssassin's own that this release does not have yet, added to
 # it before it is built: a patch in this file's folder (patch -p1), whose
-# first lines say what is in it and where it is from; and what they are for,
-# in a few words. No lines where the release needs none.
+# first lines say what is in it and where it is from; how many they are; what
+# they are for, in a few words; and the tag that the patch gives the version
+# (4.0.3-maia20261227): the date of this set of fixes, a new one whenever the
+# patch changes, which has a host with an older one build it again. No lines
+# where the release needs none.
 PATCH=spamassassin-4.0.3-fixes.patch
+PATCH_TAG=maia20261227
+PATCH_FIXES=11
 PATCH_REASON=bugs that every release so far has: in the database, it can miscount what it knows of a sender (TxRep), lose words it has learned (Bayes), and leave a lock that stops the rest

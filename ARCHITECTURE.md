@@ -217,7 +217,10 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   wrong, learned words lost, deadlocks in PostgreSQL between a scan and
   learning, and a lock left behind by a scan that ran into its time limit. On
   FreeBSD the patch goes into the package's modules, while the package is that
-  same release and does not have the fixes itself.
+  same release and does not have the fixes itself. The version says that they
+  are there: `4.0.3-maia20261227` is 4.0.3 with the fixes of that date, in
+  `spamassassin -V` and in the `X-Spam-Checker-Version` header. SpamAssassin's
+  own number, which rules and `sa-update` go by, is 4.0.3's.
 - **TxRep's settings.** `auto_welcomelist_distinguish_signed 0` and
   `txrep_spf 0`, in the generated `10_maia_txrep.cf`, avoid the same mistake
   without the fix: there are no records by signer that could be mixed up. All
