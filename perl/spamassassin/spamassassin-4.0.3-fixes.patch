@@ -1,0 +1,407 @@
+SpamAssassin's own fixes for bugs that its release 4.0.3 (17 December 2026)
+still has, for those that lose or spoil what it has learned, or leave its
+database locked, in a setup such as Maia Mailguard's: Bayes and TxRep kept
+in SQL, by several processes that run for a long time.
+
+They are changes of SpamAssassin's development version, in the order they
+were made there, unchanged, but for its tests:
+
+  r1942282  bug 8633  TxRep: no warnings of an uninitialized $rule when it
+                      learns a message
+  r1942437  bug 8636  Bayes, the logger: a flag that an error left set, for
+                      every message after it
+  r1942440  bug 8639  TxRep: a message's relays are read before it is
+                      forgotten
+  r1942450  bug 8641  TxRep learns after Bayes, whichever is loaded first: a
+                      message learned as spam, and then as ham, counted three
+                      times for its sender (-60 points, for -20)
+  r1942572  bug 6710  sa-learn --restore: a line that fails takes none of the
+                      good ones with it
+  r1942581  bug 7363  Bayes, TxRep: a scan that runs into its time limit
+                      leaves no session with a lock behind, on which every
+                      other would wait: without end, in PostgreSQL
+  r1942600  bug 8072  TxRep, AWL: the count of a sender's messages is added
+                      to, not written over with another record's. 51 messages
+                      of -5 points came to an average of -130
+  r1942602  bug 4642  Bayes in PostgreSQL: the words of a message are not lost
+                      when another process stores one of them first, or in a
+                      deadlock
+  r1942603  bug 7014  Bayes in PostgreSQL: no deadlocks between a scan and a
+                      message that is learned
+  r1942628  bug 8653  a flag that learning by itself left set (it turned the
+                      ASN plugin's lookups off)
+  r1942646  bug 8658  the score of --add-addr-to-welcomelist is kept
+
+From https://svn.apache.org/repos/asf/spamassassin/trunk, under
+SpamAssassin's license, the Apache License 2.0. A release that has them all
+needs no patch.
+
+--- a/lib/Mail/SpamAssassin/BayesStore/MySQL.pm
++++ b/lib/Mail/SpamAssassin/BayesStore/MySQL.pm
+@@ -205,12 +205,12 @@ sub seen_put {
+   
+   unless (defined($rows)) {
+     warn("bayes: seen_put: SQL error: ".$self->{_dbh}->errstr());
+-    $self->{_dbh}->rollback();
++    $self->{_dbh}->rollback() unless $self->{_in_restore};
+     return 0;
+   }
+ 
+   dbg("bayes: seen ($msgid) put");
+-  $self->{_dbh}->commit();
++  $self->{_dbh}->commit() unless $self->{_in_restore};
+   return 1;
+ }
+ 
+@@ -1011,7 +1011,7 @@ sub _put_token {
+ 
+     unless ($rc) {
+       warn("bayes: _put_token: SQL error: ".$self->{_dbh}->errstr());
+-      $self->{_dbh}->rollback();
++      $self->{_dbh}->rollback() unless $self->{_in_restore};
+       return 0;
+     }
+ 
+@@ -1071,7 +1071,7 @@ sub _put_token {
+     }
+   }
+ 
+-  $self->{_dbh}->commit();
++  $self->{_dbh}->commit() unless $self->{_in_restore};
+   return 1;
+ }
+ 
+--- a/lib/Mail/SpamAssassin/BayesStore/PgSQL.pm
++++ b/lib/Mail/SpamAssassin/BayesStore/PgSQL.pm
+@@ -83,7 +83,8 @@ sub token_expiration {
+               WHERE id  = ?
+                 AND atime > ?";
+ 
+-  my $rows = $self->{_dbh}->do($sql, undef, $vars[10], $self->{_userid}, $vars[10]);
++  my $rows = $self->_lock_tokens("atime > ?", [$vars[10]])
++    && $self->{_dbh}->do($sql, undef, $vars[10], $self->{_userid}, $vars[10]);
+ 
+   unless (defined($rows)) {
+     dbg("bayes: token_expiration: SQL error: ".$self->{_dbh}->errstr());
+@@ -92,6 +93,9 @@ sub token_expiration {
+     goto token_expiration_final;
+   }
+ 
++  # release the locks before the expire needs others
++  $self->{_dbh}->commit();
++
+   # Check to make sure the expire won't remove too many tokens
+   $sql = "SELECT count(token) FROM bayes_token
+            WHERE id = ?
+@@ -132,7 +136,8 @@ sub token_expiration {
+              WHERE id = ?
+                AND atime < ?";
+ 
+-    $rows = $self->{_dbh}->do($sql, undef, $self->{_userid}, $too_old);
++    $rows = $self->_lock_tokens("atime < ?", [$too_old])
++      && $self->{_dbh}->do($sql, undef, $self->{_userid}, $too_old);
+ 
+     unless (defined($rows)) {
+       dbg("bayes: token_expiration: SQL error: ".$self->{_dbh}->errstr());
+@@ -200,17 +205,21 @@ sub seen_put {
+   my $sql = "INSERT INTO bayes_seen (id, msgid, flag)
+              VALUES (?,?,?)";
+   
++  # a line that fails must not undo the lines of a restore before it
++  $self->{_dbh}->do("SAVEPOINT seen_put") if $self->{_in_restore};
+   my $rows = $self->{_dbh}->do($sql,
+ 			       undef,
+ 			       $self->{_userid}, $msgid, $flag);
+   
+   unless (defined($rows)) {
+     dbg("bayes: seen_put: SQL error: ".$self->{_dbh}->errstr());
+-    $self->{_dbh}->rollback();
++    $self->{_in_restore} ? $self->{_dbh}->do("ROLLBACK TO SAVEPOINT seen_put")
++      : $self->{_dbh}->rollback();
+     return 0;
+   }
+ 
+   dbg("bayes: seen ($msgid) put");
++  $self->{_dbh}->do("RELEASE SAVEPOINT seen_put") if $self->{_in_restore};
+   $self->{_dbh}->commit() unless $self->{_in_restore};
+   return 1;
+ }
+@@ -750,7 +759,8 @@ sub tok_touch_all {
+ 
+   $sth->bind_param($bindcount, $atime);
+ 
+-  my $rc = $sth->execute();
++  my $rc = $self->_lock_tokens("atime < ?", [$atime], \@bindings)
++    && $sth->execute();
+ 
+   unless ($rc) {
+     dbg("bayes: tok_touch_all: SQL error: ".$self->{_dbh}->errstr());
+@@ -818,7 +828,8 @@ sub cleanup {
+                 AND spam_count <= 0
+                 AND ham_count <= 0";
+ 
+-  my $toks_deleted = $self->{_dbh}->do($sql, undef, $self->{_userid});
++  my $toks_deleted = $self->_lock_tokens("spam_count <= 0 AND ham_count <= 0")
++    && $self->{_dbh}->do($sql, undef, $self->{_userid});
+ 
+   unless (defined($toks_deleted)) {
+     dbg("bayes: cleanup: SQL error: ".$self->{_dbh}->errstr());
+@@ -827,7 +838,10 @@ sub cleanup {
+   }       
+ 
+   # check to see if any tokens where deleted
+-  return 1 if ($toks_deleted eq '0E0');
++  if ($toks_deleted eq '0E0') {
++    $self->{_dbh}->commit();
++    return 1;
++  }
+ 
+   $sql = "UPDATE bayes_vars SET token_count = token_count - ? WHERE id = ?";
+ 
+@@ -1059,6 +1073,14 @@ sub _put_tokens {
+   }
+ 
+   my $rc = $sth->execute();
++  # try again if another process inserted one of the tokens first (bug 4642)
++  # or after a deadlock (bug 7014)
++  for (1..10) {
++    # unique_violation, deadlock_detected
++    last if $rc || $sth->state !~ /^(?:23505|40P01)$/;
++    $self->{_dbh}->rollback();
++    $rc = $sth->execute();
++  }
+ 
+   unless ($rc) {
+     dbg("bayes: _put_tokens: SQL error: ".$self->{_dbh}->errstr());
+@@ -1073,6 +1095,40 @@ sub _put_tokens {
+   return 1;
+ }
+ 
++=head2 _lock_tokens
++
++private instance (Boolean) _lock_tokens (String $where, \@values, \@tokens)
++
++Description:
++This method locks the rows of C<bayes_token> that match C<$where> (and
++C<@tokens>, if given) in token order, as put_tokens does.  The statement that
++then changes these rows rarely deadlocks with another process.  This method
++returns undef on an SQL error.
++
++=cut
++
++sub _lock_tokens {
++  my ($self, $where, $values, $tokens) = @_;
++
++  $where .= " AND token IN (" . join(",", ("?") x @$tokens) . ")" if $tokens;
++
++  my $sth = $self->{_dbh}->prepare_cached(
++    "SELECT count(*) FROM (SELECT token FROM bayes_token
++                            WHERE id = ? AND $where
++                            ORDER BY token FOR UPDATE) AS locked");
++  return unless $sth;
++
++  my $bindcount = 1;
++  $sth->bind_param($bindcount++, $_) for ($self->{_userid}, @{$values || []});
++  $sth->bind_param($bindcount++, $_, { pg_type => DBD::Pg::PG_BYTEA })
++    for @{$tokens || []};
++
++  $sth->execute() or return;
++  $sth->finish();
++
++  return 1;
++}
++
+ =head2 _token_select_string
+ 
+ private instance (String) _token_select_string
+--- a/lib/Mail/SpamAssassin/Logger.pm
++++ b/lib/Mail/SpamAssassin/Logger.pm
+@@ -185,7 +185,7 @@ sub log_message {
+   }
+ 
+   return if $LOG_ENTERED;  # avoid recursion on die or warn from within logging
+-  $LOG_ENTERED = 1;  # no 'returns' from this point on, must clear the flag
++  local $LOG_ENTERED = 1;  # cleared on leaving, after a die too
+ 
+   my $message = join(" ", @message);
+   $message =~ s/[\r\n]+$//;		# remove any trailing newlines
+@@ -239,7 +239,8 @@ sub _log_message {
+       $line =~ s/^([^:]+?):/$1: [...]/;
+     }
+ 
+-    while (my ($name, $object) = each %{ $LOG_SA{method} }) {
++    # not each: its place in the hash would be kept after a die
++    foreach my $object (values %{ $LOG_SA{method} }) {
+       $object->log_message($_[0], $line, $_[2]);
+     }
+   }
+--- a/lib/Mail/SpamAssassin/PerMsgStatus.pm
++++ b/lib/Mail/SpamAssassin/PerMsgStatus.pm
+@@ -428,6 +428,10 @@ sub check {
+       $self->{is_spam} = $self->is_spam();
+     }
+   }
++
++  # a check that ended early may have left the databases locked (bug 7363)
++  $self->{main}->call_plugins("learner_close", { quiet => 1 })
++    unless $self->{main}->{learn_caller_will_untie};
+ }
+ 
+ sub check_timed {
+@@ -673,6 +677,7 @@ sub learn_timed {
+ 
+   # reset learner options to their original values
+   $self->{main}->init_learner($orig_learner);
++  delete $self->{main}->{learning};  # init_learner has set it again
+ 
+   if (defined $eval_stat) {
+     dbg("learn: auto-learning failed: $eval_stat");
+--- a/lib/Mail/SpamAssassin/Plugin/Bayes.pm
++++ b/lib/Mail/SpamAssassin/Plugin/Bayes.pm
+@@ -450,7 +450,7 @@ sub learner_close {
+   # do a sanity check here.  Weird things happen if we remain tied
+   # after compiling; for example, spamd will never see that the
+   # number of messages has reached the bayes-scanning threshold.
+-  if ($self->{store}->db_readable()) {
++  if ($self->{store} && $self->{store}->db_readable()) {
+     warn "bayes: oops! still tied to bayes DBs, untying\n" unless $quiet;
+     $self->{store}->untie_db();
+   }
+@@ -563,7 +563,7 @@ sub _learn_trapped {
+ 
+         # kluge so that forget() won't untie the db on us ...
+         my $orig = $self->{main}->{learn_caller_will_untie};
+-        $self->{main}->{learn_caller_will_untie} = 1;
++        local $self->{main}->{learn_caller_will_untie} = 1;
+ 
+         my $fatal = !defined $self->{main}->{bayes_scanner}->forget ($msg);
+ 
+@@ -765,7 +765,7 @@ sub learner_is_scan_available {
+ 
+   # We need the DB to stay tied, so if the journal sync occurs, don't untie!
+   my $caller_untie = $self->{main}->{learn_caller_will_untie};
+-  $self->{main}->{learn_caller_will_untie} = 1;
++  local $self->{main}->{learn_caller_will_untie} = 1;
+ 
+   # Do a journal sync if necessary.  Do this before the nspam_nham_get()
+   # call since the sync may cause an update in the number of messages
+@@ -805,7 +805,7 @@ sub scan {
+   # When we're doing a scan, we'll guarantee that we'll do the untie,
+   # so override the global setting until we're done.
+   my $caller_untie = $self->{main}->{learn_caller_will_untie};
+-  $self->{main}->{learn_caller_will_untie} = 1;
++  local $self->{main}->{learn_caller_will_untie} = 1;  # restored after a die too
+ 
+   goto skip if ($self->{main}->{bayes_scanner}->ignore_message($permsgstatus));
+ 
+--- a/lib/Mail/SpamAssassin/Plugin/TxRep.pm
++++ b/lib/Mail/SpamAssassin/Plugin/TxRep.pm
+@@ -226,6 +226,9 @@ sub new {                       # constructor: register the eval rule
+   $self->{conf}          = $main->{conf};
+   $self->{factor}        = $main->{conf}->{txrep_factor};
+   $self->register_eval_rule("check_senders_reputation", $Mail::SpamAssassin::Conf::TYPE_HEAD_EVALS);
++  # learn after Bayes, which first makes every plugin forget a message that
++  # it has learned as the opposite class
++  $self->register_method_priority("learn_message", 1);
+   $self->set_config($main->{conf});
+ 
+   # only the default conf loaded here, do nothing here requiring
+@@ -1549,7 +1552,7 @@ sub check_senders_reputation {
+         $delta = $self->{conf}->{txrep_max_score};
+       }
+       my $rulename = $pms->get_current_eval_rule_name();
+-      $pms->got_hit($rulename, "TXREP: ", ruletype => 'eval', score => sprintf("%0.3f", $delta));
++      $pms->got_hit($rulename, "TXREP: ", ruletype => 'eval', score => sprintf("%0.3f", $delta)) if defined $rulename;
+     }
+     $msgscore += $delta;
+     if (defined $pms->{score}) {
+@@ -2083,6 +2086,9 @@ sub _learn_pms {
+     $self->{last_pms} = $self->{autolearn} = undef;
+     $pms = Mail::SpamAssassin::PerMsgStatus->new($self->{main}, $msg);
+   }
++  if (!defined $pms->{relays_internal} && !defined $pms->{relays_external}) {
++    $pms->extract_message_metadata();
++  }
+   return $pms;
+ }
+ 
+@@ -2095,9 +2101,6 @@ sub learn_message {
+ 
+   dbg("TxRep: learning a message");
+   my $pms = $self->_learn_pms($params->{msg});
+-  if (!defined $pms->{relays_internal} && !defined $pms->{relays_external}) {
+-    $pms->extract_message_metadata();
+-  }
+ 
+   if ($params->{isspam})
+         {$self->{learning} =      $self->{conf}->{txrep_learn_penalty};}
+--- a/lib/Mail/SpamAssassin/SQLBasedAddrList.pm
++++ b/lib/Mail/SpamAssassin/SQLBasedAddrList.pm
+@@ -258,6 +258,7 @@ sub get_addr_entry {
+         $cnt ? "found $cnt entries" : 'no entries found',
+         join('|',@args) );
+   }
++  $entry->{stored_msgcount} = $entry->{msgcount};
+   $sth->finish();
+ 
+   # tests t/sql_based_w*.t look for this dbg line in this format
+@@ -290,7 +291,12 @@ sub add_score {
+   my ($email, $ip) = $self->_unpack_addr($entry->{addr});
+ 
+   $entry->{msgcount} += 1;
++  # add this change to the row, its count can differ from the count read
++  my $delta = $entry->{msgcount} - ($entry->{stored_msgcount} || 0);
++  $entry->{stored_msgcount} = $entry->{msgcount};
+   $entry->{totscore} += $score;
++  # without a row, all of the entry is new, also what check_address moved to it
++  my ($newcount, $newscore) = $entry->{exists_p} ? (1, $score) : ($delta, $entry->{totscore});
+   my $signedby = $entry->{signedby};
+   
+   return $entry  unless $email ne '' && (defined $ip || defined $signedby);
+@@ -307,13 +313,13 @@ sub add_score {
+       @signedby = !defined $signedby ? () : split(' ', lc $signedby);
+       @signedby = ( '' )  if !@signedby;
+     }
+-    my @args = ($self->{_username}, $email, $ip, 1, $score);
++    my @args = ($self->{_username}, $email, $ip, $newcount, $newscore);
+     my $sql = sprintf("INSERT INTO %s (%s) VALUES (%s)", $self->{tablename},
+                       join(',', @fields),  join(',', ('?') x @fields));
+     if ($self->{dsn} =~ /^DBI:(?:pg|SQLite)/i) {
+-       $sql .= " ON CONFLICT (username, email, signedby, ip) DO UPDATE set msgcount = ?, totscore = " . $self->{tablename} . ".totscore + ?";
++       $sql .= " ON CONFLICT (username, email, signedby, ip) DO UPDATE set msgcount = " . $self->{tablename} . ".msgcount + ?, totscore = " . $self->{tablename} . ".totscore + ?";
+     } elsif ($self->{dsn} =~ /^DBI:(?:mysql|MariaDB)/i) {
+-       $sql .= " ON DUPLICATE KEY UPDATE msgcount = ?, totscore = totscore + ?";
++       $sql .= " ON DUPLICATE KEY UPDATE msgcount = msgcount + ?, totscore = totscore + ?";
+     }
+ 
+     my $sth = $self->{dbh}->prepare($sql);
+@@ -327,7 +333,7 @@ sub add_score {
+     if (!$self->{_with_awl_signer} && !(defined $signedby and $signedby =~ /^spf\-/)) {
+       my $rc;
+       if ($self->{dsn} =~ /^DBI:(?:pg|SQLite|mysql|MariaDB)/i) {
+-          $rc = $sth->execute(@args, $entry->{msgcount}, $score);
++          $rc = $sth->execute(@args, $delta, $newscore);
+       } else {
+           $rc = $sth->execute(@args);
+       }
+@@ -343,7 +349,7 @@ sub add_score {
+       for my $s (@signedby) {
+         my $rc;
+ 	if ($self->{dsn} =~ /^DBI:(?:pg|SQLite|mysql|MariaDB)/i) {
+-          $rc = $sth->execute(@args, $s, $entry->{msgcount}, $score);
++          $rc = $sth->execute(@args, $s, $delta, $newscore);
+ 	} else {
+ 	  $rc = $sth->execute(@args, $s);
+ 	}
+@@ -363,9 +369,9 @@ sub add_score {
+     # insert failed, assume primary key constraint, so try the update
+ 
+     my $sql = "UPDATE $self->{tablename} ".
+-              "SET msgcount = ?, totscore = totscore + ? ".
++              "SET msgcount = msgcount + ?, totscore = totscore + ? ".
+               "WHERE username = ? AND email = ?";
+-    my(@args) = ($entry->{msgcount}, $score, $self->{_username}, $email);
++    my(@args) = ($delta, $newscore, $self->{_username}, $email);
+     if ($self->{_with_awl_signer}) {
+       my @signedby = !defined $signedby ? () : split(' ', lc $signedby);
+       if (!@signedby) {

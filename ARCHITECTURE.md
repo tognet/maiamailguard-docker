@@ -210,13 +210,14 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   `perl/spamassassin`; CI checks that it is the same as in the pinned source.
   The build stops if a download has another checksum. The images keep the file
   they were built from in `/usr/share/doc/spamassassin`.
-- **A fix that the release does not have yet.** The same file can name a patch
-  beside it: a change of SpamAssassin's own, made since the release. The build
-  adds it, and stops if it does not fit. At present that is the fix for
-  TxRep's counts in SQL: up to 4.0.3, SpamAssassin can write the count of one
-  record into another of the same sender, and the average is wrong from then
-  on. On FreeBSD it goes into the package's modules, while the package is that
-  same release and does not have the fix itself.
+- **Fixes that the release does not have yet.** The same file can name a patch
+  beside it: changes of SpamAssassin's own, made since the release. The build
+  adds it, and stops if it does not fit. For 4.0.3 it has eleven, listed at
+  its top, for Bayes and TxRep in a database: records of a sender counted
+  wrong, learned words lost, deadlocks in PostgreSQL between a scan and
+  learning, and a lock left behind by a scan that ran into its time limit. On
+  FreeBSD the patch goes into the package's modules, while the package is that
+  same release and does not have the fixes itself.
 - **TxRep's settings.** `auto_welcomelist_distinguish_signed 0` and
   `txrep_spf 0`, in the generated `10_maia_txrep.cf`, avoid the same mistake
   without the fix: there are no records by signer that could be mixed up. All
