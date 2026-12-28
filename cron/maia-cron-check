@@ -184,6 +184,10 @@ if ($? == 0) {
     line('ok', 'the mail server for digests and reminders answers: ' . env_value('MAIA_SMTP_HOST', '(System Configuration)'));
 } else {
     my ($why) = ($said // '') =~ /^\s*PROBLEM: (.*)/m;
-    line('bad', "Maia cannot send its own mail, digests and reminders: " . ($why // 'maia-mail-check failed'));
+    $why //= 'maia-mail-check failed';
+    # (There, the reason is on a line of its own.)
+    my ($reason) = ($said // '') =~ /^maia: outgoing mail through \S+ port \d+: (.*)/m;
+    $why =~ s/ \(the reason is on the line above\)/defined $reason ? ": $reason" : ''/e;
+    line('bad', "Maia cannot send its own mail, digests and reminders: $why");
     line('do', 'docker compose exec maia-cron maia-mail-check shows the settings and each step');
 }

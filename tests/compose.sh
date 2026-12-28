@@ -530,7 +530,8 @@ saw "it finds the containers, the database, the login page and the schedule as t
 saw "it says that the filter and the mail server to deliver to do not answer" \
     'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
 saw "and nothing that is not so: these images are of this checkout, and were started with this .env" \
-    '!going by the old values' '!built before the last change' '!another Maia source' '!older than this check' '!could not be checked' '!has changed since' '!have changed since'
+    '!going by the old values' '!built before the last change' '!another Maia source' '!older than this check' '!could not be checked' '!has changed since' '!have changed since' \
+    '!spamassassin/local.cf' '!on the line above'
 
 # Now the files are edited, one is deleted, and the containers restarted. The
 # folder is root's, so a container does the editing.

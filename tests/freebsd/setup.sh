@@ -232,7 +232,7 @@ for want in 'maia-database runs and is healthy' 'maia-mx runs and is healthy' 'm
     case "$flat" in *"$want"*) ok "it says: $want" ;; *) fail "it does not say: $want" ;; esac
 done
 for not in 'going by the old values' 'built before the last change' 'another Maia source' 'older image than' 'could not be checked' 'is older than this check' \
-        'changed since' 'was not looked at' 'docker compose'; do
+        'changed since' 'was not looked at' 'docker compose' 'spamassassin/local.cf' 'on the line above'; do
     case "$flat" in *"$not"*) fail "it says, of a host that was just set up: $not" ;; esac
 done
 

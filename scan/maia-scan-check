@@ -100,6 +100,12 @@ if (@own) {
         line('do', 'docker compose restart maia-scan maia-cron');
     }
 
+}
+# From here on, those with something in them: the starter local.cf has only
+# comments.
+@own = grep { (slurp($_) // '') =~ /^\s*[^#\s]/m } @own;
+if (@own) {
+    my %now = map { basename($_) => 1 } @own;
     # maia-sa-clean says what an old file does here; it is given a copy.
     my $tmp = tempdir(CLEANUP => 1);
     mkdir "$tmp/in";
@@ -123,7 +129,7 @@ if (@own) {
             if (/^\S/ || !length) { $file = ''; next; }
             next if $file eq '';
             s/^\s+//;
-            next if $_ eq 'as it was' || /^copied as it is: a plugin of your own/;
+            next if $_ eq 'as it was' || /^copied as it is: a plugin of your own/ || /^left out: nothing is left in it/;
             $n++;
             push @files, $file unless $told{$file};
             next if ++$told{$file} > 4;
@@ -149,8 +155,10 @@ if (@own) {
         }
     }
     # A channel's file by the name of yours: SpamAssassin reads yours after it.
+    # (SpamAssassin's own channel has a local.cf too, of no consequence: yours
+    # is where your settings belong.)
     my %theirs = map { basename($_) => $_ } grep { -f } glob('/var/lib/spamassassin/*/*/*.cf'), glob('/var/db/spamassassin/*/*/*.cf');
-    for my $n (sort grep { $theirs{$_} } keys %now) {
+    for my $n (sort grep { $theirs{$_} && $_ ne 'local.cf' } keys %now) {
         my ($channel) = $theirs{$n} =~ m{([^/]+)/[^/]+\z};
         line('warn', host_path("$own/$n") . " has the name of a file that the update channel $channel brings, and is read after it: where both have a rule, yours counts, and the newer one does not");
         line('do', 'take yours out; your own rules and scores are better kept in local.cf');
