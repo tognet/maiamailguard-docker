@@ -459,6 +459,12 @@ changes nothing. It has two halves:
   at its start, which they compare with your files as they are now: an edit
   that waits for a restart shows.
 
+Some of it is the same on every Maia: whether clamd answers maiad, whether
+the maintenance jobs ran, trouble in maiad's log, and the three messages of
+`--mail`. Maia's own `./install --check` has a program for that
+(`upgrade/check.pl` in its source). The images carry it, as
+`/usr/local/lib/maia/maia-check.pl`, and the checks here ask it.
+
 The programs print lines of a word (`ok`, `warn`, `bad`, `note`, or `do` for
 what helps) and a text; the host's half puts them together. An image without
 its program is an older one, and is named as that.

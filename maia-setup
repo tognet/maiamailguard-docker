@@ -17,6 +17,9 @@
 #   ./maia-setup --yes NAME=value ...  ask nothing; answers on the command line
 #   ./maia-setup --check               look over the Maia on this host: what is
 #                                      right, what is not, and what helps
+#   ./maia-setup --check --mail=you@example.com
+#                                      and send that address a clean message, a
+#                                      sample of spam and one of a virus
 #
 # Every answer is a setting from .env.example and can be given as NAME=value;
 # a question whose answer is given is not asked. When .env exists already, it
@@ -84,7 +87,10 @@
 # SpamAssassin files, the maintenance jobs, the web interface, and the room on
 # the disks. It says what is right, what is not, and what helps, and ends with
 # 0 when all is well, 1 with a warning, 2 with a problem, and 3 when there was
-# nothing to check (setup/check.sh).
+# nothing to check (setup/check.sh). With --mail=ADDRESS, one of a domain that
+# Maia filters, three messages go through the mail server on this host, and it
+# says what became of each: a clean one, which arrives there, and the samples
+# of spam (GTUBE) and of a virus (EICAR), which belong in the quarantine.
 #
 # Run as root, it also offers to prepare the host, if that is not done yet:
 # on Linux Docker with its Compose plugin (linux/host-setup.sh), on FreeBSD
@@ -145,6 +151,7 @@
 #   --no-db-check    do not look at a database in use before starting
 #   --from DIR       an earlier installation's files (see above)
 #   --check          look over the Maia on this host (see above)
+#   --mail=ADDRESS   with --check: send that address the three messages
 #   --join           join a Maia of these containers that already works
 #   --share          on the host that runs maia-cron: share its settings with
 #                    the hosts that join (see above)
@@ -758,7 +765,7 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_own_backup=0 want_db_check=1
-from_dir="" want_check=0 want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
+from_dir="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -796,6 +803,11 @@ while [ "$#" -gt 0 ]; do
             shift ;;
         --from=*) from_dir=${1#--from=} ;;
         --check) want_check=1 want_yes=1 want_host=no ;;
+        --mail)
+            [ "$#" -ge 2 ] || die "--mail needs an address"
+            check_mail=$2
+            shift ;;
+        --mail=*) check_mail=${1#--mail=}; [ -n "$check_mail" ] || die "--mail needs an address" ;;
         --join) want_join=1 ;;
         --share) want_share=1 ;;
         --sync) want_sync=1 ;;
@@ -847,7 +859,15 @@ if [ "$want_share" = 1 ]; then
     [ "$want_print" = 1 ] && die "--share writes the passphrase and publishes; it has no --print"
 fi
 if [ "$want_check" = 1 ]; then
-    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$from_dir$cli_names" ] || die "--check does only that: run it by itself, or with --dir"
+    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$from_dir$cli_names" ] || die "--check does only that: run it by itself, or with --mail or --dir"
+fi
+if [ -n "$check_mail" ]; then
+    [ "$want_check" = 1 ] || die "--mail goes with --check"
+    case "$check_mail" in
+        -* | *[!A-Za-z0-9._%+=@-]* | *@*@* | @* | *@ | *@.* | *@*..*) die "--mail: '$check_mail' is no address" ;;
+        *@*.*) ;;
+        *) die "--mail: '$check_mail' is no address" ;;
+    esac
 fi
 if [ "$want_sync" = 1 ]; then
     [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$from_dir" ] && die "--sync does only that: run it by itself, on a host that joined"

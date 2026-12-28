@@ -10,10 +10,11 @@
 #     settings the image makes itself, and lines SpamAssassin cannot read
 #   - whether either has changed since the filter started
 #   - the DNS blocklists (maia-scan-dns-check)
+#   - clamd: whether it answers maiad, and how old its signatures are
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem);
+use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem shared_check);
 use File::Basename qw(basename);
 use File::Copy qw(copy);
 use File::Temp qw(tempdir);
@@ -176,4 +177,20 @@ if (env_value('MAIA_SA_LOCAL_TESTS_ONLY', '0') =~ /^(?:1|yes|true|on)\z/i) {
         next unless length;
         line(/ as it should\z/ ? 'ok' : 'warn', "DNS: $_");
     }
+}
+
+# --- the virus scanner ------------------------------------------------------------------------
+my $last = '';
+for my $l (shared_check('clamd', '/etc/maia/maiad.conf')) {
+    my ($word, $text) = @$l;
+    # (Here there is no second scanner: maiad puts the mail off instead.)
+    if ($text =~ s/ (?:Every message is scanned by the backup scanner|Mail is not scanned for viruses).*/ Mail is put off meanwhile, and the mail server tries again/) {
+        $word = 'bad';
+    }
+    if ($word eq 'do') {
+        $text = $last =~ /signatures/ ? 'docker compose logs maia-scan | grep -i freshclam says why no newer ones came (MAIA_CLAMAV_UPDATE)'
+                                      : 'docker compose logs --tail 100 maia-scan says why; docker compose restart maia-scan starts it again';
+    }
+    line($word, $text);
+    $last = $text;
 }

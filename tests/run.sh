@@ -4546,6 +4546,12 @@ if [ "$kind" = maia-database ]; then
                 "^warn /opt/maia/spamassassin/KAM.cf: a copy of KAM's rules, which go stale. Turn on KAM's update channel instead" \
                 '!^bad' '!spamassassin/local.cf' '!complains' '!changed since' '!was not looked at' '!were not looked at' \
                 '^note SpamAssassin is set not to use the network'
+            if docker run --rm --entrypoint test "$SCAN_IMAGE" -s /usr/local/lib/maia/maia-check.pl; then
+                scan_says "it asks clamd as maiad does, and says how old its signatures are, or that it does not say" \
+                    '^\(ok\|warn\) clamd (ClamAV .*signatures' '!^bad'
+            else
+                skipped "this Maia source has no upgrade/check.pl: clamd is not asked by maia-scan-check"
+            fi
             cp "$clean_dir/old/local.cf" "$clean_dir/old/dnswl.cf" "$clean_dir/old/v310.pre" "$clean_dir/own/spamassassin/"
             rm -f "$clean_dir/own/scan/maiad.local.conf"
             # shellcheck disable=SC2016 # Perl's variables

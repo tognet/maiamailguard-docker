@@ -9,12 +9,14 @@
 #   - the schedule: that it has every job of the stock one, and names scripts
 #     that are there
 #   - whether either has changed since the container started
+#   - what the database says of the jobs: that they did run, and whether Maia
+#     has an administrator
 #   - your SpamAssassin files: whether SpamAssassin reads them
 #   - the mail server Maia's own mail goes through (maia-mail-check)
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem);
+use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem shared_check);
 
 $| = 1;
 sub line { my ($word, $text) = @_; $text =~ s/[\x00-\x1f\x7f]+/ /g; $text =~ s/ +\z//; print "$word $text\n"; }
@@ -164,6 +166,21 @@ if ($installed =~ s/\s+\z//r ne $tab =~ s/\s+\z//r) {
     line('do', $restart);
 } elsif (!@missing && !@no_such) {
     line('ok', "the schedule has all of Maia's jobs, and is in use as it is now");
+}
+
+# --- whether the jobs ran, by what they leave in the database --------------------------------------
+my $last = '';
+for my $l (shared_check('db', '/etc/maia/maia.conf', 1)) {
+    my ($word, $text) = @$l;
+    if ($word eq 'do') {
+        if ($last =~ /\(([\w-]+\.pl)\)/) {
+            $text = "docker compose exec maia-cron maia-cron-run $1 runs it now and shows what it says; docker compose logs maia-cron has its last runs";
+        } elsif ($last =~ /no administrator/ && lc env_value('MAIA_AUTH_METHOD', 'internal') eq 'internal') {
+            $text = 'docker compose exec maia-web maia-create-admin you@example.com makes one';
+        }
+    }
+    line($word, $text);
+    $last = $text;
 }
 
 # --- your SpamAssassin files, where the learning reads them --------------------------------------
