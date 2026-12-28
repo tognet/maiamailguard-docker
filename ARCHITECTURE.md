@@ -75,7 +75,12 @@ domains of its own: it looks them up in Maia's database.
   yes, 8 hours for no). Mail for an unknown address is refused during the
   SMTP session, so no bounce is ever sent for it.
 - **Everything is filtered.** Mail from port 25 goes to `maia-scan` and comes
-  back on port 10025. While the filter is away, mail waits in the queue.
+  back on port 10025. While the filter is away, mail goes to the next one that
+  `MAIA_SCAN_HOST` names, or waits in the queue. That is also so when a
+  filter's name is not found, which is how Docker answers for a container that
+  is stopped: Postfix by itself would return the message to its sender, so
+  `maia-mx` tells it to wait (`maia-not-found` beside its `main.cf`), for the
+  filter and for `MAIA_DELIVER_HOST` alike.
 - **Inbound only.** Port 25, for mail from the Internet to your domains: no
   submission port, no relaying for your users, and Maia's own digests and
   reminders do not go through it either (see [Outgoing mail](README.md#outgoing-mail)).

@@ -834,9 +834,11 @@ with nothing but the standard tools every Linux has.
   address of another shape can be typed out in full. The time zone is the
   host's own unless you pick another, in the menus from a list of regions and
   cities.
-- **Run it again** to change an answer. Your current answers are offered, the
-  previous `.env` is kept beside the new one as a backup, and settings you
-  added to `.env` yourself stay.
+- **Run it again** to change an answer. Your current answers are offered, and
+  the previous `.env` is kept beside the new one as a backup. What you wrote
+  into `.env` yourself stays: settings, Compose files and profiles of your
+  own, and notes. A setting that nothing on the host reads any more, because
+  its part now runs elsewhere, is left out, and the tool says which.
 - **Without questions.** Every answer is a setting from this README and can be
   given on the command line; `--yes` then asks nothing, and names what is
   still missing:
@@ -1534,6 +1536,14 @@ MAIA_INTERNAL_ADDRESS=10.0.0.2          # this host's address for the other host
 MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3    # the other Maia hosts
 ```
 
+`maia-setup` writes these lines where the parts on a host call for them. For a
+host that has all it needs itself, and is to be used by others as well, ask
+for them:
+
+```sh
+./maia-setup MAIA_INTERNAL_ADDRESS=10.0.0.2 'MAIA_TRUSTED_HOSTS=10.0.0.1 10.0.0.3'
+```
+
 | Port | Service | Who connects |
 |---|---|---|
 | 3306 | `maia-database` | every other Maia container |
@@ -1558,9 +1568,22 @@ Rules for several hosts:
 - **Containers on the same host use each other's names**, never the published
   ports.
 - **Filtered mail goes back to the mail server it came from**, so any mail
-  server can use any filter. To share filters, point `MAIA_SCAN_HOST` at one
-  name that resolves to all of them. `MAIA_SCAN_REINJECT_HOST` pins a filter
-  to one mail server instead.
+  server can use any filter. `MAIA_SCAN_REINJECT_HOST` pins a filter to one
+  mail server instead.
+- **More than one filter for a mail server.** `MAIA_SCAN_HOST` can name
+  several, in the order they are tried. When the first cannot take a message,
+  because its container is stopped or its host is away, the next one does:
+
+  ```
+  MAIA_SCAN_HOST=maia-scan mx2.example.com mx3.example.com
+  ```
+
+  `maia-scan` is the one on the same host. The others let this host in
+  (`MAIA_TRUSTED_HOSTS` there), and this host lets them in, as they hand the
+  mail back to it (`MAIA_TRUSTED_HOSTS` here). A `maiad` that does not run in
+  a container will do as well, if it uses the same database and its
+  `@inet_acl` has this host in it. `./maia-setup --check` asks each of them.
+  With none left, mail waits in the queue.
 - **One `maia-cron`, one database.** Two `maia-cron` containers would send
   every digest twice. `maia-web` and `maia-mx` plus `maia-scan` can run on as
   many hosts as you like.
@@ -2394,7 +2417,7 @@ Which mail it accepts, for whom, and where it sends it, is described under
 | `MAIA_MX_RBLS` | | DNS blocklists Postfix asks about every connecting server, separated by spaces, each a name or `name=answers`; see [Blocklists at the SMTP door](#blocklists-at-the-smtp-door) |
 | `MAIA_DNS_RESOLVERS` | | On Linux read by `maia-setup`, not by this image: it names these resolvers for the container in `compose.dns.yaml`. On FreeBSD the image asks them through dnsmasq of its own. See [DNS resolvers for the blocklists](#dns-resolvers-for-the-blocklists) |
 | `MAIA_MX_VERIFY_RECIPIENTS` | `1` | `0` accepts every address in a known domain without asking |
-| `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter |
+| `MAIA_SCAN_HOST`, `MAIA_SCAN_PORT` | `maia-scan`, `10024` | The mail filter. Several names, separated by spaces, are tried in that order; the port is the same for all |
 | `MAIA_SCAN_PROCESSES` | `8` | The filter's process count; Postfix hands it one message fewer at a time. The same number as on the filter's host |
 | `MAIA_MX_TRUSTED` | (the private network and `MAIA_TRUSTED_HOSTS` in `compose.yaml`) | Addresses or networks that may use port 10025 |
 | `MAIA_POSTMASTER` | `postmaster@` your domain | Where mail for postmaster at this host goes |

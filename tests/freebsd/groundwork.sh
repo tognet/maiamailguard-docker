@@ -131,6 +131,39 @@ else
     show <"$work/from.err"
     fail "maia-setup --from with FreeBSD's sh and awk"
 fi
+# What .env holds of yours stays, read with this system's sh and awk as well
+# (tests/setup.sh has the whole of it, on Linux).
+mkdir -p "$work/keeps/opt"
+cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$work/keeps/"
+cat >"$work/keeps/opt/.env" <<'ENV'
+# Written by maia-setup. To change an answer, run maia-setup again or edit
+
+# --- What runs on this host ---
+COMPOSE_PROFILES=mx,scan
+COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:compose.multihost.yaml:mine.yaml
+MAIA_INTERNAL_ADDRESS=10.0.0.2
+MAIA_DB_HOST=sql1.example.com
+MAIA_DB_PASSWORD="it's \"5\" \\ and $$6" # as on sql1
+MAIA_MX_HOSTNAME=mx.example.com
+MAIA_SCAN_HOST='maia-scan mx1.example.com'
+# Seven, or the machine swaps
+MAIA_SCAN_PROCESSES=7
+export MY_A=1
+MY-B.c: "one
+two"
+ENV
+if MAIA_SETUP_DEFAULT_DIR="$work/keeps/default" "$root/maia-setup" --yes --no-up --no-host-setup --database-in-use \
+        --dir "$work/keeps" MAIA_DIR="$work/keeps/opt" >"$work/keeps.out" 2>&1 \
+        && [ "$(grep -c -x -F -e 'COMPOSE_FILE=compose.yaml:compose.freebsd.yaml:compose.multihost.yaml:mine.yaml' \
+            -e "MAIA_DB_PASSWORD=\"it's \\\"5\\\" \\\\ and \$\$6\" # as on sql1" -e "MAIA_SCAN_HOST='maia-scan mx1.example.com'" \
+            -e '# Seven, or the machine swaps' -e 'MAIA_SCAN_PROCESSES=7' -e 'export MY_A=1' -e 'MY-B.c: "one' -e 'two"' \
+            "$work/keeps/opt/.env")" = 8 ]; then
+    ok "maia-setup keeps what .env holds of yours, with FreeBSD's sh and awk"
+else
+    show <"$work/keeps.out"
+    show <"$work/keeps/opt/.env"
+    fail "maia-setup over an .env with lines of yours, with FreeBSD's sh and awk"
+fi
 podman --version | show
 check() { _what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$_what"; else fail "$_what"; fi; }
 check "pf is enabled" sh -c 'pfctl -s info | grep -q "^Status: Enabled"'

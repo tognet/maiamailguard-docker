@@ -326,8 +326,211 @@ run_suite() {
     fi
     setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 >/dev/null 2>&1
     expect "and read back unchanged on the next run" "$host/.env" MAIA_SMTP_PASSWORD 'p@ss w#rd$1 "x"'
-    refused "a password with a single quote" "single quote" --yes --print --dir "$host" "MAIA_SMTP_PASSWORD=it's"
+    setup --yes --no-up --dir "$host" 'MAIA_SMTP_PASSWORD=it'\''s \ "$5"' >/dev/null 2>&1
+    if grep -q -F 'MAIA_SMTP_PASSWORD="it'\''s \\ \"\$5\""' "$host/.env"; then
+        ok "a password with a single quote is written in double quotes, with the rest escaped"
+    else
+        fail "password line: $(grep '^MAIA_SMTP_PASSWORD' "$host/.env")"
+    fi
+    cp "$host/.env" "$host/before"
+    setup --yes --no-up --dir "$host" MAIA_DELIVER_PORT=10025 >"$host/out" 2>&1
+    if cmp -s "$host/before" "$host/.env" && grep -q 'already says all of this' "$host/out"; then
+        ok "and read back unchanged on the next run, too"
+    else
+        fail "read back: $(grep '^MAIA_SMTP_PASSWORD' "$host/.env"); $(tail -n 3 "$host/out")"
+    fi
+    printf 'MAIA_SMTP_PASSWORD_FILE=/run/secrets/smtp\n' >>"$host/opt/.env"
+    sed -i.x '/^MAIA_SMTP_PASSWORD=/d' "$host/opt/.env"
+    if setup --yes --no-up --dir "$host" >"$host/out" 2>&1 && ! grep -q '^MAIA_SMTP_PASSWORD=' "$host/.env" \
+            && grep -q '^MAIA_SMTP_PASSWORD_FILE=/run/secrets/smtp$' "$host/.env"; then
+        ok "a password kept in a file (MAIA_SMTP_PASSWORD_FILE) is not asked for"
+    else
+        fail "MAIA_SMTP_PASSWORD_FILE: $(tail -n 4 "$host/out")"
+    fi
     refused "a login without a password" "MAIA_SMTP_PASSWORD" --yes --print --dir "$(new_host nopw)" "${all[@]}" MAIA_SMTP_USER=maia
+
+    # What .env has and a run does not ask about stays, for whatever reads it.
+    note "[${shell[*]}] what .env says already"
+    host=$(new_host keeps)
+    mkdir -p "$host/opt"
+    printf 'services:\n  proxy:\n    image: x\n    profiles: [npm]\n    environment:\n      A: ${MAIA_WEB_HTTPS_LISTEN}\n' >"$host/compose.override.yaml"
+    cat >"$host/opt/.env" <<'ENV'
+# The mail host in rack 4
+
+# Written by maia-setup. To change an answer, run maia-setup again or edit
+# this file, then: docker compose up -d --build
+
+# --- What runs on this host ---
+COMPOSE_PROFILES=mx,scan,web,cron,npm
+COMPOSE_FILE=compose.yaml:compose.multihost.yaml:mine.yaml:compose.override.yaml
+MAIA_INTERNAL_ADDRESS=10.0.0.2
+MAIA_TRUSTED_HOSTS='10.0.0.11 10.0.0.12'
+MAIA_DB_TYPE=pgsql
+MAIA_DB_HOST=sql1.example.com
+export MAIA_DB_NAME=maiadb
+MAIA_DB_USER=maia
+MAIA_DB_PASSWORD=pa$$word # as on sql1
+MAIA_MX_HOSTNAME=mx.example.com
+MAIA_MAIL_DOMAIN=example.com
+MAIA_DELIVER_HOST = mail.example.com
+MAIA_SCAN_HOST='maia-scan mx1.example.com mx2.example.com'
+# Seven, or the machine swaps
+#MAIA_SCAN_PROCESSES=9
+MAIA_SCAN_PROCESSES=7
+MAIA_BASE_URL=https://mailcp.${MAIA_MAIL_DOMAIN}
+MAIA_AUTH_METHOD=internal
+MAIA_IMAP_HOST=ssl://imap.example.com
+MAIA_ADDRESS_REWRITING_TYPE=2
+MAIA_SMTP_HOST=smtp.example.com
+MAIA_SMTP_PORT=2525
+MAIA_REINJECT_HOST=mx9.example.com
+MAIA_URL_PATH=/
+
+# --- Other settings ---
+# Yours: maia-setup keeps these lines as they are.
+MAIA_INSTANCE_HOSTED_AUTH_METHOD=imap
+export MY_A=1
+MY_B: "one
+two"
+MY-C.d=3
+MY_E
+#MY_SWITCHED_OFF=1
+
+# The last word
+ENV
+    if setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; then
+        missing=""
+        while IFS= read -r want; do
+            grep -q -x -F -e "$want" "$host/opt/.env" || missing="$missing
+  $want"
+        done <<'WANT'
+# The mail host in rack 4
+COMPOSE_PROFILES=mx,scan,web,cron,npm
+COMPOSE_FILE=compose.yaml:compose.multihost.yaml:mine.yaml:compose.override.yaml
+MAIA_INTERNAL_ADDRESS=10.0.0.2
+MAIA_TRUSTED_HOSTS='10.0.0.11 10.0.0.12'
+MAIA_DB_PASSWORD=pa$$word # as on sql1
+MAIA_SCAN_HOST='maia-scan mx1.example.com mx2.example.com'
+MAIA_SCAN_PROCESSES=7
+MAIA_BASE_URL=https://mailcp.${MAIA_MAIL_DOMAIN}
+MAIA_IMAP_HOST=ssl://imap.example.com
+MAIA_ADDRESS_REWRITING_TYPE=2
+MAIA_SMTP_SECURITY=starttls
+MAIA_SMTP_PORT=2525
+MAIA_REINJECT_HOST=mx9.example.com
+MAIA_INSTANCE_HOSTED_AUTH_METHOD=imap
+export MY_A=1
+MY_B: "one
+two"
+MY-C.d=3
+MY_E
+#MY_SWITCHED_OFF=1
+# The last word
+TZ=UTC
+WANT
+        if [ -z "$missing" ] && ! grep -q 'Left out of' "$host/out"; then
+            ok "settings, your own profiles, Compose files and notes all stay, however they are written"
+        else
+            fail "lost from .env:$missing
+$(grep 'Left out of' "$host/out")"
+        fi
+        if [ "$(grep -A 2 '^# Seven, or the machine swaps$' "$host/opt/.env" | tr '\n' '|')" \
+                = "# Seven, or the machine swaps|#MAIA_SCAN_PROCESSES=9|MAIA_SCAN_PROCESSES=7|" ]; then
+            ok "a note of yours stays above its setting"
+        else
+            fail "the note above MAIA_SCAN_PROCESSES: $(grep -B 3 '^MAIA_SCAN_PROCESSES' "$host/opt/.env")"
+        fi
+    else
+        fail "setup over a full .env"; tail -n 5 "$host/out"
+    fi
+    cp "$host/opt/.env" "$host/before"
+    setup --yes --no-up --database-in-use --dir "$host" >"$host/out" 2>&1
+    if cmp -s "$host/before" "$host/opt/.env"; then ok "and once more, nothing changes"; else fail "a second run: $(diff "$host/before" "$host/opt/.env")"; fi
+    # Enter on every question leaves it as it is, too.
+    yes "" 2>/dev/null | head -n 60 | setup --no-up --database-in-use --dir "$host" >"$host/out" 2>&1 || true
+    if cmp -s "$host/before" "$host/opt/.env" && grep -q '^Ports for other hosts' "$host/out" && grep -q '^The mail filters' "$host/out"; then
+        ok "with questions, Enter leaves everything as it is: the ports for other hosts and the filters are among them"
+    else
+        fail "Enter on every question: $(diff "$host/before" "$host/opt/.env"); $(tail -n 5 "$host/out")"
+    fi
+    # Told to, it does change.
+    setup --yes --no-up --database-in-use --dir "$host" COMPOSE_FILE=compose.yaml MAIA_DB_PASSWORD=other MAIA_TRUSTED_HOSTS= >"$host/out" 2>&1
+    if ! grep -q -e multihost -e '^MAIA_TRUSTED_HOSTS=.' -e '^MAIA_INTERNAL_ADDRESS' "$host/opt/.env" && grep -q '^MAIA_DB_PASSWORD=other$' "$host/opt/.env" \
+            && grep -q 'Left out of .env, as nothing on this host reads them: MAIA_INTERNAL_ADDRESS$' "$host/out"; then
+        ok "told on the command line, the ports are closed again, and what is left out is said"
+    else
+        fail "closing the ports: $(grep -e multihost -e TRUSTED -e INTERNAL_A -e DB_PASS "$host/opt/.env"); $(grep 'Left out' "$host/out")"
+    fi
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_INTERNAL_ADDRESS=10.0.0.3 "MAIA_TRUSTED_HOSTS=10.0.0.11" >/dev/null 2>&1
+    expect "an address for the other hosts, given on the command line, opens them" "$host/.env" COMPOSE_FILE \
+        compose.yaml:compose.multihost.yaml:compose.override.yaml
+    # A part that leaves takes its settings along, and that is said.
+    setup --yes --no-up --database-in-use --dir "$host" COMPOSE_PROFILES=mx,web,cron >"$host/out" 2>&1
+    expect "without the filter here, the mail server goes on with the others it has" "$host/.env" MAIA_SCAN_HOST "mx1.example.com mx2.example.com"
+    if grep -q 'Left out of .env.*MAIA_SCAN_MEMORY' "$host/out"; then ok "a setting nothing here reads any more is named"; else fail "left out: $(grep 'Left out' "$host/out")"; fi
+    # A Compose file of yours that names a setting is something that reads it.
+    setup --yes --no-up --database-in-use --dir "$host" COMPOSE_PROFILES=mx,scan >"$host/out" 2>&1
+    if grep -q '^MAIA_WEB_HTTPS_LISTEN=' "$host/opt/.env" && ! grep -q '^MAIA_SMTP_HOST=' "$host/opt/.env"; then
+        ok "one that a Compose file of yours names stays"
+    else
+        fail "after leaving the web interface out: $(grep -e HTTPS_LISTEN -e SMTP_HOST "$host/opt/.env")"
+    fi
+    host=$(new_host keeps-typo)
+    printf 'COMPOSE_PROFILES=web,corn\n' >"$host/.env"
+    refused "a part that .env misspells is no reason to install all of them" "'corn' is not one of" --yes --no-up --dir "$host"
+    host=$(new_host keeps-broken)
+    printf '%s\n' COMPOSE_PROFILES=web 'MAIA_SMTP_PASSWORD="open secret' MAIA_DB_PASSWORD=other >"$host/.env"
+    cp "$host/.env" "$host/before"
+    out=$(setup --yes --no-up --dir "$host" 2>&1) && fail "a quote that is never closed: accepted"
+    if grep -q 'the quote that begins the value of MAIA_SMTP_PASSWORD is never closed' <<<"$out" && ! grep -q secret <<<"$out" \
+            && cmp -s "$host/before" "$host/.env"; then
+        ok "a quote that is never closed stops it, with the line named and nothing changed"
+    else
+        fail "a quote that is never closed: $out"
+    fi
+    printf '%s\n' COMPOSE_PROFILES=web MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=x MAIA_SMTP_HOST=smtp.example.com 'MAIA PASSWORD=secret' >"$host/.env"
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 || tail -n 4 "$host/out"
+    if grep -q 'Docker Compose cannot read them: the lines that begin "MAIA..."$' "$host/out" && ! grep -q secret "$host/out" "$host/.env"; then
+        ok "a line that is no setting is left out, which is said without what it holds"
+    else
+        fail "a line that is no setting: $(grep 'Left out' "$host/out"); $(grep secret "$host/.env")"
+    fi
+    # What .env leaves out has been at the containers' own defaults.
+    host=$(new_host keeps-defaults)
+    printf '%s\n' COMPOSE_PROFILES=web,cron MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=x MAIA_SMTP_HOST=smtp.example.com \
+        MAIA_SMTP_PORT=2525 MAIA_BASE_URL=https://m.example.com/maia MAIA_ADMIN_EMAIL=a@example.com >"$host/.env"
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 || tail -n 4 "$host/out"
+    expect "no line about logins has meant Maia's own passwords, and goes on doing so" "$host/.env" MAIA_AUTH_METHOD internal
+    expect "a port without a kind of encryption is kept" "$host/.env" MAIA_SMTP_PORT 2525
+    expect "no time zone has meant UTC" "$host/.env" TZ UTC
+    sed -i.x 's/^MAIA_AUTH_METHOD=.*/MAIA_AUTH_METHOD=imap/' "$host/.env"
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_IMAP_HOST=imap.example.com >/dev/null 2>&1
+    expect "no line about the login name has meant the part before the @" "$host/.env" MAIA_ADDRESS_REWRITING_TYPE 0
+    # Maia's own database under a name of its own.
+    host=$(new_host keeps-database)
+    printf '%s\n' COMPOSE_PROFILES=database,web,cron MAIA_DB_NAME=mail MAIA_DB_USER=mailuser MAIA_DB_PASSWORD=x MAIA_AUTH_METHOD=internal \
+        MAIA_SMTP_HOST=smtp.example.com MAIA_BASE_URL=https://m.example.com/maia MAIA_ADMIN_EMAIL=a@example.com MAIA_INTERNAL_ADDRESS=10.0.0.1 >"$host/.env"
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 || tail -n 4 "$host/out"
+    expect "the name of the database in maia-database is kept" "$host/.env" MAIA_DB_NAME mail
+    expect "and its account's" "$host/.env" MAIA_DB_USER mailuser
+    # maia-setup knows its own comments from yours: all it writes now, and all
+    # it ever wrote (tests/env-comments.txt; a new wording is added there, and
+    # the one it replaces goes into own_comments in maia-setup).
+    unknown=$(awk '/^write_env\(\) \{/ { on = 1 } /^new_env=/ { on = 0 }
+        on && /^ *echo "#.*"$/ { sub(/^ *echo "/, ""); sub(/"$/, ""); gsub(/\\"/, "\""); print }' "$root/maia-setup" \
+        | grep -v -x -F -f "$root/tests/env-comments.txt") || true
+    if [ -z "$unknown" ]; then ok "every comment it writes is in tests/env-comments.txt"; else fail "add to tests/env-comments.txt: $unknown"; fi
+    host=$(new_host keeps-comments)
+    { sed -e 's/\$compose_cmd/docker compose/' -e 's|\$(get MAIA_DIR)|/opt/maia|' "$root/tests/env-comments.txt"
+      echo "# mine"; echo COMPOSE_PROFILES=web; } >"$host/.env"
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" MAIA_DB_HOST=db.example.com MAIA_DB_PASSWORD=x \
+        MAIA_SMTP_HOST=smtp.example.com MAIA_AUTH_METHOD=internal >"$host/out" 2>&1 || tail -n 4 "$host/out"
+    if [ "$(grep -B 1 '^COMPOSE_PROFILES' "$host/.env" | tr '\n' '|')" = "# mine|COMPOSE_PROFILES=web|" ] \
+            && [ "$(grep -c '^# --- Mail filter' "$host/.env")" = 0 ] && ! grep -q '^# --- Other' "$host/.env"; then
+        ok "its own comments, in every wording it has had, do not pile up as yours"
+    else
+        fail "comments taken for yours: $(grep -B 80 '^COMPOSE_PROFILES' "$host/.env"; sed -n '/^# --- Other/,$p' "$host/.env")"
+    fi
 
     note "[${shell[*]}] answers that cannot be used"
     host=$(new_host bad)
@@ -1725,7 +1928,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     # asked again after a wrong one.
     host=$(new_host join-plain)
     if printf '%s\n' 3 "" "" db.example.net "" "" dbpw "not the passphrase" "correct horse battery" mx2.example.net \
-            "" "" "" "" "" "" 192.0.2.2 "" "" "" \
+            "" "" "" "" "" "" 192.0.2.2 "" "" "" "" \
             | DOCKER_LOG="$host/log" setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 \
             && grep -q 'How this host begins' "$host/out" && grep -q 'The passphrase does not open it' "$host/out" \
             && grep -q '\[example.net\]' "$host/out" && [ -f "$host/opt/keys/maia-share.conf" ]; then
@@ -1769,7 +1972,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     # As plain text: nothing shared in the database, so the file is read.
     host=$(new_host join-file-plain)
     if printf '%s\n' 3 "" "" db.example.net "" "" dbpw "correct horse battery" 2 "$work/no-such.maia" "$work/site.maia" mx2.example.net \
-            "" "" "" "" "" "" 192.0.2.2 "" "" "" \
+            "" "" "" "" "" "" 192.0.2.2 "" "" "" "" \
             | SHARE_STATE=none setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1 \
             && grep -q 'Nothing is shared yet' "$host/out" && grep -q 'There is no file' "$host/out" \
             && grep -q "Reading $work/site.maia" "$host/out" && [ -f "$host/opt/keys/maia-share.conf" ] \

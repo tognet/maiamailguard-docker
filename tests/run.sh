@@ -4088,7 +4088,8 @@ if [ "$scan_up" = 1 ]; then
         "$SCAN_IMAGE" >/dev/null
 
     # The mail server is given a certificate (the test mail server's will do),
-    # so it offers STARTTLS.
+    # so it offers STARTTLS. The first of its two filters is not there, as one
+    # whose container is stopped: everything below goes to the second.
     # A setting of the administrator's own, applied last: here it keeps the test
     # from depending on DNS outside the test network.
     mx_local=$(mktemp)
@@ -4097,7 +4098,7 @@ if [ "$scan_up" = 1 ]; then
     docker run -d --name "$mx" --network "$net" --ip "$mx_ip" \
         -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
         -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_MAIL_DOMAIN=example.com \
-        -e MAIA_SCAN_HOST="$scan2_ip" -e MAIA_MX_TRUSTED="$scan2_ip" \
+        -e MAIA_SCAN_HOST="no-such-filter $scan2" -e MAIA_MX_TRUSTED="$scan2_ip" \
         -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
         -e MAIA_MESSAGE_SIZE_LIMIT=1M \
         -v "$mx_local:/etc/maia/postfix-main.local.cf:ro" \
@@ -4127,9 +4128,18 @@ if [ "$scan_up" = 1 ]; then
         expect 250 "a clean message for a known recipient is accepted, over STARTTLS" \
             --to "$admin" --subject "Maia MX clean test" --starttls --retries 10
         if wait_until 90 arrived "Maia MX clean test" plain; then
-            ok "it went through the filter and reached the final mail server"
+            ok "it went through the second filter, as the first is not there, and reached the final mail server"
         else
             fail "the clean message did not reach the final mail server"
+        fi
+        mx_check=$(docker exec "$mx" maia-mx-check 2>&1) || true
+        if grep -q "^warn filter 1 of 2 does not answer at no-such-filter:10024" <<<"$mx_check" \
+                && grep -q "^ok filter 2 of 2 answers at $scan2:10024" <<<"$mx_check" \
+                && grep -q "^ok mail that comes in goes to the filter, \[no-such-filter\]:10024; when that cannot take it, to \[$scan2\]:10024" <<<"$mx_check" \
+                && ! grep -q "could not hand filtered mail back" <<<"$mx_check"; then
+            ok "maia-setup --check asks both filters, and finds that the second may hand mail back"
+        else
+            fail "maia-mx-check with two filters: $(grep -i filter <<<"$mx_check")"
         fi
 
         expect 550 "a recipient the final mail server does not know is refused at once" \
@@ -4219,6 +4229,28 @@ if [ "$scan_up" = 1 ]; then
             fail "the filter took mail from a host that is not its mail server"
         else
             ok "the filter refuses a host that is not its mail server"
+        fi
+
+        # With no filter left, mail waits. Docker's name for the second one
+        # goes when its container stops, which Postfix by itself takes for an
+        # error for good, and returns the message to its sender.
+        mx_bounces() { docker logs "$mx" 2>&1 | grep -c -E 'status=bounced|sender non-delivery'; }
+        bounces=$(mx_bounces) || true
+        docker stop --time 30 "$scan2" >/dev/null
+        expect 250 "with every filter stopped, mail is still accepted" \
+            --to "$admin" --subject "Maia MX waiting test" --retries 10
+        mx_waits() { grep -q 'mail waits in the queue because no filter took it: 1 of 1' <<<"$(docker exec "$mx" maia-mx-check 2>&1)"; }
+        if wait_until 60 mx_waits && [ "$(mx_bounces)" = "$bounces" ]; then
+            ok "it waits in the queue, and nothing goes back to the sender"
+        else
+            docker exec "$mx" postqueue -p || true
+            fail "the message without a filter: $(docker logs "$mx" 2>&1 | grep -e 'postfix/maia' -e 'postfix/lmtp' -e bounce | tail -n 5)"
+        fi
+        docker start "$scan2" >/dev/null
+        if wait_for_scan "$scan2" && docker exec "$mx" postqueue -f && wait_until 90 arrived "Maia MX waiting test" plain; then
+            ok "once a filter is back, it is filtered and delivered"
+        else
+            fail "the message that waited did not arrive: $(docker exec "$mx" postqueue -p 2>&1 | tail -n 5)"
         fi
 
         mx_log=$(docker logs "$mx" 2>&1)

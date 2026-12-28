@@ -202,6 +202,58 @@ setup_host "$dir" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWOR
     || fail "maia-setup for a mail host"
 check_services "$dir" "maia-setup, a mail server and filter of several," "maia-mx maia-scan"
 
+# maia-setup reads .env as Docker Compose does, and what it writes means the
+# same: every setting has the value it had, however its line was written.
+dir=$(make_host check-same)
+mkdir -p "$dir/opt-maia"
+cat >"$dir/opt-maia/.env" <<'ENV'
+# Written by maia-setup.
+COMPOSE_PROFILES=web,cron
+MAIA_DB_TYPE=pgsql
+export MAIA_DB_HOST=sql1.example.com
+MAIA_DB_NAME: maiadb
+MAIA_DB_USER = "maia"
+MAIA_DB_PASSWORD=pa$$word#1 # as on sql1
+MAIA_MAIL_DOMAIN=example.com
+MAIA_BASE_URL="https://mailcp.${MAIA_MAIL_DOMAIN}"
+MAIA_URL_PATH=/
+MAIA_AUTH_METHOD=imap
+MAIA_IMAP_HOST=ssl://imap.${NOT_SET:-example.org}
+MAIA_ADDRESS_REWRITING_TYPE=4
+MAIA_SMTP_HOST=smtp.example.com
+MAIA_SMTP_SECURITY=ssl
+MAIA_SMTP_PORT=4650
+MY_NAME=joe
+MAIA_SMTP_USER="${MY_NAME}\$x"
+MAIA_SMTP_PASSWORD="it's \"5\" \\ and $$6"
+MAIA_ADMIN_EMAIL='postmaster@example.com'
+MAIA_WEB_HTTPS_LISTEN=127.0.0.1:7443
+TZ=Europe/Berlin
+MY_LINES="one
+two"
+MY-OWN.x=3
+ENV
+ln -s "$dir/opt-maia/.env" "$dir/.env"
+values() { compose "$dir" config --environment 2>&1 | grep -e '^MAIA_' -e '^MY' -e '^two' -e '^TZ=' | grep -v '^MAIA_DIR=' | LC_ALL=C sort; }
+before=$(values)
+# Once as it is, and once with every line written anew: an answer that comes
+# from the command line does not keep its old line.
+setup_host "$dir" --database-in-use >/dev/null 2>&1 || fail "maia-setup over an .env written by hand"
+after=$(values)
+if grep -q '^MAIA_DB_PASSWORD=pa$word#1$' <<<"$before" && [ "$before" = "$after" ]; then
+    ok "Docker Compose reads the same from .env after maia-setup as before it"
+else
+    fail "what Docker Compose reads from .env has changed: $(diff <(echo "$before") <(echo "$after"))"
+fi
+setup_host "$dir" --database-in-use 'MAIA_DB_PASSWORD=pa$word#1' MAIA_BASE_URL=https://mailcp.example.com MAIA_IMAP_HOST=ssl://imap.example.org \
+    'MAIA_SMTP_USER=joe$x' "MAIA_SMTP_PASSWORD=it's \"5\" \\ and \$6" >/dev/null 2>&1 || fail "maia-setup with the same values given anew"
+after=$(values)
+if [ "$before" = "$after" ]; then
+    ok "and the same again from the lines maia-setup writes itself, \$, quotes and backslash included"
+else
+    fail "maia-setup's own lines read differently: $(diff <(echo "$before") <(echo "$after"))"
+fi
+
 # Resolvers of your own: maia-setup's compose.dns.yaml, named in COMPOSE_FILE
 # by its full path, gives both containers the same "dns:" list.
 dir=$(make_host check-dns)
