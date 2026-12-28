@@ -67,7 +67,7 @@ if (defined $yours && $yours =~ /^\s*[^#\s]/m) {
             line('do', 'see how it is spelled, or take the line out');
         } elsif ($made{$n}) {
             my $what = $env_name{$n};
-            line('warn', "$name sets $sigil$n, " . ($what ? "so $what in .env does not count" : 'which the image sets itself'));
+            line('warn', "$name sets $sigil$n, " . ($what ? "so $what in .env " . ($what =~ / and / ? 'do' : 'does') . ' not count' : 'which the image sets itself'));
             line('do', $what ? 'one place is enough: take it out of the file, unless you mean it'
                              : 'take it out, unless you know that this container needs it');
         }

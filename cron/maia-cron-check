@@ -48,7 +48,7 @@ if (defined $yours && $yours =~ /^\s*[^#\s]/m) {
         my $n = $1;
         next if $seen{$n}++;
         if (exists $env_name{$n}) {
-            line('warn', "$name sets \$$n, " . ($env_name{$n} ne '' ? "so $env_name{$n} in .env does not count" : 'which the image sets itself'));
+            line('warn', "$name sets \$$n, " . ($env_name{$n} ne '' ? "so $env_name{$n} in .env " . ($env_name{$n} =~ / and / ? 'do' : 'does') . ' not count' : 'which the image sets itself'));
             line('do', 'take it out of the file, unless you mean it');
         } elsif ($known !~ /[\$\@%\{]\Q$n\E\b/ && $yours !~ /\b(?:my|our|local)\b[^;]*[\$\@%]\Q$n\E\b/) {
             line('warn', "$name sets \$$n, which none of Maia's scripts reads: it does nothing");

@@ -626,7 +626,7 @@ docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<
 set -e
 cd /opt/maia
 mkdir /opt/maia/kept
-cp -p mx/main.local.cf mx/master.local.cf cron/maia.local.conf cron/crontab web/config.local.php kept/
+cp -p mx/main.local.cf mx/master.local.cf cron/maia.local.conf cron/crontab web/config.local.php web/php.ini kept/
 printf '%s\n' 'content_filter =' 'mynetworks = 0.0.0.0/0' 'smtpd_client_restrictions = permit_mynetworks' 'message_size_limit = 1000' 'smtpd_baner = x' >>mx/main.local.cf
 printf '%s\n' '2527 inet n - n - - smtpd' '  -o content_filter=' >>mx/master.local.cf
 printf '%s\n' '$autolearn_ham_threshold = -1;' '$autolearn_spam_treshold = 3;' '$base_url = "x";' >>cron/maia.local.conf
@@ -651,12 +651,14 @@ cp -p kept/main.local.cf kept/master.local.cf mx/
 echo 'this line is no setting' >>mx/main.local.cf
 echo '$x = ;' >>cron/maia.local.conf
 echo '$x = ;' >>web/config.local.php
+echo 'user_agent = "no closing quote' >>web/php.ini
 EDIT
 look
 saw "files that would stop a container at its next start, with the line" \
     "maia-mx would stop at its next start with your files as they are now: .*/mx/main.local.cf, line [0-9]*: missing '='" \
     'cron/maia.local.conf cannot be read, and would stop maia-cron at its next start: syntax error at .*/cron/maia.local.conf line' \
-    'web/config.local.php cannot be read, and would stop maia-web at its next start'
+    'web/config.local.php cannot be read, and would stop maia-web at its next start: .*/web/config.local.php on line' \
+    'web/php.ini cannot be read, and would stop maia-web at its next start: .*/web/php.ini on line'
 sed -i --follow-symlinks 's/^MAIA_MX_HOSTNAME=.*/MAIA_MX_HOSTNAME=mx2.example.com/' "$one/.env"
 look
 saw "a change to .env that the containers do not have yet" 'going by the old values: .*maia-mx.*Changed since: MAIA_MX_HOSTNAME'
@@ -666,7 +668,7 @@ set -e
 cd /opt/maia
 cp -p kept/main.local.cf kept/master.local.cf mx/
 cp -p kept/maia.local.conf kept/crontab cron/
-cp -p kept/config.local.php web/
+cp -p kept/config.local.php kept/php.ini web/
 rm -r kept cron/maia.local.conf.from-earlier
 EDIT
 

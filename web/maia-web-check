@@ -26,7 +26,7 @@ config=$(maia_local web config.local.php config.local.php)
 if [ -n "$config" ] && grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]*$' "$config"; then
     name=$(maia_host_path "$config")
     if ! php -l "$config" >"$work/said" 2>&1; then
-        line bad "$name cannot be read, and would stop maia-web at its next start: $(grep -i error "$work/said" | head -n 1)"
+        line bad "$name cannot be read, and would stop maia-web at its next start: $(grep -i -m 1 error "$work/said" | sed "s|$config|$name|")"
         helps "correct that line; maia-web keeps running with what it started with until then"
     else
         if cmp -s "$config" /var/lib/maia/config.local.php; then
@@ -43,6 +43,7 @@ if [ -n "$config" ] && grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]
         while IFS= read -r setting; do
             whose=""
             case "$setting" in
+                GLOBALS) continue ;;
                 maia_sql_dsn | maia_dbuser | maia_dbuser_pass) whose="MAIA_DB_HOST and the other MAIA_DB_ settings" ;;
                 auth_method) whose=MAIA_AUTH_METHOD ;;
                 address_rewriting_type) whose=MAIA_ADDRESS_REWRITING_TYPE ;;
@@ -60,7 +61,8 @@ if [ -n "$config" ] && grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]
                 first=${whose%% *}
                 eval "in_env=\${$first:-}"
                 [ -n "$in_env" ] || continue
-                line warn "$name sets \$$setting, so $whose in .env does not count"
+                case "$whose" in *" and "*) does=do ;; *) does=does ;; esac
+                line warn "$name sets \$$setting, so $whose in .env $does not count"
                 helps "take it out of the file, unless you mean it"
             elif ! grep -r -q -w -F --include='*.php' --include=config.php.dist --exclude=config.local.php -e "\$$setting" "$root" 2>/dev/null \
                     && ! grep -q -w -F -e "GLOBALS['$setting']" -r --include='*.php' "$root" 2>/dev/null \
@@ -77,8 +79,8 @@ ini=$(maia_local web php.ini php.ini)
 if [ -n "$ini" ] && maia_has_settings "$ini"; then
     name=$(maia_host_path "$ini")
     # shellcheck disable=SC2016 # PHP's variable
-    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_RAW) === false ? 1 : 0);' "$ini" >/dev/null 2>"$work/said"; then
-        line bad "$name cannot be read, and would stop maia-web at its next start: $(head -n 1 "$work/said")"
+    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_NORMAL) === false ? 1 : 0);' "$ini" >"$work/said" 2>&1; then
+        line bad "$name cannot be read, and would stop maia-web at its next start: $(grep -m 1 . "$work/said" | sed "s|$ini|$name|")"
         helps "correct that line; maia-web keeps running with what it started with until then"
     elif ! cmp -s "$ini" /etc/php/maia-local.ini; then
         line warn "$name has changed since maia-web started, which goes by the old one"
@@ -133,10 +135,12 @@ fi
 for path in $(maia-web-paths list 2>/dev/null); do
     [ "$path" = / ] && path=""
     # shellcheck disable=SC2016 # PHP's variables
-    said=$(php -r '
+    said=$(php -d display_errors=0 -r '
         $c = stream_context_create(["http" => ["ignore_errors" => true, "timeout" => 30]]);
         $p = @file_get_contents($argv[1], false, $c);
-        $s = isset($http_response_header[0]) ? $http_response_header[0] : "no answer";
+        // (the headers of the last redirect are the ones that count)
+        $s = "no answer";
+        foreach (http_get_last_response_headers() ?? [] as $h) if (strncmp($h, "HTTP/", 5) === 0) $s = $h;
         if ($p !== false && preg_match("/ 200 /", $s) && preg_match("/id=\"loginform\"|action=\"xlogin\\.php\"|name=\"pwd\"/", $p)) {
             echo preg_match("~<b>(Warning|Notice|Deprecated|Fatal error)</b>:\s*(.{1,200})~s", $p, $m) ? "php " . $m[1] . ": " . strip_tags($m[2]) : "ok";
         } else {
