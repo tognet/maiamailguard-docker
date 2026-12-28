@@ -15,6 +15,8 @@
 #                                      whiptail on Linux when installed
 #   ./maia-setup --plain               ask as plain text
 #   ./maia-setup --yes NAME=value ...  ask nothing; answers on the command line
+#   ./maia-setup --check               look over the Maia on this host: what is
+#                                      right, what is not, and what helps
 #
 # Every answer is a setting from .env.example and can be given as NAME=value;
 # a question whose answer is given is not asked. When .env exists already, it
@@ -76,6 +78,14 @@
 # asked for anew (--passphrase-file FILE). --sync --from-file FILE takes a
 # newer file of maia-setup --share --to instead.
 #
+# --check looks over the Maia on this host and changes nothing: .env, your
+# files in MAIA_DIR, the containers and their images, the database, the mail
+# server's settings and the way mail takes, the filter's settings and your
+# SpamAssassin files, the maintenance jobs, the web interface, and the room on
+# the disks. It says what is right, what is not, and what helps, and ends with
+# 0 when all is well, 1 with a warning, 2 with a problem, and 3 when there was
+# nothing to check (setup/check.sh).
+#
 # Run as root, it also offers to prepare the host, if that is not done yet:
 # on Linux Docker with its Compose plugin (linux/host-setup.sh), on FreeBSD
 # Podman (freebsd/host-setup.sh). It offers to do it, after .env is written;
@@ -124,6 +134,7 @@
 #                    changes: you have one of your own
 #   --no-db-check    do not look at a database in use before starting
 #   --from DIR       an earlier installation's files (see above)
+#   --check          look over the Maia on this host (see above)
 #   --join           join a Maia of these containers that already works
 #   --share          on the host that runs maia-cron: share its settings with
 #                    the hosts that join (see above)
@@ -162,6 +173,31 @@ cli()     { eval "printf '%s' \"\${c_$1-}\""; }
 has_cli() { eval "[ \"\${c_$1+x}\" = x ]"; }
 old()     { eval "printf '%s' \"\${o_$1-}\""; }
 has_old() { eval "[ \"\${o_$1+x}\" = x ]"; }
+
+# This host's memory in megabytes. (MAIA_SETUP_HOST_MEMORY_MB stands in for
+# it in the tests.)
+host_memory_mb() {
+    if [ -n "${MAIA_SETUP_HOST_MEMORY_MB:-}" ]; then
+        printf '%s' "$MAIA_SETUP_HOST_MEMORY_MB"
+    elif [ -r /proc/meminfo ]; then
+        awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+    elif _bytes=$(sysctl -n hw.physmem 2>/dev/null) && [ -n "$_bytes" ]; then
+        echo $((_bytes / 1048576))
+    fi
+}
+# memory_mb VALUE: 4G, 2800M and the like, in megabytes.
+memory_mb() {
+    _value=${1%[Bb]}
+    _number=${_value%[KkMmGg]}
+    case "$_value" in
+        *[Kk]) echo $((_number / 1024)) ;;
+        *[Mm]) echo "$_number" ;;
+        *[Gg]) echo $((_number * 1024)) ;;
+        *) echo $((_number / 1048576)) ;;
+    esac
+}
+# as_gb MEGABYTES: "7.8 GB"
+as_gb() { awk -v mb="$1" 'BEGIN { printf "%.1f GB", mb / 1024 }'; }
 
 # The settings this tool writes itself. Any other line of .env is yours and is
 # carried over as it is.
@@ -706,7 +742,7 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_own_backup=0 want_db_check=1
-from_dir="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
+from_dir="" want_check=0 want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -740,6 +776,7 @@ while [ "$#" -gt 0 ]; do
             from_dir=$2
             shift ;;
         --from=*) from_dir=${1#--from=} ;;
+        --check) want_check=1 want_yes=1 want_host=no ;;
         --join) want_join=1 ;;
         --share) want_share=1 ;;
         --sync) want_sync=1 ;;
@@ -789,6 +826,9 @@ fi
 if [ "$want_share" = 1 ]; then
     [ "$want_join" = 1 ] || [ -n "$from_dir" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
     [ "$want_print" = 1 ] && die "--share writes the passphrase and publishes; it has no --print"
+fi
+if [ "$want_check" = 1 ]; then
+    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$from_dir$cli_names" ] || die "--check does only that: run it by itself, or with --dir"
 fi
 if [ "$want_sync" = 1 ]; then
     [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$from_dir" ] && die "--sync does only that: run it by itself, on a host that joined"
@@ -986,7 +1026,7 @@ with a link to that file in this checkout, where Docker Compose looks for it.
 
 Nothing is written before the last question."
     fi
-elif [ "$state" = found ]; then
+elif [ "$state" = found ] && [ "$want_check" = 0 ]; then
     say "maia-setup: this checkout has no .env; using your earlier answers in $env_file"
 fi
 
@@ -995,7 +1035,9 @@ fi
 # nothing is moved.
 other_file=""      # the .env that was not chosen; kept as a backup
 if [ "$state" = both ]; then
-    if [ "$mode" = none ]; then
+    if [ "$want_check" = 1 ]; then
+        :
+    elif [ "$mode" = none ]; then
         say "maia-setup: there are two different .env files:"
         say "              $env_link    (Docker Compose reads this one)"
         say "              $home_file"
@@ -1026,6 +1068,14 @@ if [ "$had_env" = 1 ]; then
     is_loose "$env_file" && was_loose=1
     read_env "$env_file"
 fi
+if [ "$freebsd" = 1 ]; then engine_cmd=podman; else engine_cmd=docker; fi
+# --check: looks, says what it finds, and ends.
+if [ "$want_check" = 1 ]; then
+    [ -f "$self_dir/setup/check.sh" ] || die "--check: there is no $self_dir/setup/check.sh"
+    # shellcheck source=setup/check.sh
+    . "$self_dir/setup/check.sh"
+    exit
+fi
 # Settings named on the command line that this tool does not ask about are
 # written as they are.
 for _name in $cli_names; do
@@ -1041,7 +1091,6 @@ done
 # The host that runs maia-cron shares; the others join. What they share is
 # in Maia's database, encrypted under a passphrase that each of them keeps in
 # MAIA_DIR/keys/maia-share.conf (maia-share in the images seals and opens it).
-if [ "$freebsd" = 1 ]; then engine_cmd=podman; else engine_cmd=docker; fi
 tab=$(printf '\t')
 share_dir=$(old MAIA_DIR)
 has_cli MAIA_DIR && share_dir=$(cli MAIA_DIR)
@@ -2526,28 +2575,6 @@ fi
 reserve_mb=1500
 per_process_mb=300
 
-# This host's memory in megabytes. (MAIA_SETUP_HOST_MEMORY_MB stands in for
-# it in the tests.)
-host_memory_mb() {
-    if [ -n "${MAIA_SETUP_HOST_MEMORY_MB:-}" ]; then
-        printf '%s' "$MAIA_SETUP_HOST_MEMORY_MB"
-    elif [ -r /proc/meminfo ]; then
-        awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
-    elif _bytes=$(sysctl -n hw.physmem 2>/dev/null) && [ -n "$_bytes" ]; then
-        echo $((_bytes / 1048576))
-    fi
-}
-# memory_mb VALUE: 4G, 2800M and the like, in megabytes.
-memory_mb() {
-    _value=${1%[Bb]}
-    _number=${_value%[KkMmGg]}
-    case "$_value" in
-        *[Kk]) echo $((_number / 1024)) ;;
-        *[Mm]) echo "$_number" ;;
-        *[Gg]) echo $((_number * 1024)) ;;
-        *) echo $((_number / 1048576)) ;;
-    esac
-}
 # processes_for MEGABYTES: the number of messages at a time for that ceiling.
 processes_for() {
     _count=$((($1 - reserve_mb) / per_process_mb))
@@ -2555,8 +2582,6 @@ processes_for() {
     [ "$_count" -gt 15 ] && _count=15
     echo "$_count"
 }
-# as_gb MEGABYTES: "7.8 GB"
-as_gb() { awk -v mb="$1" 'BEGIN { printf "%.1f GB", mb / 1024 }'; }
 
 if here scan; then
     host_mb=$(host_memory_mb)

@@ -444,6 +444,26 @@ under, and on request backs the database up, upgrades the layout
 filter's image has it too, for a host without this container. See
 [Moving an existing Maia in](README.md#moving-an-existing-maia-in).
 
+## Looking it over: maia-setup --check
+
+`./maia-setup --check` says what is right and what is not on a host, and
+changes nothing. It has two halves:
+
+- **What the host knows** (`setup/check.sh`): `.env`, your folder, the
+  containers and their images, the disks.
+- **What takes a container's own tools** is asked of the containers.
+  `maia-mx-check` has Postfix read your files as they are now, in a copy;
+  `maia-scan-check` has SpamAssassin do so, and Perl; `maia-cron-check` and
+  `maia-web-check` look at the maintenance jobs and the web interface, and
+  `maia-db-check --check` at the database. A container goes by what it read
+  at its start, which they compare with your files as they are now: an edit
+  that waits for a restart shows.
+
+The programs print lines of a word (`ok`, `warn`, `bad`, `note`, or `do` for
+what helps) and a text; the host's half puts them together. An image without
+its program is an older one, and is named as that.
+[Logs and health](README.md#logs-and-health)
+
 ## The web interface: maia-web
 
 Apache and PHP (8.6 on Linux, 8.5 on FreeBSD), with two doors to the same

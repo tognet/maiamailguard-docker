@@ -496,6 +496,42 @@ else
     echo "$created" | tail -n 10
 fi
 
+# --- maia-setup --check ------------------------------------------------------------
+# On this host as it is: no filter, and a mail server to deliver to that does
+# not exist, so those two are problems. The checkout's folders are linked in,
+# as a host has them beside compose.yaml.
+for f in common cron database mx perl web Dockerfile Containerfile.freebsd; do ln -s "$root/$f" "$one/$f"; done
+chmod 0600 "$one/.env"
+# look: runs it; its report without its line breaks is in $looked, its status in $look_status.
+look() {
+    look_status=0
+    looked=$("$root/maia-setup" --check --dir "$one" 2>&1 </dev/null) || look_status=$?
+    looked_at=$looked
+    looked=$(sed 's/^ *//' <<<"$looked" | tr -s ' \n' ' ')
+}
+# saw TEXT PATTERN...: the report has each of them (one that begins with !: not).
+saw() {
+    local text=$1 pattern
+    shift
+    for pattern in "$@"; do
+        case "$pattern" in
+            !*) if grep -q -e "${pattern#!}" <<<"$looked"; then fail "$text: the report has '${pattern#!}'"; sed 's/^/     /' <<<"$looked_at"; return; fi ;;
+            *) if ! grep -q -e "$pattern" <<<"$looked"; then fail "$text: the report lacks '$pattern'"; sed 's/^/     /' <<<"$looked_at"; return; fi ;;
+        esac
+    done
+    ok "$text"
+}
+look
+if [ "$look_status" = 2 ]; then ok "maia-setup --check ends with 2 where something does not work"; else fail "maia-setup --check ended with $look_status"; fi
+saw "it finds the containers, the database, the login page and the schedule as they should be" \
+    'maia-database runs and is healthy' 'maia-web runs and is healthy' 'ok maia-cron runs' 'it answers: MariaDB' 'its layout is this version' \
+    'the login page answers at /maia' "the schedule has all of Maia's jobs, and is in use as it is now" "the mail templates are Maia's current ones" \
+    'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
+saw "it says that the filter and the mail server to deliver to do not answer" \
+    'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
+saw "and nothing that is not so: these images are of this checkout, and were started with this .env" \
+    '!going by the old values' '!built before the last change' '!another Maia source' '!older than this check' '!could not be checked' '!has changed since' '!have changed since'
+
 # Now the files are edited, one is deleted, and the containers restarted. The
 # folder is root's, so a container does the editing.
 docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "editing the files"
@@ -511,6 +547,10 @@ echo 'required_score 4.2' >>spamassassin/local.cf
 echo 'smtpd_banner = $myhostname ESMTP maia-test-marker' >>mx/main.local.cf
 echo '2526 inet n - n - - smtpd' >>mx/master.local.cf
 EDIT
+look
+saw "before the restart, --check says which of your files the containers have not read yet" \
+    'your files have changed since maia-mx started' 'cron/maia.local.conf has changed since maia-cron started' 'cron/crontab has changed since maia-cron started' \
+    'web/config.local.php has changed since maia-web started' 'web/php.ini has changed since maia-web started' 'mail templates have changed since maia-web started, which goes by the old ones: digest.tpl'
 if compose "$one" restart maia-web maia-cron maia-mx >/dev/null 2>&1 && wait_until 60 web_answers; then
     ok "the containers restart with the edited files"
 else
@@ -576,6 +616,59 @@ if grep -q smtpd <<<"$(in_container maia-mx postconf -M 2526/inet || true)"; the
 else
     fail "the entry from mx/master.local.cf is not in master.cf"
 fi
+
+# --check on files with mistakes in them, which the containers have not read:
+# what each would do, told before it does. (As they are now, they are in use.)
+look
+saw "after it, they are in use as they are, and a template of yours is named" '!changed since' 'web/config.local.php is in use as it is now' \
+    'cron/maia.local.conf is in use as it is now' 'mx/main.local.cf is in use as it is now' 'mail templates of yours, which an update leaves as they are: digest.tpl'
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "putting mistakes into the files"
+set -e
+cd /opt/maia
+mkdir /opt/maia/kept
+cp -p mx/main.local.cf mx/master.local.cf cron/maia.local.conf cron/crontab web/config.local.php kept/
+printf '%s\n' 'content_filter =' 'mynetworks = 0.0.0.0/0' 'smtpd_client_restrictions = permit_mynetworks' 'message_size_limit = 1000' 'smtpd_baner = x' >>mx/main.local.cf
+printf '%s\n' '2527 inet n - n - - smtpd' '  -o content_filter=' >>mx/master.local.cf
+printf '%s\n' '$autolearn_ham_threshold = -1;' '$autolearn_spam_treshold = 3;' '$base_url = "x";' >>cron/maia.local.conf
+grep -v expire-quarantine-cache cron/crontab >cron/new; echo '1 1 * * * maia-cron-run no-such-script.pl' >>cron/new; cat cron/new >cron/crontab; rm cron/new
+printf '%s\n' '$auth_method = "internal";' '$auth_ldap_srver = "x";' >>web/config.local.php
+echo 'x' >cron/maia.local.conf.from-earlier
+EDIT
+look
+saw "settings of yours that let mail past the filter, or anyone send through this host" \
+    'content_filter is empty: mail goes on without being filtered' 'mynetworks has 0.0.0.0/0 in it' 'mail that comes in at port 2527 goes past the filter' \
+    'Postfix has no setting smtpd_baner' 'sets message_size_limit, so MAIA_MESSAGE_SIZE_LIMIT in .env does not count'
+saw "a threshold for learning that Bayes reaches alone, a misspelled one, and one that .env has" \
+    '$autolearn_ham_threshold is -1, and BAYES_00 alone scores -1.9' 'sets $autolearn_spam_treshold, which none of Maia.s scripts reads' 'sets $base_url, so MAIA_BASE_URL in .env does not count'
+saw "a schedule without one of the jobs, and with a script that is not there" \
+    'lacks jobs that the stock schedule has: expire-quarantine-cache.pl' 'runs what is not there: no-such-script.pl'
+saw "settings of the web interface that nothing reads, or that .env has" \
+    'sets $auth_ldap_srver, which nothing in Maia reads' 'sets $auth_method, so MAIA_AUTH_METHOD in .env does not count' 'wait beside your own files, to be merged'
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "making the files unreadable"
+set -e
+cd /opt/maia
+cp -p kept/main.local.cf kept/master.local.cf mx/
+echo 'this line is no setting' >>mx/main.local.cf
+echo '$x = ;' >>cron/maia.local.conf
+echo '$x = ;' >>web/config.local.php
+EDIT
+look
+saw "files that would stop a container at its next start, with the line" \
+    "maia-mx would stop at its next start with your files as they are now: .*/mx/main.local.cf, line [0-9]*: missing '='" \
+    'cron/maia.local.conf cannot be read, and would stop maia-cron at its next start: syntax error at .*/cron/maia.local.conf line' \
+    'web/config.local.php cannot be read, and would stop maia-web at its next start'
+sed -i --follow-symlinks 's/^MAIA_MX_HOSTNAME=.*/MAIA_MX_HOSTNAME=mx2.example.com/' "$one/.env"
+look
+saw "a change to .env that the containers do not have yet" 'going by the old values: .*maia-mx.*Changed since: MAIA_MX_HOSTNAME'
+sed -i --follow-symlinks 's/^MAIA_MX_HOSTNAME=.*/MAIA_MX_HOSTNAME=mx.example.com/' "$one/.env"
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "putting the files back"
+set -e
+cd /opt/maia
+cp -p kept/main.local.cf kept/master.local.cf mx/
+cp -p kept/maia.local.conf kept/crontab cron/
+cp -p kept/config.local.php web/
+rm -r kept cron/maia.local.conf.from-earlier
+EDIT
 
 if compose "$one" exec -T maia-cron maia-cron-run stats-snapshot.pl; then
     ok "a maintenance script runs in maia-cron"
