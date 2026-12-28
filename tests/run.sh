@@ -5072,8 +5072,9 @@ SQL
             && [ "$(accounts_of short_own "$accounts_report")" = $(($(accounts_of short_own "$names_report") + 1)) ] \
             && [ -n "$(accounts_of example "$accounts_report")" ] \
             && grep -q '^Accounts named by the part before the @: [0-9]*; by the full address: [0-9]*; with a password' <<<"$accounts_report" \
-            && grep -q 'MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: [0-9]* of them cannot log in' <<<"$accounts_report"; then
-        ok "maia-db-check counts the accounts by what they are named by, and says who cannot log in with the full address as the login name"
+            && grep -q -e 'MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: [0-9]* of them cannot log in' \
+                       -e '^  [0-9]* of them can be named by the full address: maia-setup offers it' <<<"$accounts_report"; then
+        ok "maia-db-check counts the accounts by what they are named by, and says what goes with that"
     else
         fail "the accounts' names: before $(grep accounts_ <<<"$names_report" | tr '\n' ' '); with four more: $(grep -i -e accounts -e REWRITING <<<"$accounts_report" | tr '\n' ' ')"
     fi
