@@ -873,7 +873,8 @@ run_suite() {
         fail "different names: $(grep 'USER=' "$host/opt/.env"); $(tail -n 8 "$host/out")"
     fi
 
-    # What the accounts are named by, against the login name of IMAP logins.
+    # What the accounts are named by, against the login name of IMAP logins,
+    # with a Maia source from before a login by the full address found them.
     printf '%s\n' "report status=ok" "report version=PostgreSQL 16.4" "report size_mb=40" "report tables=all" "report layout=current" \
         "report accounts_short=57" "report accounts_full=3" "report accounts_short_own=4" "report accounts_full_own=0" \
         "report accounts_example=joe joe@example.com" "report bayes_user=maia" "report txrep_user=maia" "report bayes_sql=1" \
@@ -921,14 +922,15 @@ run_suite() {
 
     # Naming the accounts by their full address, where the image's Maia can.
     { cat "$work/report-short.txt"
-      printf '%s\n' "report names_short=61" "report names_migrate=59" "report names_kept=0" "report names_differ=bob: robert.jones@example.com" \
+      printf '%s\n' "report domains=5" "report names_short=61" "report names_migrate=59" "report names_kept=0" "report names_differ=bob: robert.jones@example.com" \
           "report names_cannot=ann: its address, ann@example.com, is the name of another account" "report names_cannot=old: it has no address of its own"
     } >"$work/report-names.txt"
     local rename_call="docker compose run --rm --no-deps -T -e MAIA_ADDRESS_REWRITING_TYPE=4 maia-cron maia-db-check --rename-accounts"
     if DB_REPORT=$work/report-names.txt dbsetup db-accounts-yes --yes --up --database-in-use "${imap[@]}" \
-            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ] && ! grep -q -e '--rename-accounts' "$host/calls" \
-            && grep -q 'accounts: 61 are named by the part before the @; --db-accounts rename names them by their full address' "$host/out"; then
-        ok "accounts that can be renamed: --yes leaves them, and names the option"
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] && ! grep -q -e '--rename-accounts' "$host/calls" \
+            && grep -q 'accounts: 61 are named by the part before the @, and logins by the full address find them; --db-accounts rename names them by it' "$host/out" \
+            && ! grep -q 'logins:' "$host/out"; then
+        ok "accounts that can be renamed: --yes leaves them and the login name, and names the option"
     else
         fail "--yes with accounts that can be renamed: $(calls); $(grep -e logins: -e accounts: "$host/out")"
     fi
@@ -959,14 +961,26 @@ run_suite() {
     else
         fail "renaming with an internal path: $(grep -e LOGIN -e REWRITING -e INSTANCE "$host/opt/.env" | tr '\n' ' ')"
     fi
-    # As plain text, for an installation that goes by the short names: Enter
-    # keeps them; the list, and then the renaming.
+    # As plain text. Where logins go by the full address already, nothing
+    # changes for the people: Enter renames.
+    if dbsetup db-accounts-full --yes --no-up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=4 \
+            && : >"$host/log" && { yes "" 2>/dev/null | head -n 30; true; } | DB_REPORT=$work/report-names.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
+                "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
+            && tr -s ' \n' ' ' <"$host/out" | grep -q 'Logins by the full address find them all the same' && grep -q -e '--rename-accounts' "$host/log" \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+        ok "asked where logins go by the full address, Enter names the accounts by it"
+    else
+        fail "the question with logins by the full address: $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
+    fi
+    # For an installation that goes by the short names: Enter keeps them; the
+    # list, and then the renaming.
     if dbsetup db-accounts-ask --yes --no-up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 \
             && : >"$host/log" && { yes "" 2>/dev/null | head -n 30; true; } | DB_REPORT=$work/report-names.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
                 "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
             && grep -q '^The names of the accounts$' "$host/out" && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ] \
+            && tr -s ' \n' ' ' <"$host/out" | grep -q 'one password is good for the same name in each of the 5 domains' \
             && ! grep -q -e '--rename-accounts' "$host/log"; then
-        ok "asked where the short names fit, Enter keeps them"
+        ok "asked where logins go by the short names, it says what comes of that, and Enter keeps them"
     else
         fail "the question with short names that fit: $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
     fi
