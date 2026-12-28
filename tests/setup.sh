@@ -393,9 +393,9 @@ run_suite() {
     else
         fail "the memory questions on a small host:"; tail -n 30 <<<"$out"
     fi
-    # Run again on a host that was given more memory: .env's answers stay in
-    # the fields, the questions say what is proposed now, and a new ceiling
-    # brings its own number of messages.
+    # Run again on a host that was given more memory: the field has the new
+    # proposal, unless the ceiling was typed in a form of its own, and a new
+    # ceiling brings its own number of messages.
     host=$(new_host memory-again)
     # again MEGABYTES CEILING COUNT: "ceiling processes" in .env after those
     # two answers ("" for Enter); what was asked is in $work/memory-asked.
@@ -420,11 +420,17 @@ run_suite() {
     got=$(again 2900 "" "")
     check_again "run again on the same host, nothing changes" "2000M 2" 'Proposed is 70% of that: 2000M\. Written' "$got"
     got=$(again 7940 "" "")
-    check_again "with more memory, Enter keeps both, and the question says what is proposed" "2000M 2" \
-        'Proposed is 70% of that: 5500M\. It is 2000M so far, and stays that unless you change it here\.' "$got"
+    check_again "with more memory, Enter takes the new proposal and the number that goes with it" "5500M 13" \
+        'Proposed is 70% of that: 5500M\. It is 2000M so far\. Written.*\[5500M\]:.*Proposed for a ceiling of 5500M: 13\..*It is 2 so far\..*\[13\]:' "$got"
+    got=$(again 2900 "" "")
+    check_again "and with less memory again, the smaller one" "2000M 2" 'It is 5500M so far\..*\[2000M\]:' "$got"
+    got=$(again 2900 4G "")
+    check_again "a ceiling typed by hand is taken" "4G 8" 'Proposed for a ceiling of 4G: 8\.' "$got"
+    got=$(again 7940 "" "")
+    check_again "and stays in the field, whatever the memory" "4G 8" \
+        'It is 4G so far, and stays that unless you change it here\..*\[4G\]:' "$got"
     got=$(again 7940 5500M "")
-    check_again "a new ceiling offers the number that goes with it" "5500M 13" \
-        'Proposed for a ceiling of 5500M: 13\..*It is 2 so far\..*\[13\]:' "$got"
+    check_again "a new ceiling offers the number that goes with it" "5500M 13" 'It is 8 so far\..*\[13\]:' "$got"
     got=$(again 7940 "" 9)
     check_again "a number of your own is taken" "5500M 9" 'Proposed for a ceiling of 5500M: 13\.' "$got"
     got=$(again 7940 "" "")
