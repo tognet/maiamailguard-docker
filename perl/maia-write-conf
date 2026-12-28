@@ -20,6 +20,7 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
+use File::Temp ();
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
                   local_file host_path key_file_copy spamassassin_etc sa_learn sa_user_names);
 
@@ -34,6 +35,26 @@ my $bayes_file = "$sa_etc/10_maia_bayes.cf";
 my $txrep_file = "$sa_etc/10_maia_txrep.cf";
 my $pre_file   = "$sa_etc/maia.pre";
 my $dns_file   = "$sa_etc/10_maia_dns.cf";
+
+# perl_problem CODE NAME: what Perl has to say of settings it cannot read, by
+# their lines in the file NAME; nothing when it can. They are not run.
+sub perl_problem {
+    my ($code, $name) = @_;
+    $name =~ s/["\r\n]//g;
+    my $file = File::Temp->new();
+    print $file qq{# line 1 "$name"\n$code\n;\n1;\n};
+    close($file);
+    my $pid = open(my $said, '-|');
+    die "maia: cannot start perl: $!\n" unless defined $pid;
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec($^X, '-c', $file->filename) or exit 127;
+    }
+    my $text = do { local $/; <$said> } // '';
+    return undef if close($said);
+    $text =~ s/^.* had compilation errors\.\n//m;
+    return length $text ? $text : "maia: perl stopped at $name\n";
+}
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {
@@ -127,7 +148,14 @@ if (defined $local) {
     open(my $lf, '<', $local) or die "maia: cannot read $local: $!\n";
     my $extra = do { local $/; <$lf> };
     close($lf);
-    $conf .= "\n# --- from " . host_path($local) . " ---\n$extra\n";
+    # A mistake in it would stop every script of Maia's as it reads
+    # maia.conf, and nothing but the log would tell. So Perl reads it now.
+    if (defined(my $why = perl_problem($extra, host_path($local)))) {
+        print STDERR $why;
+        die 'maia: ' . host_path($local) . ' is not valid Perl (see above); this container is not started' . "\n";
+    }
+    # (The empty statement ends a last line of yours that has no semicolon.)
+    $conf .= "\n# --- from " . host_path($local) . " ---\n$extra\n;\n";
     # A starter file nobody has edited holds only comments.
     print STDERR "maia: using your settings for Maia's scripts, " . host_path($local) . "\n"
         if $extra =~ /^\s*[^#\s]/m;

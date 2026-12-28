@@ -53,8 +53,9 @@ start-up scripts.
 - **What is yours is kept apart from the images,** in one folder,
   `/opt/maia`: your answers (`.env`) and your files. Each container puts
   starter files into its own subfolder at its first start, never overwrites
-  one that exists, and names in its log every file of yours it uses. An
-  update touches none of it. See [Your own files](README.md#your-own-files).
+  one you edited, and names in its log every file of yours it uses. Of all
+  that, an update changes only the mail templates nobody edited, to Maia's
+  current ones (`maia-install-templates`). See [Your own files](README.md#your-own-files).
 
 ## The mail server at the front: maia-mx
 

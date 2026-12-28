@@ -491,8 +491,8 @@ fetches both by itself, every day.
 
 ### Logs and health
 
-`docker compose ps` shows each container's state. All five should say
-"healthy". The filter says "unhealthy" while its mail filter fails or does not
+`docker compose ps` shows each container's state. All but `maia-cron`, which
+has no health check, should say "healthy". The filter says "unhealthy" while its mail filter fails or does not
 answer, and restarts that part by itself. It also says "unhealthy" while it
 cannot reach the database, and names it; a restart would not help there, so
 none is made. See "Watching maiad" under
@@ -858,20 +858,30 @@ too. Each container is given its own part of the folder:
   you make a key.
 - **Never overwritten.** A file that is there is left as it is, by every
   start and by every later version of the images. To get a stock file back,
-  delete yours and restart.
+  delete yours and restart. The one exception is a mail template you never
+  edited: when a later image brings a new one, it takes the old one's place,
+  and the log says so.
 - **Applied at the start of a container.** After changing a file, restart the
   containers named beside its folder, for example
   `docker compose restart maia-web maia-cron`. The log then names each file
   of yours that is in use.
-- **Checked where a mistake would do harm.** A `config.local.php`, `php.ini`
-  or `crontab` that cannot be read as what it is stops its container at the
-  start, with a message that names the file.
+- **Checked where a mistake would do harm.** A `config.local.php`, `php.ini`,
+  `crontab`, `maia.local.conf`, `main.local.cf` or `master.local.cf` that
+  cannot be read as what it is stops its container at the start, with a
+  message that names the file. A setting in `main.local.cf` that Postfix does
+  not know, misspelled as a rule, is named in the log.
 - **On a host that runs only some of the containers**, only their folders
   appear.
 
-`MAIA_DIR` in `.env` puts the folder somewhere else. A template you never
-edited is still your copy: when a later image brings a changed stock template,
-yours stays, and the log says it differs.
+`MAIA_DIR` in `.env` puts the folder somewhere else.
+
+**Mail templates of your own.** One you edited stays when a later image brings
+a new one, and the log says that yours differs. To see what is different, and
+take over what you want:
+
+```sh
+docker compose exec maia-cron diff /usr/share/maia/templates/digest.tpl /etc/maia/templates/digest.tpl
+```
 
 **`.env` and its link.** Docker Compose looks for `.env` beside `compose.yaml`
 and nowhere else. So the file is `/opt/maia/.env`, and `.env` in the checkout
@@ -2439,6 +2449,10 @@ fresh database and exercises the images against it:
   image, and the configuration test page, run by Apache, finds them in
   Composer's folder and names their versions. The Linux run also installs
   them with packagist.org unreachable;
+- your own files, for `maia-database`: a mail template nobody edited replaced
+  by a newer one and an edited one kept (`tests/templates-update.sh`), and a
+  `main.local.cf`, `master.local.cf` or `maia.local.conf` with a mistake in
+  it, which stops its container with the file and the line named;
 - the whole path through `maia-mx`: a clean message in on port 25 and out at
   the final mail server, an unknown recipient, a foreign domain, a subdomain
   and an oversized message refused, a domain with its own Transport delivered

@@ -4599,6 +4599,88 @@ PHP
     fi
 fi
 
+# --- your own files: old templates, and files with a mistake in them ---------------
+# Templates an earlier image put into the folder and nobody edited become
+# Maia's current ones (tests/templates-update.sh). A main.local.cf,
+# master.local.cf or maia.local.conf that cannot be read stops its container,
+# with the file's path on the host and the line; what Postfix only wonders
+# about goes to the log.
+if [ "$kind" = maia-database ]; then
+    note "your own files: old templates, and files with a mistake in them"
+    templates_out=$(docker run --rm -i --entrypoint sh "$CRON_IMAGE" -s <"$root/tests/templates-update.sh" 2>&1) || true
+    while IFS= read -r line; do
+        case "$line" in "ok   - "*) ok "${line#ok   - }" ;; *) fail "${line#FAIL - }" ;; esac
+    done <<<"${templates_out:-tests/templates-update.sh said nothing}"
+    # The list of checksums is Maia's own: it has to know the templates that
+    # are current now, or the next change to them reaches nobody.
+    template_list=$(docker run --rm --entrypoint sh "$CRON_IMAGE" -c 'cat /usr/share/maia/template-checksums; echo --; cd /usr/share/maia/templates
+        for f in *.tpl; do if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else echo "$(sha256 -q "$f") $f"; fi; done' 2>&1)
+    template_now=$(sed '1,/^--$/d; s/  */ /' <<<"$template_list")
+    if [ "$(head -n 1 <<<"$template_list")" = -- ]; then
+        skipped "this Maia source has no list of the templates it has shipped"
+    elif [ -n "$template_now" ] && ! template_new=$(grep -v -x -F -f <(sed '/^--$/,$d' <<<"$template_list") <<<"$template_now"); then
+        ok "Maia's list of the templates it has shipped has the current ones"
+    else
+        fail "Maia's list of the templates it has shipped (upgrade/shipped-checksums.txt) lacks current ones: ${template_new:-$template_list}"
+    fi
+
+    own_work=$(mktemp -d)
+    mkdir "$own_work/mx" "$own_work/cron"
+    chmod -R a+rX "$own_work"
+    # with_mx MAIN MASTER, with_cron TEXT: what the container says with those
+    # files, and its exit status in own_status.
+    with_mx() {
+        printf '%s\n' "$1" >"$own_work/mx/main.local.cf"
+        printf '%s\n' "$2" >"$own_work/mx/master.local.cf"
+        chmod a+r "$own_work/mx/main.local.cf" "$own_work/mx/master.local.cf"
+        own_status=0
+        own_out=$(docker run --rm -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST=db.example.net -e MAIA_DB_PASSWORD=x -e MAIA_DIR=/opt/maia \
+            -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_SCAN_HOST=192.0.2.9 -v "$own_work/mx:/etc/maia/mx" "$MX_IMAGE" true 2>&1) || own_status=$?
+    }
+    with_cron() {
+        printf '%s\n' "$1" >"$own_work/cron/maia.local.conf"
+        # (Not the folder's other files: maia-cron's starter schedule is root's.)
+        chmod a+r "$own_work/cron/maia.local.conf"
+        own_status=0
+        own_out=$(docker run --rm -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST=db.example.net -e MAIA_DB_PASSWORD=x -e MAIA_DIR=/opt/maia \
+            -e MAIA_SMTP_HOST=smtp.example.net -v "$own_work/cron:/etc/maia/cron" "$CRON_IMAGE" \
+            perl -e 'do "/etc/maia/maia.conf" or die "maia.conf: $@"; print "ham=$autolearn_ham_threshold\n"' 2>&1) || own_status=$?
+    }
+    # said TEXT WANTED-STATUS PATTERN...: the container ended so and said that.
+    said() {
+        local text=$1 want=$2 pattern
+        shift 2
+        if [ "$want" = stops ] && [ "$own_status" = 0 ] || [ "$want" = starts ] && [ "$own_status" != 0 ]; then
+            fail "$text: exit status $own_status"; tail -n 8 <<<"$own_out"; return
+        fi
+        for pattern in "$@"; do
+            if ! grep -q -e "$pattern" <<<"$own_out"; then fail "$text: nothing said like '$pattern'"; tail -n 8 <<<"$own_out"; return; fi
+        done
+        ok "$text"
+    }
+    with_mx $'maximal_queue_lifetime = 3d\nthis line is no setting' '# mine'
+    said "a line in main.local.cf that is no setting stops maia-mx, which names the file and the line" stops \
+        "^maia: /opt/maia/mx/main.local.cf, line 2: missing '='" '^maia: /opt/maia/mx/main.local.cf cannot be read'
+    with_mx '# mine' $'# mine\n2525 inet n - n'
+    said "and so does an entry in master.local.cf that is none" stops \
+        '^maia: /opt/maia/mx/master.local.cf: line 2: bad field count' '^maia: /opt/maia/mx/master.local.cf cannot be read'
+    # shellcheck disable=SC2016 # Postfix's variable
+    with_mx $'smtpd_baner = hello\nmy_net = 10.0.0.0/8' $'2525 inet n - n - - smtpd\n  -o mynetworks=$my_net'
+    said "a misspelled setting is named, and the mail server starts" starts \
+        '^maia: /opt/maia/mx/main.local.cf: Postfix has no setting smtpd_baner,' '^maia: using your main.cf settings'
+    if grep -q my_net <<<"$own_out"; then
+        fail "a parameter that master.local.cf uses is reported: $(grep my_net <<<"$own_out")"
+    else
+        ok "a parameter of your own that master.local.cf uses is not"
+    fi
+    with_cron $'$report_options = 0;\n$autolearn_ham_threshold = -5'
+    said "a maia.local.conf whose last line has no semicolon is read" starts '^ham=-5$'
+    with_cron $'$autolearn_ham_threshold = -5\n$report_options = 0;'
+    said "one that is not valid Perl stops maia-cron, which names the file and the line" stops \
+        'at /opt/maia/cron/maia.local.conf line 2' '^maia: /opt/maia/cron/maia.local.conf is not valid Perl'
+    rm -rf "$own_work" 2>/dev/null || true
+fi
+
 # --- maia-share: the settings hosts share, through the database -------------------
 # The host that runs maia-cron publishes them (maia-setup --share switches
 # that on), encrypted under a passphrase; a host that joins fetches them with

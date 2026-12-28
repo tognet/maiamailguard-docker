@@ -126,7 +126,14 @@ RUN set -eux; \
     mkdir /out/spamassassin; \
     cp "$pin/spamassassin.pin" /out/spamassassin/; \
     fix=$(sed -n 's/^PATCH=//p' "$pin/spamassassin.pin" | head -n 1); \
-    if [ -n "$fix" ]; then cp "$pin/$fix" /out/spamassassin/; fi
+    if [ -n "$fix" ]; then cp "$pin/$fix" /out/spamassassin/; fi; \
+    # The checksum of every version of the mail templates Maia has shipped, by
+    # which maia-install-templates knows one that nobody edited. Empty for a
+    # Maia source without the list: then every old template counts as edited.
+    : >/out/template-checksums; \
+    if [ -s /src/upgrade/shipped-checksums.txt ]; then \
+        sed -n 's|^\([0-9a-f]\{64\}\) maia_templates/\([^/]*\)$|\1 \2|p' /src/upgrade/shipped-checksums.txt >/out/template-checksums; \
+    fi
 
 # ---------------------------------------------------------------------------
 # freebsd: FreeBSD's own image of the release, as FreeBSD publishes it
@@ -273,6 +280,7 @@ RUN set -eux; \
     /usr/bin/perl -e 'print "perl $^V\n"'
 
 COPY --from=source /src/maia_templates/ /usr/share/maia/templates/
+COPY --from=source /out/template-checksums /usr/share/maia/template-checksums
 COPY opt-maia/ /usr/share/maia/local/
 COPY --from=source /src/files/maia-mysql-linux.sql /usr/share/maia/schema/maia-mysql.sql
 COPY --from=source /src/files/maia-pgsql.sql /usr/share/maia/schema/maia-pgsql.sql
