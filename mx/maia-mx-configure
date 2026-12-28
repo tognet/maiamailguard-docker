@@ -408,10 +408,10 @@ EOF
 
 # --- a server whose name is not found -----------------------------------------------------------
 # To Postfix, a name that does not exist is an error for good, and the message
-# goes back to its sender. Docker's name for a container is gone while the
-# container is stopped, so for the filter, and for the mail server that
-# filtered mail goes to, it is a reason to wait like any other: the mail stays
-# in the queue. What those servers themselves refuse is refused as before.
+# goes back to its sender. A container has no name while it is stopped, and
+# many resolvers then say just that. So for the filter, and for the mail server
+# that filtered mail goes to, it is a reason to wait like any other: the mail
+# stays in the queue. What those servers themselves refuse is refused as before.
 cat >"$conf/maia-not-found" <<'EOF'
 /^5(\.[0-9]+\.[0-9]+ (unable to look up host|Host or domain name not found).*)$/  4${1}
 EOF

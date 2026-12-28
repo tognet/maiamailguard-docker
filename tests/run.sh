@@ -71,6 +71,7 @@ web_auth=maia-test-$kind-web-auth
 web_fork=maia-test-$kind-web-fork
 mx=maia-test-$kind-mx
 dns_a=maia-test-$kind-dns-a
+mx_alone=maia-test-$kind-mx-alone
 dns_b=maia-test-$kind-dns-b
 ch_scan=maia-test-$kind-ch-scan
 ch_web=maia-test-$kind-ch-web
@@ -106,7 +107,7 @@ own=""
 web_own=""
 cleanup() {
     docker rm -f -v "$web" "$web2" "$db" "$db2" "$sink" "$scan" "$scan2" "$scan3" "$scan_pick" "$mx" "$scan_7zip" "$scan_bayes" "$scan_crypt" "$scan_reg" "$web_fork" "$imap" "$imap_plain" "$web_auth" \
-        "$dns_a" "$dns_b" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" "$from_scan" "$share_cron" >/dev/null 2>&1 || true
+        "$dns_a" "$dns_b" "$mx_alone" "$ch_scan" "$ch_web" "$ch_dns" "$clean_scan" "$from_scan" "$share_cron" >/dev/null 2>&1 || true
     docker network rm "$net" >/dev/null 2>&1 || true
     docker volume rm "$db_volume" "$ch_volume" >/dev/null 2>&1 || true
     if [ -n "$secret" ]; then rm -f "$secret"; fi
@@ -4080,7 +4081,7 @@ if [ "$scan_up" = 1 ]; then
         else
             fail "the mail server with a refused resolver: $out"
         fi
-        docker rm -f "$dns_a" "$dns_b" >/dev/null 2>&1 || true
+        docker rm -f "$dns_b" >/dev/null 2>&1 || true
     fi
 
     docker run -d --name "$scan2" --network "$net" --ip "$scan2_ip" "${scan_env[@]}" \
@@ -4231,9 +4232,7 @@ if [ "$scan_up" = 1 ]; then
             ok "the filter refuses a host that is not its mail server"
         fi
 
-        # With no filter left, mail waits. Docker's name for the second one
-        # goes when its container stops, which Postfix by itself takes for an
-        # error for good, and returns the message to its sender.
+        # With no filter left, mail waits.
         mx_bounces() { docker logs "$mx" 2>&1 | grep -c -E 'status=bounced|sender non-delivery'; }
         bounces=$(mx_bounces) || true
         docker stop --time 30 "$scan2" >/dev/null
@@ -4247,7 +4246,10 @@ if [ "$scan_up" = 1 ]; then
             fail "the message without a filter: $(docker logs "$mx" 2>&1 | grep -e 'postfix/maia' -e 'postfix/lmtp' -e bounce | tail -n 5)"
         fi
         docker start "$scan2" >/dev/null
-        if wait_for_scan "$scan2" && docker exec "$mx" postqueue -f && wait_until 90 arrived "Maia MX waiting test" plain; then
+        # Asked to try again until the filter is up, so not one of the waits
+        # above: the log has the "up" of its first start.
+        mx_retried() { docker exec "$mx" postqueue -f; arrived "Maia MX waiting test" plain; }
+        if wait_until 180 mx_retried; then
             ok "once a filter is back, it is filtered and delivered"
         else
             fail "the message that waited did not arrive: $(docker exec "$mx" postqueue -p 2>&1 | tail -n 5)"
@@ -4261,6 +4263,41 @@ if [ "$scan_up" = 1 ]; then
         fi
         if grep -E ' warning:' <<<"$mx_log" | sed -E 's/^.*postfix/postfix/' | sort | uniq -c | head -n 15; then
             echo "note - warnings in the maia-mx log (above); not counted as a failure"
+        fi
+
+        # A container's name is gone while it is stopped. Where the resolver
+        # then says that there is no such name (stub A does), that is an error
+        # for good to Postfix by itself, and it returns the message to its
+        # sender. Here it waits.
+        if [ "$kind" = maia-database ]; then
+            if [ "$MAIA_OS" = FreeBSD ]; then mx_dns=(-e MAIA_DNS_RESOLVERS="$dns_a_ip"); else mx_dns=(--dns "$dns_a_ip"); fi
+            docker run -d --name "$mx_alone" --network "$net" "${mx_dns[@]}" \
+                -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
+                -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_MAIL_DOMAIN=example.com \
+                -e MAIA_SCAN_HOST=no-such-filter -e MAIA_MX_TRUSTED="$scan2_ip" \
+                -e MAIA_DELIVER_HOST=smtp.test -e MAIA_DELIVER_PORT=2525 \
+                -v "$mx_local:/etc/maia/postfix-main.local.cf:ro" "$MX_IMAGE" >/dev/null
+            mx_alone_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$mx_alone")
+            alone_took() {
+                docker exec "$sink" python /send-mail.py --protocol smtp --host "$mx_alone_ip" --to "$admin" \
+                    --subject "Maia MX no filter test" --retries 5 2>&1 | grep -q '^answer: 250'
+            }
+            alone_said() { docker logs "$mx_alone" 2>&1 | grep -E 'postfix/lmtp.*status=' >/dev/null; }
+            if wait_until 60 alone_took && wait_until 30 alone_said; then
+                alone_log=$(docker logs "$mx_alone" 2>&1)
+                # On FreeBSD the question goes through dnsmasq to two resolvers,
+                # and which one answers first decides the last two numbers.
+                if [ "$MAIA_OS" = FreeBSD ]; then dsn='4\.[0-9.]+'; else dsn='4\.4\.4'; fi
+                if grep -E -q "postfix/lmtp.*dsn=$dsn, status=deferred \(.*(not found|look up host)" <<<"$alone_log" \
+                        && ! grep -q -E 'status=bounced|sender non-delivery' <<<"$alone_log"; then
+                    ok "a filter whose name does not exist has mail wait as well ($(grep -o -E 'dsn=[0-9.]+' <<<"$alone_log" | tail -n 1)), and nothing goes back to the sender"
+                else
+                    fail "a filter whose name does not exist: $(grep -E 'status=|non-delivery' <<<"$alone_log" | tail -n 5)"
+                fi
+            else
+                fail "the mail server without a filter took no mail: $(docker logs "$mx_alone" 2>&1 | tail -n 10)"
+            fi
+            docker rm -f -v "$mx_alone" "$dns_a" >/dev/null 2>&1 || true
         fi
 
         docker stop --time 30 "$mx" >/dev/null
