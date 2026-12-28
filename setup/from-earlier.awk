@@ -98,6 +98,7 @@ function load_rules() {
     rule("web", "$auth_imap_host $auth_imap_port", "imap")
     rule("web", "$auth_pop3_host $auth_pop3_port", "pop3")
     rule("web", "$address_rewriting_type", "env MAIA_ADDRESS_REWRITING_TYPE number")
+    rule("web", "$auth_internal_login", "env MAIA_INTERNAL_LOGIN word")
     rule("web", "$routing_domain", "env MAIA_ROUTING_DOMAIN set")
     rule("web", "$default_display_language", "env MAIA_DEFAULT_LANGUAGE changed")
     rule("web", "$default_session_timeout", "env MAIA_SESSION_TIMEOUT changed")

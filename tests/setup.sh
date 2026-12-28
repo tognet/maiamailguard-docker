@@ -873,7 +873,8 @@ run_suite() {
         fail "different names: $(grep 'USER=' "$host/opt/.env"); $(tail -n 8 "$host/out")"
     fi
 
-    # What the accounts are named by, against the login name of IMAP logins.
+    # What the accounts are named by, against the login name of IMAP logins,
+    # with a Maia source from before a login by the full address found them.
     printf '%s\n' "report status=ok" "report version=PostgreSQL 16.4" "report size_mb=40" "report tables=all" "report layout=current" \
         "report accounts_short=57" "report accounts_full=3" "report accounts_short_own=4" "report accounts_full_own=0" \
         "report accounts_example=joe joe@example.com" "report bayes_user=maia" "report txrep_user=maia" "report bayes_sql=1" \
@@ -917,6 +918,93 @@ run_suite() {
         ok "accounts with a password of Maia's own do not count where another instance is theirs (MAIA_INSTANCE_..._AUTH_METHOD=internal)"
     else
         fail "accounts of another instance: $(grep -e REWRITING -e INSTANCE "$host/opt/.env" | tr '\n' ' '); $(grep logins: "$host/out")"
+    fi
+
+    # Naming the accounts by their full address, where the image's Maia can.
+    { cat "$work/report-short.txt"
+      printf '%s\n' "report domains=5" "report names_short=61" "report names_migrate=59" "report names_kept=0" "report names_differ=bob: robert.jones@example.com" \
+          "report names_cannot=ann: its address, ann@example.com, is the name of another account" "report names_cannot=old: it has no address of its own"
+    } >"$work/report-names.txt"
+    local rename_call="docker compose run --rm --no-deps -T -e MAIA_ADDRESS_REWRITING_TYPE=4 maia-cron maia-db-check --rename-accounts"
+    if DB_REPORT=$work/report-names.txt dbsetup db-accounts-yes --yes --up --database-in-use "${imap[@]}" \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] && ! grep -q -e '--rename-accounts' "$host/calls" \
+            && grep -q 'accounts: 61 are named by the part before the @, and logins by the full address find them; --db-accounts rename names them by it' "$host/out" \
+            && ! grep -q 'logins:' "$host/out"; then
+        ok "accounts that can be renamed: --yes leaves them and the login name, and names the option"
+    else
+        fail "--yes with accounts that can be renamed: $(calls); $(grep -e logins: -e accounts: "$host/out")"
+    fi
+    if DB_REPORT=$work/report-names.txt dbsetup db-accounts-rename --yes --up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 --db-accounts rename \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] && ! grep -q '^MAIA_INTERNAL_LOGIN=' "$host/opt/.env" \
+            && [ "$(calls)" = "docker compose build|docker compose run --rm --no-deps -T maia-cron maia-db-check --report|docker compose stop maia-web|$rename_call|docker compose up -d" ] \
+            && grep -q 'naming 59 of them by their full address; 2 can not be' "$host/out" && grep -q 'bob: robert.jones@example.com' "$host/out" \
+            && grep -q '59 accounts are named by their full address now' "$host/out"; then
+        ok "--db-accounts rename: the web interface stops, the accounts are renamed, the login name becomes the full address, and the containers start"
+    else
+        fail "--db-accounts rename: $(calls); $(grep REWRITING "$host/opt/.env"); $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 30)"
+    fi
+    if DB_REPORT=$work/report-names.txt DB_RENAME_STATUS=1 dbsetup db-accounts-fail --yes --up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 --db-accounts rename; then
+        fail "a renaming that failed was reported as success"
+    elif [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ] && ! grep -q 'compose up' "$host/calls" && grep -q 'The accounts were not renamed' "$host/out"; then
+        ok "when the renaming fails, the login name stays as it was, and nothing is started"
+    else
+        fail "a renaming that fails: $(calls); $(tail -n 6 "$host/out")"
+    fi
+    # Another path of the web interface with passwords of Maia's own: its login
+    # page asks for the address from then on.
+    host=$(new_host db-accounts-two) && mkdir -p "$host/opt" \
+        && printf '%s\n' 'MAIA_EXTRA_PATHS=/hostedmail' 'MAIA_INSTANCE_HOSTEDMAIL_AUTH_METHOD=internal' >"$host/opt/.env"
+    if DB_REPORT=$work/report-names.txt dbrun --yes --up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 --db-accounts rename \
+            && [ "$(value "$host/opt/.env" MAIA_INTERNAL_LOGIN)" = email ] && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] \
+            && grep -q -x 'MAIA_INSTANCE_HOSTEDMAIL_AUTH_METHOD=internal' "$host/opt/.env"; then
+        ok "with a path whose passwords Maia keeps, its login page asks for the e-mail address from then on (MAIA_INTERNAL_LOGIN=email)"
+    else
+        fail "renaming with an internal path: $(grep -e LOGIN -e REWRITING -e INSTANCE "$host/opt/.env" | tr '\n' ' ')"
+    fi
+    # As plain text. Where logins go by the full address already, nothing
+    # changes for the people: Enter renames.
+    if dbsetup db-accounts-full --yes --no-up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=4 \
+            && : >"$host/log" && { yes "" 2>/dev/null | head -n 30; true; } | DB_REPORT=$work/report-names.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
+                "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
+            && tr -s ' \n' ' ' <"$host/out" | grep -q 'Logins by the full address find them all the same' && grep -q -e '--rename-accounts' "$host/log" \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+        ok "asked where logins go by the full address, Enter names the accounts by it"
+    else
+        fail "the question with logins by the full address: $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
+    fi
+    # For an installation that goes by the short names: Enter keeps them; the
+    # list, and then the renaming.
+    if dbsetup db-accounts-ask --yes --no-up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 \
+            && : >"$host/log" && { yes "" 2>/dev/null | head -n 30; true; } | DB_REPORT=$work/report-names.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
+                "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
+            && grep -q '^The names of the accounts$' "$host/out" && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ] \
+            && tr -s ' \n' ' ' <"$host/out" | grep -q 'one password is good for the same name in each of the 5 domains' \
+            && ! grep -q -e '--rename-accounts' "$host/log"; then
+        ok "asked where logins go by the short names, it says what comes of that, and Enter keeps them"
+    else
+        fail "the question with short names that fit: $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
+    fi
+    : >"$host/log"
+    # (as many times Enter as there are questions before this one)
+    local enters
+    enters=$(sed -n '1,/^The names of the accounts$/p' "$host/out" | grep -c -E '^  ((Number )?\[[^]]*\]( \(- for none\))?)? ?:')
+    if { yes "" 2>/dev/null | head -n "$enters"; printf '%s\n' list rename; true; } | DB_REPORT=$work/report-names.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
+                "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
+            && grep -q 'bob: robert.jones@example.com' "$host/out" && grep -q 'old: it has no address of its own' "$host/out" \
+            && grep -q -e '--rename-accounts' "$host/log" && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+        ok "the accounts concerned can be looked at first, and then renamed"
+    else
+        fail "the list and the renaming ($enters times Enter first): $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 60)"
+    fi
+    # What would undo it.
+    host=$(new_host db-accounts-own) && mkdir -p "$host/opt/web"
+    # shellcheck disable=SC2016 # PHP's variable
+    echo '$address_rewriting_type = 0;' >"$host/opt/web/config.local.php"
+    if DB_REPORT=$work/report-names.txt dbrun --yes --up --database-in-use "${imap[@]}" --db-accounts rename \
+            && ! grep -q -e '--rename-accounts' "$host/calls" && grep -q 'web/config.local.php sets $address_rewriting_type itself: that has to go first' "$host/out"; then
+        ok "nothing is renamed while a file of yours sets the login name"
+    else
+        fail "renaming with the login name in config.local.php: $(calls); $(grep accounts: "$host/out")"
     fi
 
     printf '%s\n' "report status=unreachable" "report where=maia@db.example.com:5432/maia" "report error=could not connect: timeout" >"$work/report-down.txt"

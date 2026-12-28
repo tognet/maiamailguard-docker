@@ -1377,16 +1377,22 @@ without a reverse proxy.
 | others | LDAP, an SQL table: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist`. Microsoft Exchange Server: `imap` |
 
 **The login name.** With `imap`, people type their full address, and
-`MAIA_ADDRESS_REWRITING_TYPE` says what becomes of it: `4` the full address,
-`0` only the part before the @. That is the name your mail server is asked
-for, and also the name Maia looks for among its own accounts. A database that
-an older Maia has used often has accounts named by the part before the @.
-With `4` those logins are refused, though the mail server accepted the
-password: the page says "Possible case mixup rejected", or that Maia has the
-address under another account. So keep what the database has been used
-with, even if your mail server takes both. `maia-setup` looks at the accounts
-before it starts Maia on a database in use, and offers what fits them;
-`docker compose exec maia-cron maia-db-check` shows it at any time.
+`MAIA_ADDRESS_REWRITING_TYPE` says what your mail server is asked for: `4` the
+full address, `0` only the part before the @. Use `4` where your mail server
+takes it. With `0`, one password is good for the same name in every domain
+that Maia filters, and two people called `joe` have one account between them.
+
+A database that an older Maia has used often has accounts named by the part
+before the @. A login by the full address finds them all the same; `maia-setup`
+offers to rename them: see
+[The names of the accounts](#the-names-of-the-accounts), below. (A Maia source
+from before December 2026, built with `MAIA_REF`, refuses such a login with
+`4`; there, `maia-setup` offers `0`.)
+
+With `internal`, people log in with their account's name or its primary
+address, whichever they type. The login page asks for a "Username:", or with
+`MAIA_INTERNAL_LOGIN=email` for an "E-mail Address:", which fits accounts named
+by their address.
 
 With `imap` and `pop3`, anyone whose login the mail server accepts can log in,
 and Maia creates their account at that first login. The first account to log
@@ -1412,6 +1418,67 @@ docker compose exec maia-web maia-create-admin you@example.com
 ```
 
 `--path /hostedmail` picks the instance when there are several.
+
+### The names of the accounts
+
+An older Maia named its accounts by the part before the @: `joe` for
+`joe@example.com`. There can be one `joe` only, so people of the same name in
+two domains share it. Maia names the accounts that it makes itself by the full
+address, and there they are two.
+
+With `MAIA_ADDRESS_REWRITING_TYPE=4`, a login finds an account of either kind by
+the address, so nothing has to be renamed. `maia-setup` offers to do it, for
+order's sake, and offers installations that still go by `0` to change to `4`
+with it. It asks on a host with the web interface and a database on another
+server, once it has looked at the database and before anything starts, and
+lists
+
+- those that log in with **a different name** afterwards, not only a longer
+  one: `bob`, whose address is `robert.jones@example.com`. Tell these people;
+- those that **cannot be renamed** and need a person first: an account without
+  an address of its own, or one whose address is the name of another account
+  already.
+
+The others get their primary address for a name. Nothing else of them changes:
+their mail, settings, lists and Bayes data stay. `maia-setup` then sets
+`MAIA_ADDRESS_REWRITING_TYPE=4`, and `MAIA_INTERNAL_LOGIN=email` where a path of
+the web interface has passwords of Maia's own: whoever logs in there types the
+full address from then on. With `--yes`, `--db-accounts rename` does it.
+
+Before you change from `0` to `4`:
+
+- **Your mail server has to take the full address** as the login name, and
+  only for the domains whose people it knows. Try both, and enter the password
+  of a mailbox when asked:
+
+  ```sh
+  curl -u 'joe@example.com' imaps://mail.example.com/      # lists the folders
+  curl -u 'joe@nonsense.example' imaps://mail.example.com/ # has to fail
+  ```
+
+  If the second one works, that server ignores the domain, and one password
+  is good for the same name in each of them with `4` as well.
+- **Every other host** with the web interface or maia-cron on this database
+  needs `MAIA_ADDRESS_REWRITING_TYPE=4` in its `.env` too, before anyone logs in
+  there: with `0`, a login gives the account its short name again.
+  `./maia-setup --check` warns of that.
+- A `$address_rewriting_type` of your own in `config.local.php` or
+  `maia.local.conf` has to go; `maia-setup` renames nothing while there is one.
+
+By hand, with Maia's own database container too, set
+`MAIA_ADDRESS_REWRITING_TYPE=4` in `.env` first, then:
+
+```sh
+docker compose run --rm --no-deps maia-cron maia-cron-run maiadbtool.pl --check-account-names
+docker compose stop maia-web
+docker compose run --rm --no-deps maia-cron maia-db-check --rename-accounts
+docker compose up -d
+```
+
+**The way back.** The old names are kept in the database:
+`docker compose run --rm --no-deps maia-cron maia-db-check --restore-accounts`
+gives them back. Logins by the full address go on working. An account that got
+yet another name since keeps that one.
 
 **Layout**
 
@@ -1745,6 +1812,9 @@ can lead to a few questions:
   - An account's own Bayes data (`maia-user-N`, see
     [A Bayes database for each account](#a-bayes-database-for-each-account))
     is never touched.
+- **The names of the accounts,** where they are the part before the @, and the
+  login name that goes with them; see
+  [The names of the accounts](#the-names-of-the-accounts).
 - **The largest message,** where this host runs the mail server: maiad's
   limit in the database against `MAIA_MESSAGE_SIZE_LIMIT`; see
   [Message size](#message-size).
@@ -1754,7 +1824,8 @@ written to `/opt/maia/backups`, compressed, for root only. If no backup can
 be made from here (the image's `pg_dump` refuses a PostgreSQL server newer
 than itself), it says why, and offers to go on with a backup of your own or
 to leave the database as it is. With `--yes` nothing in the database changes
-unless `--db-layout upgrade` or `--db-names migrate` says so;
+unless `--db-layout upgrade`, `--db-names migrate` or `--db-accounts rename`
+says so;
 `--db-own-backup` goes on where no backup can be made from here, and
 `--no-db-check` skips the check. The next steps it prints then say how to
 take over from the old installation: stop its `maiad` and its cron jobs once
@@ -2336,7 +2407,8 @@ Also:
 | `MAIA_URL_PATH` | `/maia` | URL path the interface is served at; `/` for the top level. Without one, `maia-setup` writes the path of `MAIA_BASE_URL` here, as a reverse proxy passes the path on unchanged |
 | `MAIA_EXTRA_PATHS` | | More paths serving the same code, e.g. `/hostedmail` |
 | `MAIA_AUTH_METHOD` | `internal` (`imap` in `.env.example`) | `internal`, `imap`, `pop3`, or another method upstream supports |
-| `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. It also decides Maia's user names, so an existing database keeps the type it has been using |
+| `MAIA_ADDRESS_REWRITING_TYPE` | `0` (`4` in `.env.example`) | What is sent to the mail server as the login name for `joe@example.com`: `4` the full address, `0` only `joe`; upstream's `config.php.dist` has 1 to 3 and 5. `4` is the better one where your mail server takes it; see [The names of the accounts](#the-names-of-the-accounts) |
+| `MAIA_INTERNAL_LOGIN` | `username` | What the login page asks for with `MAIA_AUTH_METHOD=internal`: `username` ("Username:") or `email` ("E-mail Address:"). Either is accepted, whatever it says |
 | `MAIA_ROUTING_DOMAIN` | | Appended by address rewriting types 1 to 3 and 5 |
 | `MAIA_IMAP_HOST`, `MAIA_IMAP_PORT` | | `ssl://host` for IMAPS, a plain host for STARTTLS |
 | `MAIA_IMAP_TLS_VERIFY` | `1` | `0` accepts any certificate from the mail server. Otherwise it is checked, with its host name |
@@ -2499,7 +2571,8 @@ fresh database and exercises the images against it:
   passphrase), nothing done with sharing off, and `maia-cron` publishing at
   its start and from its nightly line as cron runs it;
 - `maia-db-check` on a database with SpamAssassin's data under several
-  names: its report, what the accounts are named by, a database that does not answer, a complete backup,
+  names: its report, what the accounts are named by, those renamed to their
+  full address and back, a database that does not answer, a complete backup,
   and the names moved to one, with the counts of shared tokens and senders
   added and an account's own Bayes data untouched. For `mariadb` and
   `postgres`, also the layout of Maia 1.0.2a found and upgraded through it;
