@@ -136,10 +136,12 @@ container.
   memory, and `MAIA_SCAN_PROCESSES` from the ceiling: 1500M set aside for
   ClamAV and the filter at rest, then one process for every 300M, at least 2
   and at most 15. 4G gives 8. Fewer processes delay mail when much arrives
-  together; they do not lose it. Run again, it offers what `.env` has, and
-  says so where the proposal for this host is another. A new ceiling brings
-  its own number of processes; with `--yes`, only when the old number came
-  from the old ceiling.
+  together; they do not lose it. Run again on a host whose memory changed, it
+  offers the new ceiling where the one in `.env` is in the form it proposes
+  itself, such as `2000M`; one typed otherwise, such as `4G`, stays in the
+  field. A new ceiling brings its own number of processes. With `--yes` the
+  ceiling in `.env` stays, and a new one given there moves the number only
+  when the old number came from the old ceiling.
 - **Where maiad is.** maiad is started as root and gives up root's rights
   only once it runs, as the `maia` user. So it is `/usr/local/sbin/maiad`,
   where only root can change or replace it, and not in `/var/lib/maia`, the

@@ -2573,13 +2573,27 @@ if here scan; then
         _default=4G
         _about="This host's memory could not be read, so 4G is proposed."
     fi
-    # What .env has is in the answer field. When it is not what is proposed,
-    # as on a host that was given more memory since, the question says so.
+    # When .env has another ceiling than the one proposed, the question says
+    # both. One in the form proposed here, such as 2000M, was worked out when
+    # the host had another amount of memory: the field has the new one. One
+    # typed otherwise, such as 4G, is your own, and stays in the field.
     old_ceiling_mb=""
     if [ -n "$(old MAIA_SCAN_MEMORY)" ] && ok_memory "$(old MAIA_SCAN_MEMORY)"; then
         old_ceiling_mb=$(memory_mb "$(old MAIA_SCAN_MEMORY)")
         if [ "$old_ceiling_mb" != "$(memory_mb "$_default")" ]; then
-            _about="$_about It is $(old MAIA_SCAN_MEMORY) so far, and stays that unless you change it here."
+            _so_far=$(old MAIA_SCAN_MEMORY)
+            _about="$_about It is $_so_far so far"
+            case "${_so_far%00M}" in
+                "$_so_far" | "" | *[!0-9]*) _proposed=0 ;;
+                *) _proposed=1 ;;
+            esac
+            if [ "$_proposed" = 1 ] && [ -n "$host_mb" ] && [ "$mode" != none ]; then
+                # shellcheck disable=SC2034 # read through old()
+                o_MAIA_SCAN_MEMORY=$_default
+                _about="$_about."
+            else
+                _about="$_about, and stays that unless you change it here."
+            fi
         fi
         [ "$old_ceiling_mb" -gt 0 ] || old_ceiling_mb=$share_mb
     fi
@@ -2604,6 +2618,7 @@ $_about Written like 4G or 2800M; 0 for no ceiling."
         _so_far=""
     elif [ -n "$old_ceiling_mb" ] && [ "$old_ceiling_mb" != "$ceiling_mb" ] \
             && { [ "$mode" != none ] || [ "$_so_far" = "$(processes_for "$old_ceiling_mb")" ]; }; then
+        # shellcheck disable=SC2034 # read through old()
         o_MAIA_SCAN_PROCESSES=$_default
         _so_far=" It is $_so_far so far."
     else
