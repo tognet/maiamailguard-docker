@@ -1396,7 +1396,13 @@ wp_login "$wp_super" "$admin" "$admin_pw"
 wp_login "$wp_admin" wp-admin@web-pages.example "$wp_pw"
 wp_login "$wp_user" wp-user@web-pages.example "$wp_pw"
 
-if ! has_fix domainsettings.php '$sth = $dbh->prepare($select);'; then
+# Maia had an older domain settings page that nothing linked to, and through
+# which a domain administrator could change anyone's filter settings. It is
+# tested only where the source still has it. ("test ! -e" and not "! test -e":
+# a container that does not answer is no proof that the page is gone.)
+if docker exec "$web" test ! -e /var/www/maia/xdomainsettings.php; then
+    ok "the old domain settings page is gone"
+elif ! has_fix domainsettings.php '$sth = $dbh->prepare($select);'; then
     skipped "this Maia source's domainsettings.php still stops with a fatal error, so the domain settings page is not tested"
 else
     page=$(curl -s -w '\nHTTP %{http_code}' -b "$wp_super" "$base/hosted-mail/domainsettings.php?domain=910001")

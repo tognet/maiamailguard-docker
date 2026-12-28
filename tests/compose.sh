@@ -589,9 +589,13 @@ saw "it finds the containers, the database, the login page and the schedule as t
     'the quarantine has nothing that is past its' 'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
 saw "it says that the filter and the mail server to deliver to do not answer" \
     'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
-saw "and nothing that is not so: these images are of this checkout, and were started with this .env" \
-    '!going by the old values' '!built before the last change' '!another Maia source' '!older than this check' '!could not be checked' '!has changed since' '!have changed since' \
-    '!spamassassin/local.cf' '!on the line above'
+# A run that was given another Maia source (MAIA_SOURCE, in build.yml: every
+# pull request of Maia's own repository) has images that are not of the source
+# this checkout names, and the report rightly says so.
+not_so=('!going by the old values' '!built before the last change' '!older than this check' '!could not be checked' '!has changed since' '!have changed since'
+    '!spamassassin/local.cf' '!on the line above')
+[ -n "${MAIA_SOURCE:-}" ] || not_so+=('!another Maia source')
+saw "and nothing that is not so: these images are of this checkout, and were started with this .env" "${not_so[@]}"
 
 # --mail, for an address that is not this Maia's: refused, as from outside.
 look --mail=joe@elsewhere.example
