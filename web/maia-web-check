@@ -47,6 +47,7 @@ if [ -n "$config" ] && grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]
                 maia_sql_dsn | maia_dbuser | maia_dbuser_pass) whose="MAIA_DB_HOST and the other MAIA_DB_ settings" ;;
                 auth_method) whose=MAIA_AUTH_METHOD ;;
                 address_rewriting_type) whose=MAIA_ADDRESS_REWRITING_TYPE ;;
+                auth_internal_login) whose=MAIA_INTERNAL_LOGIN ;;
                 routing_domain) whose=MAIA_ROUTING_DOMAIN ;;
                 auth_imap_host | auth_imap_port) whose="MAIA_IMAP_HOST and MAIA_IMAP_PORT" ;;
                 auth_pop3_host | auth_pop3_port) whose="MAIA_POP3_HOST and MAIA_POP3_PORT" ;;

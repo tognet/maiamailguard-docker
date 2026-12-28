@@ -108,7 +108,13 @@
 # MAIA_TXREP_USER in .env) or to move the data to the name "maia"; a change
 # to the database comes after a backup of it, in MAIA_DIR/backups. These are
 # the only questions that come after something is done. --yes changes nothing
-# in the database unless --db-layout or --db-names says so.
+# in the database unless --db-layout, --db-names or --db-accounts says so.
+#
+# Where the accounts are named by the part before the @ of their address, as an
+# older Maia did, it offers to name them by the full address, which logins then
+# go by (MAIA_ADDRESS_REWRITING_TYPE=4). It says first how many there are, who
+# logs in with another name afterwards, and which cannot be renamed. The old
+# names are kept in the database: maia-db-check --restore-accounts goes back.
 #
 # Options:
 #   --plain          plain text questions, no menus
@@ -130,6 +136,10 @@
 #                    SpamAssassin's data in it under names other than these
 #                    containers': use those names, or back it up and move the
 #                    data to "maia", without asking (--yes: keep)
+#   --db-accounts keep|rename
+#                    accounts in it named by the part before the @: leave them,
+#                    or name them by their full address, without asking
+#                    (--yes: keep)
 #   --db-own-backup  where no backup can be made from here, go on with those
 #                    changes: you have one of your own
 #   --no-db-check    do not look at a database in use before starting
@@ -208,7 +218,7 @@ MAIA_SCAN_HOST MAIA_SCAN_MEMORY MAIA_SCAN_PROCESSES MAIA_BASE_URL MAIA_AUTH_METH
 MAIA_ADDRESS_REWRITING_TYPE MAIA_ADMIN_EMAIL MAIA_SMTP_HOST MAIA_SMTP_SECURITY
 MAIA_SMTP_PORT MAIA_SMTP_USER MAIA_SMTP_PASSWORD MAIA_INTERNAL_ADDRESS
 MAIA_TRUSTED_HOSTS MAIA_REINJECT_HOST MAIA_WEB_HTTPS_LISTEN TZ MAIA_DIR
-MAIA_DNS_RESOLVERS MAIA_FREEBSD_RELEASE MAIA_BAYES_USER MAIA_TXREP_USER"
+MAIA_DNS_RESOLVERS MAIA_FREEBSD_RELEASE MAIA_BAYES_USER MAIA_TXREP_USER MAIA_INTERNAL_LOGIN"
 is_managed() {
     for _m in $managed; do
         [ "$_m" = "$1" ] && return 0
@@ -362,6 +372,12 @@ ok_sa_name() {
     esac
 }
 ok_sa_name_or_empty() { [ -z "$1" ] || ok_sa_name "$1"; }
+ok_internal_login() {
+    case "$1" in
+        "" | username | email) ;;
+        *) problem="'$1' is neither username nor email."; return 1 ;;
+    esac
+}
 ok_tz() {
     need "$1" || return 1
     case "$1" in
@@ -741,7 +757,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_own_backup=0 want_db_check=1
 from_dir="" want_check=0 want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -756,17 +772,20 @@ while [ "$#" -gt 0 ]; do
         --no-host-setup) want_host=no ;;
         --database-in-use) want_db=in-use ;;
         --database-new) want_db=new ;;
-        --db-layout | --db-names)
+        --db-layout | --db-names | --db-accounts)
             [ "$#" -ge 2 ] || die "$1 needs a value (see --help)"
             _opt=$1
             shift
             case "$_opt:$1" in
                 --db-layout:keep | --db-layout:upgrade) want_db_layout=$1 ;;
                 --db-names:keep | --db-names:migrate) want_db_names=$1 ;;
-                *) die "$_opt takes keep or $([ "$_opt" = --db-layout ] && echo upgrade || echo migrate), not '$1'" ;;
+                --db-accounts:keep | --db-accounts:rename) want_db_accounts=$1 ;;
+                --db-layout:*) die "$_opt takes keep or upgrade, not '$1'" ;;
+                --db-names:*) die "$_opt takes keep or migrate, not '$1'" ;;
+                *) die "$_opt takes keep or rename, not '$1'" ;;
             esac
             ;;
-        --db-layout=* | --db-names=*)
+        --db-layout=* | --db-names=* | --db-accounts=*)
             die "write ${1%%=*} and its value apart: ${1%%=*} ${1#*=}" ;;
         --db-own-backup) want_db_own_backup=1 ;;
         --no-db-check) want_db_check=0 ;;
@@ -2766,9 +2785,16 @@ if here web || here cron; then
         ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
         choose MAIA_ADDRESS_REWRITING_TYPE 4 "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?
 
-Maia names the accounts by it too. If Maia has used this database before, keep what it was then, even if your mail server takes both: an account named joe is not found as joe@example.com." \
+Maia names the accounts by it too. If Maia has used this database before, keep what it was then, even if your mail server takes both: an account named joe is not found as joe@example.com. (Before the start, the accounts can be renamed to their full address.)" \
             4 "The full address: joe@example.com" \
             0 "Only the part before the @: joe"
+    fi
+    if here web; then
+        # What the login page asks for where Maia keeps the passwords: in a new
+        # database, the accounts are named by their addresses.
+        _default=""
+        if [ "$(get MAIA_AUTH_METHOD)" = internal ] && [ "$had_env" = 0 ] && [ "$db_in_use" = 0 ]; then _default=email; fi
+        settle MAIA_INTERNAL_LOGIN ok_internal_login "$_default"
     fi
 
     _default=$(get MAIA_DELIVER_HOST)
@@ -3167,6 +3193,11 @@ write_env() {
             echo "#   4 = the full address (joe@example.com)"
             echo "#   0 = only the part before the @ (joe)"
             line MAIA_ADDRESS_REWRITING_TYPE
+        fi
+        if here web && [ -n "$(get MAIA_INTERNAL_LOGIN)" ]; then
+            echo "# What the login page asks for where Maia keeps the passwords: username, or"
+            echo "# email for accounts named by their address."
+            line MAIA_INTERNAL_LOGIN
         fi
         echo
         echo "# --- Outgoing mail ---"
@@ -3832,7 +3863,7 @@ db_check_with=""
 if ! here database && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
     if here cron; then db_check_with=maia-cron; elif here scan; then db_check_with=maia-scan; fi
 fi
-db_backup_dir="" db_moved_from="" db_packet_note=""
+db_backup_dir="" db_moved_from="" db_packet_note="" db_renamed=0
 
 # compose_run ARGS... SERVICE COMMAND...: a container of its own for one
 # command, without starting the others.
@@ -3877,6 +3908,41 @@ db_ask() {
         return 0
     fi
     ui_menu "$@" || printf 'stop'
+}
+
+# names_in_the_way: what would undo a renaming of the accounts to their full
+# address, or lock them out: a login name of its own, in a file of yours or for
+# one path of the web interface. Printed as "FILE sets ...".
+names_in_the_way() {
+    for _f in "$(get MAIA_DIR)/web/config.local.php" "$(get MAIA_DIR)/cron/maia.local.conf"; do
+        if grep -q '^[[:space:]]*\$address_rewriting_type[[:space:]]*=' "$_f" 2>/dev/null; then
+            printf '%s sets $address_rewriting_type itself' "$_f"
+            return 0
+        fi
+    done
+    _set=$(printf '%s\n' "$new_env" | sed -n "s/^\\(MAIA_INSTANCE_[A-Za-z0-9_]*_ADDRESS_REWRITING_TYPE\\)=['\"]\\{0,1\\}[0-35-9].*/\\1/p" | head -n 1)
+    if [ -n "$_set" ]; then
+        printf '.env has another login name for one path of the web interface (%s)' "$_set"
+    elif [ "$(get MAIA_AUTH_METHOD)" = internal ]; then
+        _set=$(printf '%s\n' "$new_env" | sed -n "s/^\\(MAIA_INSTANCE_[A-Za-z0-9_]*\\)_AUTH_METHOD=['\"]\\{0,1\\}[iIpP][mMoO][aApP].*/\\1/p" | head -n 1)
+        if [ -n "$_set" ] && ! printf '%s\n' "$new_env" | grep -q "^${_set}_ADDRESS_REWRITING_TYPE=['\"]\{0,1\}4"; then
+            printf 'one path of the web interface asks a mail server, by the part before the @ (%s_ADDRESS_REWRITING_TYPE=4 changes that)' "$_set"
+        fi
+    fi
+}
+# db_write_env: .env, with what was settled since it was written; the settings
+# that changed are named.
+db_write_env() {
+    _env=$(write_env)
+    [ "$_env" != "$new_env" ] || return 0
+    _changed=$(printf '%s\n' "$_env" | grep '^[A-Z]' | while IFS= read -r _l; do
+        printf '%s\n' "$new_env" | grep -q -x -F -e "$_l" || printf '%s ' "$_l"
+    done)
+    if ! { ( umask 077; printf '%s\n' "$_env" >"$target.new" ) && mv -f "$target.new" "$target"; }; then
+        die "could not write $target"
+    fi
+    new_env=$_env
+    say "Wrote $target${_changed:+: ${_changed% }}"
 }
 
 db_check() {
@@ -4098,10 +4164,97 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
     # interface (MAIA_EXTRA_PATHS) is theirs.
     _short=$(db_value accounts_short) _own=$(db_value accounts_short_own)
     case "$_short$_own" in "" | *[!0-9]*) _short=0 _own=0 ;; esac
-    if ! printf '%s\n' "$new_env" | grep -q -i "^MAIA_INSTANCE_[A-Za-z0-9_]*_AUTH_METHOD=['\"]\{0,1\}internal"; then
+    _method=$(get MAIA_AUTH_METHOD) _internal=0
+    [ "$_method" = internal ] && _internal=1
+    if printf '%s\n' "$new_env" | grep -q -i "^MAIA_INSTANCE_[A-Za-z0-9_]*_AUTH_METHOD=['\"]\{0,1\}internal"; then
+        _internal=1
+    else
         _short=$((_short + _own))
     fi
-    if [ "$_short" -gt 0 ] && [ "$(get MAIA_AUTH_METHOD)" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+
+    # They can also be named by the full address, for good: maiadbtool.pl
+    # --migrate-account-names, where the image's Maia has it.
+    _accounts=keep _settled=0
+    _can=$(db_value names_migrate)
+    case "$_can" in "" | *[!0-9]*) _can=0 ;; esac
+    case "$_method" in imap | internal) ;; *) _can=0 ;; esac
+    here web || [ "$want_db_accounts" = rename ] || _can=0
+    if [ "$_can" -gt 0 ]; then
+        _why=$(names_in_the_way)
+        if [ -n "$_why" ]; then
+            say "  accounts: $_can of them could be named by their full address, but $_why: that has to go first"
+            _can=0
+        fi
+    elif [ "$want_db_accounts" = rename ]; then
+        say "  accounts: none that --db-accounts rename could name by their full address"
+    fi
+    if [ "$_can" -gt 0 ]; then
+        _differ=$(db_values names_differ) _cannot=$(db_values names_cannot)
+        _nd=$(printf '%s\n' "$_differ" | grep -c .) _nc=$(printf '%s\n' "$_cannot" | grep -c .)
+        _example=$(db_value accounts_example)
+        _fits=1
+        if [ "$_method" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then _fits=0; fi
+        _text="$(($(db_value names_short) + 0)) accounts are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }").$([ "$_fits" = 0 ] && echo " As they are, they can not log in: Maia looks for the full address.")
+
+Renamed to the full address, they log in with that. Nothing else of them changes, and the old names are kept, for a way back.$([ "$_method" = imap ] && echo " Your mail server has to take the full address as the login name.")$([ "$_internal" = 1 ] && [ "$_own" -gt 0 ] && echo " Tell the $_own with a password of Maia's own.")"
+        if [ $((_nd + _nc)) -gt 0 ]; then
+            _text="$_text
+
+$([ "$_nd" -gt 0 ] && echo "$_nd would log in with another name, not only a longer one. ")$([ "$_nc" -gt 0 ] && echo "$_nc can not be renamed$([ "$_method" = imap ] && echo ", and could not log in then").")"
+        fi
+        if [ "$want_db_accounts" != ask ]; then
+            _accounts=$want_db_accounts
+        elif [ "$mode" != none ]; then
+            _settled=1
+            while :; do
+                if [ "$_fits" = 0 ]; then
+                    _default=rename
+                    set -- rename "Name them by their full address" \
+                        short "Keep the names; log in by the part before the @"
+                else
+                    _default=keep
+                    set -- keep "Keep the names they have" \
+                        rename "Name them by their full address"
+                fi
+                [ $((_nd + _nc)) = 0 ] || set -- "$@" list "Show those $((_nd + _nc)) first"
+                _accounts=$(db_ask "The names of the accounts" "$_text" "$_default" "$@" stop "Stop here; nothing is started")
+                [ "$_accounts" = list ] || break
+                _list=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+                {
+                    if [ "$_nd" -gt 0 ]; then
+                        echo "Another name to log in with, not only a longer one:"
+                        printf '%s\n' "$_differ" | sed 's/^/  /'
+                    fi
+                    if [ "$_nc" -gt 0 ]; then
+                        [ "$_nd" = 0 ] || echo
+                        echo "These can not be renamed, and need a person first:"
+                        printf '%s\n' "$_cannot" | sed 's/^/  /'
+                    fi
+                } >"$_list"
+                ui_textbox "The names of the accounts" "$_list"
+                rm -f "$_list"
+            done
+            case "$_accounts" in
+                rename) ;;
+                short)
+                    put MAIA_ADDRESS_REWRITING_TYPE 0
+                    say "  logins: by the part before the @, as the accounts are named"
+                    _accounts=keep ;;
+                keep) ;;
+                *) db_stop "Stopped before the names of the accounts were settled." ;;
+            esac
+        else
+            say "  accounts: $(($(db_value names_short) + 0)) are named by the part before the @; --db-accounts rename names them by their full address"
+        fi
+        if [ "$_accounts" = rename ]; then
+            say "  accounts: naming $_can of them by their full address$([ "$_nc" -gt 0 ] && echo "; $_nc can not be, and keep their names")"
+            if [ "$mode" = none ] && [ $((_nd + _nc)) -gt 0 ]; then
+                printf '%s\n' "$_differ" "$_cannot" | sed -n 's/^./    &/p' | head -n 20 >&2
+                [ $((_nd + _nc)) -le 20 ] || say "    ... and $((_nd + _nc - 20)) more"
+            fi
+        fi
+    fi
+    if [ "$_accounts" = keep ] && [ "$_settled" = 0 ] && [ "$_short" -gt 0 ] && [ "$(get MAIA_AUTH_METHOD)" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
         _full=$(($(db_value accounts_full) + 0))
         _example=$(db_value accounts_example)
         _text="$_short accounts in this database are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }"). $([ "$_full" -gt 0 ] && echo "$_full are named by the full address. ")
@@ -4241,17 +4394,21 @@ With a backup of your own, the changes can go ahead. Without one, the database i
             ;;
         *) db_moved_from="" ;;
     esac
-    # .env, with what was settled here: the settings that changed are named.
-    _env=$(write_env)
-    if [ "$_env" != "$new_env" ]; then
-        _changed=$(printf '%s\n' "$_env" | grep '^[A-Z]' | while IFS= read -r _l; do
-            printf '%s\n' "$new_env" | grep -q -x -F -e "$_l" || printf '%s ' "$_l"
-        done)
-        if ! { ( umask 077; printf '%s\n' "$_env" >"$target.new" ) && mv -f "$target.new" "$target"; }; then
-            die "could not write $target"
+    db_write_env
+    if [ "$_accounts" = rename ]; then
+        say ""
+        say "Naming the accounts by their full address, in one transaction"
+        # A login through a web interface that still goes by the part before
+        # the @ would give its account the old name back.
+        # shellcheck disable=SC2086
+        if here web; then ( cd "$dir" && $compose_cmd stop maia-web ) >/dev/null 2>&1 || true; fi
+        if ! compose_run -e MAIA_ADDRESS_REWRITING_TYPE=4 "$db_check_with" maia-db-check --rename-accounts; then
+            db_stop "The accounts were not renamed (above): they keep the names they had."
         fi
-        new_env=$_env
-        say "Wrote $target${_changed:+: ${_changed% }}"
+        db_renamed=$_can
+        [ "$_method" = imap ] && put MAIA_ADDRESS_REWRITING_TYPE 4
+        if here web && [ "$_internal" = 1 ]; then put MAIA_INTERNAL_LOGIN email; fi
+        db_write_env
     fi
     return 0
 }
@@ -4404,6 +4561,14 @@ fi
             echo "     The database as it was before the changes is in"
             echo "     $db_backup_dir"
         fi
+        _n=$((_n + 1))
+    fi
+    if [ "$db_renamed" -gt 0 ]; then
+        echo "  $_n. $db_renamed accounts are named by their full address now, and log in with it:"
+        echo "     - another host with the web interface or maia-cron on this database needs"
+        echo "       MAIA_ADDRESS_REWRITING_TYPE=4 in its .env as well, before anyone logs"
+        echo "       in there: with 0, a login gives the account its short name again;"
+        echo "     - the way back is in the README (\"The names of the accounts\")."
         _n=$((_n + 1))
     fi
     if [ -n "$db_packet_note" ]; then

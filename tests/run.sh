@@ -532,6 +532,7 @@ docker run -d --name "$web" --network "$net" -p 127.0.0.1::80 -p 127.0.0.1::443 
     -e MAIA_DB_PASSWORD_FILE=/run/secrets/maia-db-password \
     -e MAIA_URL_PATH=/mail -e MAIA_EXTRA_PATHS=/hosted-mail \
     -e MAIA_DEFAULT_LANGUAGE=en -e MAIA_INSTANCE_HOSTED_MAIL_DEFAULT_LANGUAGE=de \
+    -e MAIA_INSTANCE_HOSTED_MAIL_INTERNAL_LOGIN=email \
     -e MAIA_ADMIN_TOOLS=1 \
     "${mail_env[@]}" \
     "$WEB_IMAGE" >/dev/null
@@ -582,6 +583,21 @@ for path in mail hosted-mail; do
         ok "/$path uses its own settings (\"$want\")"
     else
         fail "/$path should show \"$want\""
+    fi
+    # And what each asks for, where Maia keeps the passwords: a name unless
+    # MAIA_INTERNAL_LOGIN says the address, here for one path.
+    if ! docker exec "$web" grep -q 'auth_internal_login' /var/www/maia/config.php.dist; then
+        skipped "this Maia source's login page has no \$auth_internal_login"
+        continue
+    fi
+    case "$path" in
+        mail) want="Username:" ;;
+        *) want="E-Mail-Adresse:" ;;
+    esac
+    if grep -q "$want" <<<"$page"; then
+        ok "/$path asks for \"$want\" (MAIA_INTERNAL_LOGIN)"
+    else
+        fail "/$path should ask for \"$want\" (MAIA_INTERNAL_LOGIN)"
     fi
 done
 
@@ -5054,6 +5070,50 @@ SQL
         ok "maia-db-check counts the accounts by what they are named by, and says who cannot log in with the full address as the login name"
     else
         fail "the accounts' names: before $(grep accounts_ <<<"$names_report" | tr '\n' ' '); with four more: $(grep -i -e accounts -e REWRITING <<<"$accounts_report" | tr '\n' ' ')"
+    fi
+
+    # Naming them by the full address, and back: maiadbtool.pl's work, asked
+    # for as maia-setup does.
+    accounts_now() { sql <<<"SELECT id, user_name FROM maia_users ORDER BY id;" | tr -s '\t |' ' '; }
+    if ! docker run --rm --entrypoint grep "$CRON_IMAGE" -q 'check-account-names' /var/lib/maia/scripts/maiadbtool.pl; then
+        skipped "this Maia source's maiadbtool.pl has no --migrate-account-names"
+    else
+        accounts_before=$(accounts_now)
+        rename_rc=0
+        # shellcheck disable=SC2034 # read by cron()
+        rename_out=$(cron_extra=(-e MAIA_AUTH_METHOD=imap -e MAIA_ADDRESS_REWRITING_TYPE=0)
+                     cron maia-db-check --rename-accounts </dev/null 2>&1) || rename_rc=$?
+        if [ "$(accounts_of migrate "$(sed 's/^report names_/report accounts_/' <<<"$accounts_report")")" -ge 3 ] \
+                && grep -q '^report names_differ=dbcheck-other: someone.else@example.com$' <<<"$accounts_report" \
+                && [ "$rename_rc" != 0 ] && [ "$(accounts_now)" = "$accounts_before" ]; then
+            ok "the report says which accounts can be named by their full address, and who logs in with another name then; with MAIA_ADDRESS_REWRITING_TYPE=0 nothing is renamed"
+        else
+            fail "accounts to rename: $(grep names_ <<<"$accounts_report" | tr '\n' ' '); with type 0: status $rename_rc, $(tail -n 2 <<<"$rename_out")"
+        fi
+        rename_rc=0
+        # shellcheck disable=SC2034 # read by cron()
+        rename_out=$(cron_extra=(-e MAIA_AUTH_METHOD=imap -e MAIA_ADDRESS_REWRITING_TYPE=4)
+                     cron maia-db-check --rename-accounts </dev/null 2>&1) || rename_rc=$?
+        accounts_after=$(accounts_now)
+        if [ "$rename_rc" = 0 ] && grep -q '9000 dbcheck-short@example.com' <<<"$accounts_after" && grep -q '9002 someone.else@example.com' <<<"$accounts_after" \
+                && grep -q '9003 dbcheck-own@example.com' <<<"$accounts_after" && grep -q '9001 dbcheck-full@example.com' <<<"$accounts_after"; then
+            ok "maia-db-check --rename-accounts names them by their full address"
+        else
+            fail "--rename-accounts: status $rename_rc; $(grep dbcheck <<<"$accounts_after" | tr '\n' '|'); $(tail -n 4 <<<"$rename_out")"
+        fi
+        # shellcheck disable=SC2034 # read by cron()
+        renamed_check=$(cron_extra=(-e MAIA_AUTH_METHOD=imap -e MAIA_ADDRESS_REWRITING_TYPE=0)
+                        cron maia-db-check --check </dev/null 2>/dev/null) || true
+        rename_rc=0
+        # shellcheck disable=SC2034 # read by cron()
+        rename_out=$(cron_extra=(-e MAIA_AUTH_METHOD=imap -e MAIA_ADDRESS_REWRITING_TYPE=0)
+                     cron maia-db-check --restore-accounts </dev/null 2>&1) || rename_rc=$?
+        if grep -q '^warn accounts were named by their full address, and MAIA_ADDRESS_REWRITING_TYPE is not 4' <<<"$renamed_check" \
+                && [ "$rename_rc" = 0 ] && [ "$(accounts_now)" = "$accounts_before" ]; then
+            ok "a host that still goes by the short names is told so (maia-setup --check), and --restore-accounts gives every account its old name back"
+        else
+            fail "--restore-accounts: status $rename_rc; $(diff <(echo "$accounts_before") <(accounts_now) | head -n 6 | tr '\n' '|'); the check: $(grep -i account <<<"$renamed_check" | tr '\n' '|')"
+        fi
     fi
     sql <<<"DELETE FROM users WHERE id BETWEEN 9000 AND 9003; DELETE FROM maia_users WHERE id BETWEEN 9000 AND 9003;"
 

@@ -17,9 +17,9 @@
 #   DB_REPORT         a file: what "maia-db-check --report" prints (else a
 #                     database with nothing to say)
 #   DB_REPORT_STATUS  its exit status
-#   DB_BACKUP_STATUS, DB_UPGRADE_STATUS, DB_MIGRATE_STATUS, DB_INIT_STATUS
-#                     exit status of --backup, --upgrade-layout,
-#                     --migrate-names and of maia-db-init
+#   DB_BACKUP_STATUS, DB_UPGRADE_STATUS, DB_MIGRATE_STATUS, DB_RENAME_STATUS,
+#   DB_INIT_STATUS    exit status of --backup, --upgrade-layout,
+#                     --migrate-names, --rename-accounts and of maia-db-init
 # and for maia-share, which maia-setup --join runs with "docker run" and
 # --share with "docker compose run":
 #   SHARE_FIXTURE     a folder as "maia-share fetch" writes it (info, env,
@@ -76,6 +76,7 @@ case "$*" in
         exit "${DB_BACKUP_STATUS:-0}" ;;
     "compose run "*"maia-db-check --upgrade-layout") exit "${DB_UPGRADE_STATUS:-0}" ;;
     "compose run "*"maia-db-check --migrate-names "*) exit "${DB_MIGRATE_STATUS:-0}" ;;
+    "compose run "*"maia-db-check --rename-accounts") exit "${DB_RENAME_STATUS:-0}" ;;
     "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
     "run "*"--entrypoint maia-share "*" fetch "*)
         out="" in="" prev=""

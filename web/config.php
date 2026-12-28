@@ -100,10 +100,15 @@ $purifier_cache = '/var/www/cache';
 // config.local.php. (Microsoft Exchange Server: imap.)
 $auth_method = $maia_env('MAIA_AUTH_METHOD', $auth_method);
 
+// What the login page asks for where Maia keeps the passwords (internal):
+// "username" ("Username:") or "email" ("E-mail Address:"), for accounts named
+// after their addresses. It takes either from whoever logs in.
+$auth_internal_login = strtolower($maia_env('MAIA_INTERNAL_LOGIN', $auth_internal_login ?? 'username'));
+
 // How the e-mail address typed at the login page becomes the mail server login:
 // 0 = local part ("joe"), 4 = full address ("joe@example.com"). See config.php.dist
 // for 1-3. This also decides Maia's user names, so keep the value an existing
-// installation already used.
+// installation already used, or have maia-setup rename the accounts.
 $address_rewriting_type = (int) $maia_env('MAIA_ADDRESS_REWRITING_TYPE', (string) $address_rewriting_type);
 $routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
 
