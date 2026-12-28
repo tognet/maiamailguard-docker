@@ -111,8 +111,8 @@
 # in the database unless --db-layout, --db-names or --db-accounts says so.
 #
 # Where the accounts are named by the part before the @ of their address, as an
-# older Maia did, it offers to name them by the full address, which logins then
-# go by (MAIA_ADDRESS_REWRITING_TYPE=4). It says first how many there are, who
+# older Maia did, it offers to name them by the full address, and to have logins
+# go by it (MAIA_ADDRESS_REWRITING_TYPE=4). It says first how many there are, who
 # logs in with another name afterwards, and which cannot be renamed. The old
 # names are kept in the database: maia-db-check --restore-accounts goes back.
 #
@@ -2785,7 +2785,7 @@ if here web || here cron; then
         ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
         choose MAIA_ADDRESS_REWRITING_TYPE 4 "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?
 
-Maia names the accounts by it too. If Maia has used this database before, keep what it was then, even if your mail server takes both: an account named joe is not found as joe@example.com. (Before the start, the accounts can be renamed to their full address.)" \
+The full address is the better one where it takes that: with the part before the @, one password is good for the same name in every domain that Maia filters. Accounts that an older Maia named joe are found by joe@example.com, too." \
             4 "The full address: joe@example.com" \
             0 "Only the part before the @: joe"
     fi
@@ -4156,12 +4156,15 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
     fi
 
     # --- what the accounts are named by, and what an IMAP login looks for
-    # With MAIA_ADDRESS_REWRITING_TYPE=4 a login looks for an account named by
-    # the full address. Accounts of an older Maia are named by the part before
-    # the @ as a rule, and each of those logins would be refused, though the
-    # mail server says yes. Accounts with a password of Maia's own log in by
-    # the name itself: they count only where no other instance of the web
-    # interface (MAIA_EXTRA_PATHS) is theirs.
+    # With MAIA_ADDRESS_REWRITING_TYPE=4 the mail server is asked for the full
+    # address, and with 0 for the part before the @ alone. Accounts of an older
+    # Maia are named by that part as a rule. A login by the full address finds
+    # them all the same, unless the image's Maia is from before December 2026:
+    # that one refuses it, though the mail server says yes. (Its maiadbtool.pl
+    # does not know --check-account-names, and the report has no names_...
+    # lines.) Accounts with a password of Maia's own log in by the name itself:
+    # they count only where no other instance of the web interface
+    # (MAIA_EXTRA_PATHS) is theirs.
     _short=$(db_value accounts_short) _own=$(db_value accounts_short_own)
     case "$_short$_own" in "" | *[!0-9]*) _short=0 _own=0 ;; esac
     _method=$(get MAIA_AUTH_METHOD) _internal=0
@@ -4172,11 +4175,11 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
         _short=$((_short + _own))
     fi
 
-    # They can also be named by the full address, for good: maiadbtool.pl
-    # --migrate-account-names, where the image's Maia has it.
-    _accounts=keep _settled=0
+    # They can also be named by the full address: maiadbtool.pl
+    # --migrate-account-names.
+    _accounts=keep _finds=0
     _can=$(db_value names_migrate)
-    case "$_can" in "" | *[!0-9]*) _can=0 ;; esac
+    case "$_can" in "" | *[!0-9]*) _can=0 ;; *) _finds=1 ;; esac
     case "$_method" in imap | internal) ;; *) _can=0 ;; esac
     here web || [ "$want_db_accounts" = rename ] || _can=0
     if [ "$_can" -gt 0 ]; then
@@ -4192,29 +4195,47 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
         _differ=$(db_values names_differ) _cannot=$(db_values names_cannot)
         _nd=$(printf '%s\n' "$_differ" | grep -c .) _nc=$(printf '%s\n' "$_cannot" | grep -c .)
         _example=$(db_value accounts_example)
-        _fits=1
-        if [ "$_method" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then _fits=0; fi
-        _text="$(($(db_value names_short) + 0)) accounts are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }").$([ "$_fits" = 0 ] && echo " As they are, they can not log in: Maia looks for the full address.")
+        # As things are, logins go by the short names, or by the full address.
+        _by=full
+        if [ "$_method" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" != 4 ]; then _by=short; fi
+        _domains=$(db_value domains)
+        case "$_domains" in "" | *[!0-9]*) _domains=0 ;; esac
+        _text="$(($(db_value names_short) + 0)) accounts are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }")."
+        if [ "$_by" = short ]; then
+            _text="$_text Your mail server is asked for that part alone$([ "$_domains" -gt 1 ] && echo ", so one password is good for the same name in each of the $_domains domains").
 
-Renamed to the full address, they log in with that. Nothing else of them changes, and the old names are kept, for a way back.$([ "$_method" = imap ] && echo " Your mail server has to take the full address as the login name.")$([ "$_internal" = 1 ] && [ "$_own" -gt 0 ] && echo " Tell the $_own with a password of Maia's own.")"
+Going by the full address ends that, if your mail server takes it as the login name. The accounts are renamed to it. Nothing else of them changes, and the old names are kept, for a way back."
+        elif [ "$_method" = imap ]; then
+            _text="$_text Logins by the full address find them all the same.
+
+Renamed to it, they are named as those that Maia makes itself. Nothing else of them changes, and the old names are kept, for a way back."
+        else
+            _text="$_text
+
+They can be renamed to the full address, as Maia names those that it makes itself. Nothing else of them changes, and the old names are kept, for a way back."
+        fi
+        if [ "$_internal" = 1 ] && [ "$_own" -gt 0 ]; then
+            _text="$_text Tell the $_own with a password of Maia's own: they type the full address then."
+        fi
         if [ $((_nd + _nc)) -gt 0 ]; then
             _text="$_text
 
-$([ "$_nd" -gt 0 ] && echo "$_nd would log in with another name, not only a longer one. ")$([ "$_nc" -gt 0 ] && echo "$_nc can not be renamed$([ "$_method" = imap ] && echo ", and could not log in then").")"
+$([ "$_nd" -gt 0 ] && echo "$_nd would log in with a different name. ")$([ "$_nc" -gt 0 ] && echo "$_nc can not be renamed.")"
         fi
         if [ "$want_db_accounts" != ask ]; then
             _accounts=$want_db_accounts
         elif [ "$mode" != none ]; then
-            _settled=1
             while :; do
-                if [ "$_fits" = 0 ]; then
-                    _default=rename
-                    set -- rename "Name them by their full address" \
-                        short "Keep the names; log in by the part before the @"
-                else
+                if [ "$_by" = short ]; then
                     _default=keep
-                    set -- keep "Keep the names they have" \
-                        rename "Name them by their full address"
+                    set -- keep "Keep the short names" \
+                        rename "Go by the full address, and name them so"
+                else
+                    # Nothing changes for whoever logs in through the mail server.
+                    _default=rename
+                    [ "$_method" = imap ] || _default=keep
+                    set -- rename "Name them by their full address" \
+                        keep "Keep the names they have"
                 fi
                 [ $((_nd + _nc)) = 0 ] || set -- "$@" list "Show those $((_nd + _nc)) first"
                 _accounts=$(db_ask "The names of the accounts" "$_text" "$_default" "$@" stop "Stop here; nothing is started")
@@ -4222,12 +4243,12 @@ $([ "$_nd" -gt 0 ] && echo "$_nd would log in with another name, not only a long
                 _list=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
                 {
                     if [ "$_nd" -gt 0 ]; then
-                        echo "Another name to log in with, not only a longer one:"
+                        echo "A different name to log in with, not only a longer one:"
                         printf '%s\n' "$_differ" | sed 's/^/  /'
                     fi
                     if [ "$_nc" -gt 0 ]; then
                         [ "$_nd" = 0 ] || echo
-                        echo "These can not be renamed, and need a person first:"
+                        echo "These can not be renamed, and need a person first$([ "$_by" = short ] && echo " (their logins may be refused otherwise)"):"
                         printf '%s\n' "$_cannot" | sed 's/^/  /'
                     fi
                 } >"$_list"
@@ -4235,16 +4256,11 @@ $([ "$_nd" -gt 0 ] && echo "$_nd would log in with another name, not only a long
                 rm -f "$_list"
             done
             case "$_accounts" in
-                rename) ;;
-                short)
-                    put MAIA_ADDRESS_REWRITING_TYPE 0
-                    say "  logins: by the part before the @, as the accounts are named"
-                    _accounts=keep ;;
-                keep) ;;
+                rename | keep) ;;
                 *) db_stop "Stopped before the names of the accounts were settled." ;;
             esac
         else
-            say "  accounts: $(($(db_value names_short) + 0)) are named by the part before the @; --db-accounts rename names them by their full address"
+            say "  accounts: $(($(db_value names_short) + 0)) are named by the part before the @$([ "$_by" = full ] && [ "$_method" = imap ] && echo ", and logins by the full address find them"); --db-accounts rename names them by it$([ "$_by" = short ] && echo ", and has logins go by it")"
         fi
         if [ "$_accounts" = rename ]; then
             say "  accounts: naming $_can of them by their full address$([ "$_nc" -gt 0 ] && echo "; $_nc can not be, and keep their names")"
@@ -4254,7 +4270,7 @@ $([ "$_nd" -gt 0 ] && echo "$_nd would log in with another name, not only a long
             fi
         fi
     fi
-    if [ "$_accounts" = keep ] && [ "$_settled" = 0 ] && [ "$_short" -gt 0 ] && [ "$(get MAIA_AUTH_METHOD)" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+    if [ "$_finds" = 0 ] && [ "$_short" -gt 0 ] && [ "$(get MAIA_AUTH_METHOD)" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
         _full=$(($(db_value accounts_full) + 0))
         _example=$(db_value accounts_example)
         _text="$_short accounts in this database are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }"). $([ "$_full" -gt 0 ] && echo "$_full are named by the full address. ")

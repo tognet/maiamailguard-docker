@@ -107,8 +107,8 @@ $auth_internal_login = strtolower($maia_env('MAIA_INTERNAL_LOGIN', $auth_interna
 
 // How the e-mail address typed at the login page becomes the mail server login:
 // 0 = local part ("joe"), 4 = full address ("joe@example.com"). See config.php.dist
-// for 1-3. This also decides Maia's user names, so keep the value an existing
-// installation already used, or have maia-setup rename the accounts.
+// for 1-3. With 4 a login finds the account by its address, whatever it is
+// named; with 0 one password is good for the same name in every domain.
 $address_rewriting_type = (int) $maia_env('MAIA_ADDRESS_REWRITING_TYPE', (string) $address_rewriting_type);
 $routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
 

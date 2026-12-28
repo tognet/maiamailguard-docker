@@ -28,7 +28,7 @@
 #   maia-db-check --rename-accounts, --restore-accounts
 #       maiadbtool.pl --migrate-account-names: names each account that has the
 #       part before the @ of its address for a name by the full address, where
-#       MAIA_ADDRESS_REWRITING_TYPE is 4; and the way back, where it is 0.
+#       MAIA_ADDRESS_REWRITING_TYPE is 4; and the way back.
 #   maia-db-check --migrate-names NAME[,NAME...] [--to maia]
 #       Files the site-wide Bayes data and sender reputation kept under NAME
 #       under "maia" (or the name given with --to), in one transaction:
@@ -203,9 +203,10 @@ sub txrep_names {
 
 # What the accounts are named by. An IMAP login looks for an account of the
 # name that MAIA_ADDRESS_REWRITING_TYPE makes of the address typed: 0 the part
-# before the @, 4 all of it. One that has the address under the other name is
-# refused, though the mail server said yes: "Possible case mixup rejected", or
-# "Maia has this address under another account".
+# before the @, 4 all of it. With 4 it also finds the one whose primary address
+# that is, unless Maia is from before December 2026 (names_plan, below, says
+# nothing then): that one refuses it, though the mail server said yes
+# ("Possible case mixup rejected").
 # Returned: { short, full } of the accounts without a password of Maia's own,
 # { short_own, full_own } of those with one, which log in by the name itself,
 # and an example of a short name with its address. Nothing where it cannot be
@@ -226,6 +227,15 @@ sub account_names {
         $n{example} //= one_line("$name $address") if $kind eq 'short' && !$own && lc $name eq lc $local;
     }
     return \%n;
+}
+
+# How many domains Maia filters mail for, without its two defaults.
+sub domain_count {
+    my $rows = eval {
+        local $dbh->{PrintError} = 0;
+        $dbh->selectcol_arrayref('SELECT domain FROM maia_domains');
+    } or return 0;
+    return scalar grep { defined && !/^\@(?:\.|example\.com)\z/i } @$rows;
 }
 
 # What maiadbtool.pl --check-account-names says: how many of the accounts named
@@ -368,6 +378,7 @@ sub report {
                 print "report accounts_$_=$named->{$_}\n" for qw(short full short_own full_own);
                 print "report accounts_example=$named->{example}\n" if defined $named->{example};
             }
+            print "report domains=" . domain_count() . "\n";
             if (my $plan = $named ? names_plan() : undef) {
                 print "report names_$_=$plan->{$_}\n" for qw(short migrate kept);
                 print "report names_differ=" . one_line($_) . "\n" for @{ $plan->{differs} };
@@ -424,13 +435,14 @@ sub report {
         print "Accounts named by the part before the \@: $short; by the full address: $full"
             . ($named->{short_own} + $named->{full_own}
                 ? "; with a password of Maia's own: " . ($named->{short_own} + $named->{full_own}) : '') . "\n";
-        if ($named->{short} && lc env_value('MAIA_AUTH_METHOD', 'internal') eq 'imap'
+        my $plan = $short ? names_plan() : undef;
+        if (!$plan && $named->{short} && lc env_value('MAIA_AUTH_METHOD', 'internal') eq 'imap'
             && env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0) == 4) {
             print "  MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: $named->{short} of them cannot log in"
                 . (defined $named->{example} ? " (" . (split / /, $named->{example})[0] . ", for one)" : '')
                 . ". With 0 they can.\n";
         }
-        if ($short && (my $plan = names_plan())) {
+        if ($plan) {
             print "  $plan->{migrate} of them can be named by the full address: maia-setup offers it"
                 . (@{ $plan->{cannot} } ? '; ' . scalar(@{ $plan->{cannot} }) . ' cannot' : '') . "\n"
                 . "  (maia-cron-run maiadbtool.pl --check-account-names lists them)\n" if $plan->{migrate} || @{ $plan->{cannot} };
@@ -481,25 +493,28 @@ sub check_lines {
 
     # The accounts, and the login name.
     my $method = lc env_value('MAIA_AUTH_METHOD', 'internal');
-    my $renamed = 0;    # and the login name is not the one that goes with it
-    if ($method eq 'imap' && env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0) != 4 && $named && $named->{full} + $named->{full_own}) {
-        my $plan = names_plan();
-        if ($plan && $plan->{kept}) {
-            $renamed = 1;
-            $line->('warn', "accounts were named by their full address, and MAIA_ADDRESS_REWRITING_TYPE is not 4: a login gives the account its short name again");
-            $line->('do', 'set it to 4 in .env on every host with the web interface or the maintenance scripts, then docker compose up -d');
-        }
-    }
     if ($named && $method eq 'imap') {
         my $type  = env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0);
         my $other = grep { /^MAIA_INSTANCE_\w+_AUTH_METHOD\z/ && lc $ENV{$_} eq 'internal' } keys %ENV;
         my $short = $named->{short} + ($other ? 0 : $named->{short_own});
-        if ($type == 4 && $short) {
-            $line->('warn', "$short accounts are named by the part before the @ of their address"
+        my $plan  = names_plan();
+        my $domains = domain_count();
+        if ($type != 4 && $plan && $plan->{kept}) {
+            $line->('warn', "accounts were named by their full address, and MAIA_ADDRESS_REWRITING_TYPE is not 4: a login gives the account its short name again");
+            $line->('do', 'set it to 4 in .env on every host with the web interface or the maintenance scripts, then docker compose up -d');
+        } elsif ($type == 4 && $short && !$plan) {
+            # (a Maia from before December 2026)
+            $line->('warn', "$short accounts are named by the part before the \@ of their address"
                 . (defined $named->{example} ? sprintf(' (%s, for one, is %s)', split(/ /, $named->{example}, 2)) : '') . ', and MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: their logins are refused, though the mail server takes the password');
-            $line->('do', './maia-setup offers what helps: naming the accounts by their full address, or MAIA_ADDRESS_REWRITING_TYPE=0');
-        } elsif (!$renamed) {
-            $line->('ok', "the accounts can log in by the name they have (MAIA_ADDRESS_REWRITING_TYPE=$type)");
+            $line->('do', 'set it to 0 in .env, and docker compose up -d: ./maia-setup offers it');
+        } else {
+            $line->('ok', "logins find the accounts by the name they have (MAIA_ADDRESS_REWRITING_TYPE=$type)");
+            if ($type == 0 && $domains > 1) {
+                $line->('note', "the mail server is asked for the part before the \@ alone, and Maia filters $domains domains: one password is good for the same name in each of them");
+                $line->('do', './maia-setup offers to go by the full address, where your mail server takes it');
+            } elsif ($type == 4 && $plan && $plan->{migrate}) {
+                $line->('note', "$plan->{migrate} accounts still have the part before the \@ for a name; ./maia-setup offers to name them by their address, as new ones are");
+            }
         }
     }
 
