@@ -2639,6 +2639,40 @@ DOCKERFILE
             docker logs "$web_auth" 2>&1 | tail -n 8
             docker logs "$imap" 2>&1 | tail -n 5
         fi
+        # That account is named by the part before the @, as the mail server was
+        # asked for that. A login by the full address finds it all the same,
+        # and leaves its name; it finds one named by the address as well. With
+        # the short name for a login, that one gets its short name back.
+        name_of_mailbox() {
+            echo "SELECT user_name FROM maia_users WHERE id = (SELECT maia_user_id FROM users WHERE email = 'mailbox@example.com');" | sql | tr -d '[:space:]'
+        }
+        if ! docker exec "$web" grep -q 'account_exists' /var/www/maia/xlogin.php; then
+            skipped "with this Maia source, a login by the full address does not find an account named by the part before the @"
+        else
+            by_name="\$auth_method = 'imap'; \$auth_imap_host = 'imap.test'; \$auth_imap_port = 143; $imap_ca \$address_rewriting_type ="
+            name_1=$(name_of_mailbox)
+            where=$(web_login_as mailbox@example.com mailbox-password "$by_name 4;")
+            if [ "$name_1" = mailbox ] && grep -q 'index\.php' <<<"$where" && [ "$(name_of_mailbox)" = mailbox ]; then
+                ok "a login by the full address finds the account named by the part before the @, and leaves its name"
+            else
+                fail "a login by the full address for the account '$name_1': sent to '${where:-nowhere}', named '$(name_of_mailbox)' now"
+                docker logs "$web_auth" 2>&1 | tail -n 5
+            fi
+            echo "UPDATE maia_users SET user_name = 'mailbox@example.com' WHERE id = (SELECT maia_user_id FROM users WHERE email = 'mailbox@example.com');" | sql >/dev/null
+            where=$(web_login_as mailbox@example.com mailbox-password "$by_name 4;")
+            name_1=$(name_of_mailbox)
+            if grep -q 'index\.php' <<<"$where" && [ "$name_1" = mailbox@example.com ]; then
+                ok "and one named by the full address"
+            else
+                fail "a login by the full address for the account of that name: sent to '${where:-nowhere}', named '$name_1' now"
+            fi
+            where=$(web_login_as mailbox@example.com mailbox-password "$by_name 0;")
+            if grep -q 'index\.php' <<<"$where" && [ "$(name_of_mailbox)" = mailbox ]; then
+                ok "a web interface that goes by the part before the @ gives it its short name back (what maia-setup --check warns of)"
+            else
+                fail "a login by the part before the @: sent to '${where:-nowhere}', named '$(name_of_mailbox)' now"
+            fi
+        fi
         where=$(web_login_as mailbox@example.com wrong-password \
             "\$auth_method = 'imap'; \$auth_imap_host = 'imap.test'; \$auth_imap_port = 143; $imap_ca")
         if ! grep -q 'index\.php' <<<"$where"; then
