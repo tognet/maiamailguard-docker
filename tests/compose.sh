@@ -521,6 +521,14 @@ saw() {
     done
     ok "$text"
 }
+# (The mail server and the web interface were started again just now.)
+both_healthy() {
+    local service
+    for service in maia-mx maia-web; do
+        [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose "$one" ps -q "$service")" 2>/dev/null)" = healthy ] || return 1
+    done
+}
+wait_until 120 both_healthy || fail "maia-mx and maia-web are not healthy"
 look
 if [ "$look_status" = 2 ]; then ok "maia-setup --check ends with 2 where something does not work"; else fail "maia-setup --check ended with $look_status"; fi
 saw "it finds the containers, the database, the login page and the schedule as they should be" \
