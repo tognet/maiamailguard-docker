@@ -4534,7 +4534,9 @@ if [ "$kind" = maia-database ]; then
             rm -f "$clean_dir/own/scan/maiad.local.conf"
             # shellcheck disable=SC2016 # Perl's variables
             printf '%s\n' '$enable_db = 1;' '$max_servers = 3;' '$sa_spam_subject_tg = "x";' 'my $mine = 1;' >"$clean_dir/own/scan/maiad.local.conf"
-            chmod -R a+rX "$clean_dir/own/spamassassin" 2>/dev/null; chmod a+r "$clean_dir/own/scan/maiad.local.conf"
+            # (Only what was written here: the container's own files there can be root's.)
+            chmod a+r "$clean_dir/own/spamassassin/local.cf" "$clean_dir/own/spamassassin/dnswl.cf" \
+                "$clean_dir/own/spamassassin/v310.pre" "$clean_dir/own/scan/maiad.local.conf"
             # shellcheck disable=SC2016 # Perl's variables
             scan_says "and on an old host's it names what is out of date, what the image sets itself, and what has not been read yet" \
                 '^warn /opt/maia/spamassassin has changed since the filter started, which goes by the old files: dnswl.cf, local.cf, v310.pre' \
