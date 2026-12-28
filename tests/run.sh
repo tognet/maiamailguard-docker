@@ -4543,7 +4543,12 @@ if [ "$kind" = maia-database ]; then
     from_defaults=$(awk_from -v mode=defaults role=maiad "$from_work/maiad.conf.tmpl" role=maia "$from_work/maia.conf.tmpl" \
                         role=web "$from_work/config.php.dist" | LC_ALL=C sort -u)
     from_missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$from_defaults") <(printf '%s\n' "$from_table"))
-    from_known_diff=$(diff <(printf '%s\n' "$from_known") <(grep '^K' <<<"$from_table") || true)
+    # maiad's settings exactly: one it does not declare stops it. The web
+    # interface's list may be ahead of this source: there, one that nothing
+    # reads yet does no harm, and the next Maia can be tested before the pin
+    # moves.
+    from_known_diff=$( { diff <(grep $'^K\tmaiad\t' <<<"$from_known") <(grep $'^K\tmaiad\t' <<<"$from_table") || true
+                         LC_ALL=C comm -23 <(grep $'^K\tweb\t' <<<"$from_known") <(grep $'^K\tweb\t' <<<"$from_table"); } )
     if [ -n "$from_known" ] && [ -z "$from_known_diff" ] && [ -z "$from_missing" ]; then
         ok "setup/maia-defaults.txt has this source's template values, and the settings its maiad and web interface know"
     else
