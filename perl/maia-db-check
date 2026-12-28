@@ -189,7 +189,8 @@ sub txrep_names {
 # What the accounts are named by. An IMAP login looks for an account of the
 # name that MAIA_ADDRESS_REWRITING_TYPE makes of the address typed: 0 the part
 # before the @, 4 all of it. One that has the address under the other name is
-# refused, though the mail server said yes ("Possible case mixup rejected").
+# refused, though the mail server said yes: "Possible case mixup rejected", or
+# "Maia has this address under another account".
 # Returned: { short, full } of the accounts without a password of Maia's own,
 # { short_own, full_own } of those with one, which log in by the name itself,
 # and an example of a short name with its address. Nothing where it cannot be

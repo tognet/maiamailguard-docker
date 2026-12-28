@@ -3467,9 +3467,10 @@ fi
 
 # --- rows which point at nothing: --check-data and --repair-data --------------------
 # Nothing in the database keeps its ids valid, so a row deleted by hand leaves
-# others pointing at nothing. The web interface then refuses a login with
-# "Possible case mixup rejected" when an account was deleted by hand and added
-# again. maiadbtool.pl --check-data lists such rows and what --repair-data
+# others pointing at nothing. The web interface then refuses a login, though
+# the password is right, when an account was deleted by hand and added again:
+# "Possible case mixup rejected", or in later Maia sources "Maia has this
+# address under another account". maiadbtool.pl --check-data lists such rows and what --repair-data
 # does about them; --repair-data makes those repairs. Accounts, addresses and
 # policies with ids from 920001 are made here, each broken the way a hand-made
 # change breaks it. Earlier tests may leave repairs of their own (the
@@ -3492,8 +3493,9 @@ else
         case "$(tail -n 1 <<<"$page")" in
             *index.php*) echo ok ;;
             # Desert Sand, the MySQL schema's default theme, puts the reason
-            # on a line of its own.
-            *) sed 's/<[^>]*>/ /g' <<<"$page" | tr -s ' \n' '  ' | grep -o -m 1 'Login for user[^)]*)' ;;
+            # on a line of its own. Where the page words it otherwise: its text.
+            *) page=$(sed 's/<[^>]*>/ /g' <<<"$page" | tr -s ' \n\t' ' ')
+               grep -o -m 1 'Login for user[^)]*)' <<<"$page" || printf '%s\n' "${page:0:600}" ;;
         esac
     }
     # Every row made here, to see whether the check changed any.
@@ -3543,8 +3545,8 @@ INSERT INTO maia_users (id, user_name, primary_email_id, password)
 SQL
     [ "$db_type" = pgsql ] && echo "SELECT setval(pg_get_serial_sequence('maia_users', 'id'), 920006);" | sql >/dev/null
     data_broken=$(data_login data-plain@example.com)
-    if [ "$data_before" = ok ] && grep -q 'Possible case mixup rejected' <<<"$data_broken"; then
-        ok "an account deleted and added again by hand can not log in: \"Possible case mixup rejected\""
+    if [ "$data_before" = ok ] && grep -q -e 'Possible case mixup rejected' -e 'Maia has this address under another account' <<<"$data_broken"; then
+        ok "an account deleted and added again by hand can not log in, and the page says why: \"$(grep -o -e 'Possible case mixup rejected' -e 'Maia has this address under another account' <<<"$data_broken" | head -n 1)\""
     else
         fail "the account deleted and added again by hand: login before '$data_before', after '$data_broken'"
     fi

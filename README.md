@@ -1327,8 +1327,9 @@ without a reverse proxy.
 `0` only the part before the @. That is the name your mail server is asked
 for, and also the name Maia looks for among its own accounts. A database that
 an older Maia has used often has accounts named by the part before the @.
-With `4` those logins are refused, "Possible case mixup rejected", though the
-mail server accepted the password. So keep what the database has been used
+With `4` those logins are refused, though the mail server accepted the
+password: the page says "Possible case mixup rejected", or that Maia has the
+address under another account. So keep what the database has been used
 with, even if your mail server takes both. `maia-setup` looks at the accounts
 before it starts Maia on a database in use, and offers what fits them;
 `docker compose exec maia-cron maia-db-check` shows it at any time.
