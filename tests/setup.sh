@@ -872,6 +872,52 @@ run_suite() {
         fail "different names: $(grep 'USER=' "$host/opt/.env"); $(tail -n 8 "$host/out")"
     fi
 
+    # What the accounts are named by, against the login name of IMAP logins.
+    printf '%s\n' "report status=ok" "report version=PostgreSQL 16.4" "report size_mb=40" "report tables=all" "report layout=current" \
+        "report accounts_short=57" "report accounts_full=3" "report accounts_short_own=4" "report accounts_full_own=0" \
+        "report accounts_example=joe joe@example.com" "report bayes_user=maia" "report txrep_user=maia" "report bayes_sql=1" \
+        "report txrep_sql=1" "report backup=yes" >"$work/report-short.txt"
+    local imap=(MAIA_AUTH_METHOD=imap MAIA_IMAP_HOST=ssl://mail.example.com)
+    if DB_REPORT=$work/report-short.txt dbsetup db-logins --yes --up --database-in-use "${imap[@]}" \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ] \
+            && grep -q 'logins: 61 accounts are named by the part before the @, so that is the login name' "$host/out"; then
+        ok "accounts named by the part before the @: where nobody chose the login name, it follows them"
+    else
+        fail "--yes, accounts with short names: $(grep REWRITING "$host/opt/.env"); $(grep logins: "$host/out")"
+    fi
+    if DB_REPORT=$work/report-short.txt dbsetup db-logins-said --yes --up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=4 \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] \
+            && grep -q 'logins: 61 accounts are named by the part before the @, and cannot log in with MAIA_ADDRESS_REWRITING_TYPE=4; 0 fits them' "$host/out"; then
+        ok "one given on the command line stays, and what does not fit is said"
+    else
+        fail "--yes with the full address given: $(grep REWRITING "$host/opt/.env"); $(grep logins: "$host/out")"
+    fi
+    # As plain text, on a host that was set up with the full address before:
+    # Enter for everything, the login name and this question among them.
+    host=$(new_host db-logins-ask)
+    if dbrun --yes --no-up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=4 \
+            && { yes "" 2>/dev/null | head -n 30; true; } | DB_REPORT=$work/report-short.txt DOCKER_LOG="$host/log" setup --dir "$host" MAIA_DIR="$host/opt" \
+                "${own[@]}" "${imap[@]}" --plain --database-in-use --up >"$host/out" 2>&1 \
+            && grep -q '^The names of the accounts$' "$host/out" && grep -q '61 accounts in this database are named' "$host/out" \
+            && tr -s ' \n' ' ' <"$host/out" | grep -q 'joe, for one, is joe@example.com' \
+            && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 0 ]; then
+        ok "asked, Enter takes the name that the accounts have, and .env gets it"
+    else
+        fail "the question about the accounts' names: $(grep REWRITING "$host/opt/.env"); $(sed -n '/Looking at the database/,$p' "$host/out" | head -n 40)"
+    fi
+    # The internal accounts are another instance's, and all the others have
+    # their full address: nothing to ask.
+    sed -e 's/^report accounts_short=57$/report accounts_short=0/' "$work/report-short.txt" >"$work/report-own.txt"
+    if DB_REPORT=$work/report-own.txt dbsetup db-logins-two --yes --up --database-in-use "${imap[@]}" \
+            && grep -q 'logins: 4 accounts' "$host/out" \
+            && host=$(new_host db-logins-two) && mkdir -p "$host/opt" && printf '%s\n' 'MAIA_EXTRA_PATHS=/hostedmail' 'MAIA_INSTANCE_HOSTEDMAIL_AUTH_METHOD=internal' >"$host/opt/.env" \
+            && DB_REPORT=$work/report-own.txt dbrun --yes --up --database-in-use "${imap[@]}" \
+            && ! grep -q 'logins:' "$host/out" && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+        ok "accounts with a password of Maia's own do not count where another instance is theirs (MAIA_INSTANCE_..._AUTH_METHOD=internal)"
+    else
+        fail "accounts of another instance: $(grep -e REWRITING -e INSTANCE "$host/opt/.env" | tr '\n' ' '); $(grep logins: "$host/out")"
+    fi
+
     printf '%s\n' "report status=unreachable" "report where=maia@db.example.com:5432/maia" "report error=could not connect: timeout" >"$work/report-down.txt"
     if DB_REPORT=$work/report-down.txt DB_REPORT_STATUS=3 dbsetup db-down --yes --up --database-in-use; then
         fail "a database that does not answer was reported as success"

@@ -7,9 +7,11 @@
 #       tables are there, whether its layout is the current one (maiadbtool.pl
 #       --check-layout), the names SpamAssassin's Bayes data and sender
 #       reputation (TxRep) are filed under, against the names these containers
-#       use (MAIA_BAYES_USER, MAIA_TXREP_USER), and the largest message maiad
+#       use (MAIA_BAYES_USER, MAIA_TXREP_USER), the largest message maiad
 #       takes (maia_config.size_limit; with MySQL or MariaDB, also the
-#       server's max_allowed_packet, which caps it).
+#       server's max_allowed_packet, which caps it), and what the accounts are
+#       named by: the part before the @ of their address, or all of it
+#       (MAIA_ADDRESS_REWRITING_TYPE goes with that).
 #   maia-db-check --report
 #       The same, as "report NAME=VALUE" lines for maia-setup.
 #   maia-db-check --backup DIR
@@ -184,6 +186,32 @@ sub txrep_names {
     return \%names;
 }
 
+# What the accounts are named by. An IMAP login looks for an account of the
+# name that MAIA_ADDRESS_REWRITING_TYPE makes of the address typed: 0 the part
+# before the @, 4 all of it. One that has the address under the other name is
+# refused, though the mail server said yes ("Possible case mixup rejected").
+# Returned: { short, full } of the accounts without a password of Maia's own,
+# { short_own, full_own } of those with one, which log in by the name itself,
+# and an example of a short name with its address. Nothing where it cannot be
+# read. (Not counted: the defaults, "@." and "@domain", and an account whose
+# name is neither.)
+sub account_names {
+    my %n = (short => 0, full => 0, short_own => 0, full_own => 0);
+    my $rows = eval {
+        local $dbh->{PrintError} = 0;
+        $dbh->selectall_arrayref("SELECT m.user_name, CASE WHEN m.password IS NULL OR m.password = '' THEN 0 ELSE 1 END, u.email "
+                               . "FROM maia_users m JOIN users u ON u.id = m.primary_email_id ORDER BY m.id");
+    } or return undef;
+    for my $row (@$rows) {
+        my ($name, $own, $address) = map { defined $_ ? "$_" : '' } @$row;
+        my ($local) = $address =~ /^([^@].*)@[^@]+\z/s or next;
+        my $kind = lc $name eq lc $address ? 'full' : $name =~ /@/ ? next : 'short';
+        $n{ $kind . ($own ? '_own' : '') }++;
+        $n{example} //= one_line("$name $address") if $kind eq 'short' && !$own && lc $name eq lc $local;
+    }
+    return \%n;
+}
+
 # The option maiadbtool.pl has for checking the layout: --check-layout, or in
 # Maia sources from before it, --check-pg-layout (PostgreSQL only).
 sub layout_option {
@@ -243,7 +271,7 @@ sub report {
     $r{bytes}   = database_bytes();
     $r{tables}  = !@missing ? 'all' : @missing == @expected ? 'none' : 'some';
 
-    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet);
+    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet, $named);
     if ($r{tables} eq 'all') {
         my $option = layout_option('check');
         if (!defined $option) {
@@ -263,6 +291,7 @@ sub report {
         ($bayes, $accounts) = bayes_names();
         ($limit, $packet) = size_limits();
         $txrep = $present{txrep} ? txrep_names() : {};
+        $named = account_names();
     }
     my ($bayes_user, $txrep_user) = sa_user_names();
     my ($tool, $why_not) = dump_tool();
@@ -288,6 +317,10 @@ sub report {
             print "report max_allowed_packet=$packet\n" if defined $packet;
             for my $name (sort { $txrep->{$b} <=> $txrep->{$a} || $a cmp $b } keys %$txrep) {
                 print "report txrep_name=$name $txrep->{$name}\n";
+            }
+            if ($named) {
+                print "report accounts_$_=$named->{$_}\n" for qw(short full short_own full_own);
+                print "report accounts_example=$named->{example}\n" if defined $named->{example};
             }
         }
         print "report bayes_user=$bayes_user\n";
@@ -334,6 +367,18 @@ sub report {
                 : "; max_allowed_packet " . size_text($packet);
         }
         print "$line\n";
+    }
+    if ($named) {
+        my ($short, $full) = ($named->{short} + $named->{short_own}, $named->{full} + $named->{full_own});
+        print "Accounts named by the part before the \@: $short; by the full address: $full"
+            . ($named->{short_own} + $named->{full_own}
+                ? "; with a password of Maia's own: " . ($named->{short_own} + $named->{full_own}) : '') . "\n";
+        if ($named->{short} && lc env_value('MAIA_AUTH_METHOD', 'internal') eq 'imap'
+            && env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0) == 4) {
+            print "  MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: $named->{short} of them cannot log in"
+                . (defined $named->{example} ? " (" . (split / /, $named->{example})[0] . ", for one)" : '')
+                . ". With 0 they can.\n";
+        }
     }
     print "These containers use: $bayes_user for Bayes (MAIA_BAYES_USER), "
         . "$txrep_user for the sender reputation (MAIA_TXREP_USER)\n";

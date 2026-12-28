@@ -1322,6 +1322,17 @@ without a reverse proxy.
 | `internal` | against passwords Maia keeps itself, and mails to each new account |
 | others | LDAP, an SQL table: upstream's methods, set up in [`config.local.php`](#your-own-files) with the settings from upstream's `config.php.dist`. Microsoft Exchange Server: `imap` |
 
+**The login name.** With `imap`, people type their full address, and
+`MAIA_ADDRESS_REWRITING_TYPE` says what becomes of it: `4` the full address,
+`0` only the part before the @. That is the name your mail server is asked
+for, and also the name Maia looks for among its own accounts. A database that
+an older Maia has used often has accounts named by the part before the @.
+With `4` those logins are refused, "Possible case mixup rejected", though the
+mail server accepted the password. So keep what the database has been used
+with, even if your mail server takes both. `maia-setup` looks at the accounts
+before it starts Maia on a database in use, and offers what fits them;
+`docker compose exec maia-cron maia-db-check` shows it at any time.
+
 With `imap` and `pop3`, anyone whose login the mail server accepts can log in,
 and Maia creates their account at that first login. The first account to log
 in at `login.php?super=register` becomes the administrator, as upstream
@@ -2433,7 +2444,7 @@ fresh database and exercises the images against it:
   passphrase), nothing done with sharing off, and `maia-cron` publishing at
   its start and from its nightly line as cron runs it;
 - `maia-db-check` on a database with SpamAssassin's data under several
-  names: its report, a database that does not answer, a complete backup,
+  names: its report, what the accounts are named by, a database that does not answer, a complete backup,
   and the names moved to one, with the counts of shared tokens and senders
   added and an account's own Bayes data untouched. For `mariadb` and
   `postgres`, also the layout of Maia 1.0.2a found and upgraded through it;

@@ -2739,7 +2739,9 @@ if here web || here cron; then
         if [ -n "$(get MAIA_DELIVER_HOST)" ]; then _default="ssl://$(get MAIA_DELIVER_HOST)"; fi
         here mx && follows=MAIA_DELIVER_HOST
         ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
-        choose MAIA_ADDRESS_REWRITING_TYPE 4 "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?" \
+        choose MAIA_ADDRESS_REWRITING_TYPE 4 "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?
+
+Maia names the accounts by it too. If Maia has used this database before, keep what it was then, even if your mail server takes both: an account named joe is not found as joe@example.com." \
             4 "The full address: joe@example.com" \
             0 "Only the part before the @: joe"
     fi
@@ -4059,6 +4061,47 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
             else
                 say "  moving it all to maia (--db-names migrate)"
             fi
+        fi
+    fi
+
+    # --- what the accounts are named by, and what an IMAP login looks for
+    # With MAIA_ADDRESS_REWRITING_TYPE=4 a login looks for an account named by
+    # the full address. Accounts of an older Maia are named by the part before
+    # the @ as a rule, and each of those logins would be refused, though the
+    # mail server says yes. Accounts with a password of Maia's own log in by
+    # the name itself: they count only where no other instance of the web
+    # interface (MAIA_EXTRA_PATHS) is theirs.
+    _short=$(db_value accounts_short) _own=$(db_value accounts_short_own)
+    case "$_short$_own" in "" | *[!0-9]*) _short=0 _own=0 ;; esac
+    if ! printf '%s\n' "$new_env" | grep -q -i "^MAIA_INSTANCE_[A-Za-z0-9_]*_AUTH_METHOD=['\"]\{0,1\}internal"; then
+        _short=$((_short + _own))
+    fi
+    if [ "$_short" -gt 0 ] && [ "$(get MAIA_AUTH_METHOD)" = imap ] && [ "$(get MAIA_ADDRESS_REWRITING_TYPE)" = 4 ]; then
+        _full=$(($(db_value accounts_full) + 0))
+        _example=$(db_value accounts_example)
+        _text="$_short accounts in this database are named by the part before the @ of their address$([ -n "$_example" ] && echo ": ${_example%% *}, for one, is ${_example#* }"). $([ "$_full" -gt 0 ] && echo "$_full are named by the full address. ")
+
+With the full address as the login name (MAIA_ADDRESS_REWRITING_TYPE=4), Maia looks for an account of that name, does not find it, and refuses the login, even when your mail server has accepted the password.
+
+With the part before the @ (0), every one of them logs in, by typing the full address as the login page asks for it. Your mail server then has to take the name without the domain."
+        if [ "$mode" = none ] && ! has_cli MAIA_ADDRESS_REWRITING_TYPE && ! has_old MAIA_ADDRESS_REWRITING_TYPE; then
+            # Nobody chose the default: it follows the database.
+            put MAIA_ADDRESS_REWRITING_TYPE 0
+            say "  logins: $_short accounts are named by the part before the @, so that is the login name (MAIA_ADDRESS_REWRITING_TYPE=0)"
+        elif [ "$mode" = none ]; then
+            say "  logins: $_short accounts are named by the part before the @, and cannot log in with MAIA_ADDRESS_REWRITING_TYPE=4; 0 fits them"
+        else
+            case "$(db_ask "The names of the accounts" "$_text" short \
+                    short "Use the part before the @, as the accounts are named" \
+                    full "Keep the full address: those accounts can not log in" \
+                    stop "Stop here; nothing is started")" in
+                short)
+                    put MAIA_ADDRESS_REWRITING_TYPE 0
+                    say "  logins: by the part before the @, as the accounts are named"
+                    ;;
+                full) say "  logins: by the full address; $_short accounts named by the part before the @ cannot log in" ;;
+                *) db_stop "Stopped before the login name was settled." ;;
+            esac
         fi
     fi
 

@@ -4979,6 +4979,33 @@ if sh "$root/tests/sa-names-seed.sh" "$db_type" | sql >/dev/null; then
         fail "a database that does not answer: status $names_rc; $(tail -n 3 <<<"$names_out")"
     fi
 
+    # What the accounts are named by, before and after four more: one by the
+    # part before the @, one by the full address, one whose name is neither,
+    # and one with a password of Maia's own.
+    accounts_domain=$(echo "SELECT MIN(id) FROM maia_domains;" | sql | tr -d '[:space:]')
+    sql <<SQL
+INSERT INTO maia_users (id, user_name, primary_email_id, password) VALUES
+    (9000, 'dbcheck-short', 9000, NULL), (9001, 'dbcheck-full@example.com', 9001, NULL), (9002, 'dbcheck-other', 9002, NULL), (9003, 'dbcheck-own', 9003, '0123456789abcdef0123456789abcdef');
+INSERT INTO users (id, email, maia_user_id, policy_id, maia_domain_id) VALUES
+    (9000, 'dbcheck-short@example.com', 9000, 1, $accounts_domain), (9001, 'dbcheck-full@example.com', 9001, 1, $accounts_domain),
+    (9002, 'someone.else@example.com', 9002, 1, $accounts_domain), (9003, 'dbcheck-own@example.com', 9003, 1, $accounts_domain);
+SQL
+    # shellcheck disable=SC2034 # read by cron()
+    accounts_report=$(cron_extra=(-e MAIA_AUTH_METHOD=imap -e MAIA_ADDRESS_REWRITING_TYPE=4)
+                      cron sh -c 'maia-db-check --report; maia-db-check' </dev/null 2>/dev/null) || true
+    accounts_of() { sed -n "s/^report accounts_$1=//p" <<<"$2"; }
+    if [ "$(accounts_of short "$accounts_report")" = $(($(accounts_of short "$names_report") + 2)) ] \
+            && [ "$(accounts_of full "$accounts_report")" = $(($(accounts_of full "$names_report") + 1)) ] \
+            && [ "$(accounts_of short_own "$accounts_report")" = $(($(accounts_of short_own "$names_report") + 1)) ] \
+            && [ -n "$(accounts_of example "$accounts_report")" ] \
+            && grep -q '^Accounts named by the part before the @: [0-9]*; by the full address: [0-9]*; with a password' <<<"$accounts_report" \
+            && grep -q 'MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: [0-9]* of them cannot log in' <<<"$accounts_report"; then
+        ok "maia-db-check counts the accounts by what they are named by, and says who cannot log in with the full address as the login name"
+    else
+        fail "the accounts' names: before $(grep accounts_ <<<"$names_report" | tr '\n' ' '); with four more: $(grep -i -e accounts -e REWRITING <<<"$accounts_report" | tr '\n' ' ')"
+    fi
+    sql <<<"DELETE FROM users WHERE id BETWEEN 9000 AND 9003; DELETE FROM maia_users WHERE id BETWEEN 9000 AND 9003;"
+
     # The backup, into a folder of the host's.
     names_backup=$(mktemp -d)
     chmod 0777 "$names_backup"
