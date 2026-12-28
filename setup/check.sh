@@ -17,16 +17,20 @@
 # their images. What takes a container's own tools is asked of the
 # containers: maia-mx-check, maia-scan-check, maia-web-check, maia-cron-check
 # and "maia-db-check --check" there, and maia_check_image for each. They print
-# lines of a word (ok, warn, bad, note, do) and a text, which this shows.
+# lines of a word (ok, warn, bad, note, do) and a text, which this shows. So
+# does maia-check.pl in maia-cron and maia-scan, the checks that Maia's own
+# ./install --check has too: the containers' programs ask it, and this file has
+# it read the filter's log and send the messages of --mail.
 #
-# From maia-setup: dir, self_dir, compose_cmd, engine, engine_cmd, freebsd,
+# From maia-setup: check_mail, dir, self_dir, compose_cmd, engine, engine_cmd, freebsd,
 # state, env_file, had_env, default_dir, and the functions old, has_old,
 # is_loose, host_memory_mb, memory_mb and as_gb.
 # shellcheck shell=sh disable=SC2154
 
 ck_warns=0 ck_bads=0 ck_group=""
 ck_tmp=$(mktemp -d "${TMPDIR:-/tmp}/maia-check.XXXXXX") || die "could not make a temporary folder"
-trap 'rm -rf "$ck_tmp"' EXIT
+ck_pids=""      # what runs meanwhile, for --mail
+trap 'rm -rf "$ck_tmp"; [ -z "$ck_pids" ] || kill $ck_pids 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 : >"$ck_tmp/again"
 
@@ -123,7 +127,7 @@ ck_end() {
     exit 1
 }
 
-echo "Maia Mailguard on $(uname -n), looked over on $(date '+%Y-%m-%d at %H:%M'). Nothing is changed." | ck_wrap "$ck_wide"
+echo "Maia Mailguard on $(uname -n), looked over on $(date '+%Y-%m-%d at %H:%M'). Nothing is changed${check_mail:+, and three messages are sent to $check_mail}." | ck_wrap "$ck_wide"
 if [ "$had_env" = 0 ]; then
     ck_head Setup "This host"
     ck_bad "there is no .env here ($([ -n "$env_file" ] && echo "$env_file" || echo "$env_link")): Maia was not set up from this folder" \
@@ -270,6 +274,7 @@ for ck_part in $ck_profiles; do
             continue ;;
     esac
     ck_running="$ck_running $ck_part"
+    eval "ck_id_$ck_part=\$_id"
     case "$_health" in
         unhealthy)
             _why=$($engine_cmd inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' "$_id" 2>/dev/null | grep . | tail -n 1)
@@ -372,15 +377,76 @@ ck_ask() {
         ck_warn "this was broken off after five minutes; what it had found is above"
     fi
 }
+# The checks shared with Maia's own installer, in maia-cron and maia-scan.
+ck_shared=/usr/local/lib/maia/maia-check.pl
 ck_has() { case " $ck_running " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 # The database: from the container that has its tools.
 if ck_has cron; then ck_ask Database "The database" maia-cron maia-db-check --check
 elif ck_has scan; then ck_ask Database "The database" maia-scan maia-db-check --check
 fi
 if ck_has mx; then ck_ask "Mail server" "The mail server, maia-mx" maia-mx maia-mx-check; fi
-if ck_has scan; then ck_ask Filter "The mail filter, maia-scan" maia-scan maia-scan-check; fi
+if ck_has scan; then
+    ck_ask Filter "The mail filter, maia-scan" maia-scan maia-scan-check
+    # What it logged in the last day. (The errors of an older image, without
+    # the program, are left out: that was said above.)
+    # shellcheck disable=SC2086 # the time limit
+    $engine_cmd logs --since 24h "$ck_id_scan" 2>&1 \
+        | $ck_limit $engine_cmd exec -i "$ck_id_scan" perl "$ck_shared" log - 2>/dev/null \
+        | sed "s/ that is found here (looked in the log that was given)/ (docker compose logs maia-scan)/
+               s/in the log that was given)/in docker compose logs maia-scan)/; s/docker compose/$compose_cmd/" >"$ck_tmp/lines"
+    ck_lines "$ck_tmp/lines" || true
+fi
 if ck_has cron; then ck_ask Maintenance "The maintenance jobs, maia-cron" maia-cron maia-cron-check; fi
 if ck_has web; then ck_ask "Web interface" "The web interface, maia-web" maia-web maia-web-check; fi
+
+# --------------------------------------------------------------------------
+# --mail: three messages, sent as from outside
+# --------------------------------------------------------------------------
+# maia-check.pl sends them from maia-cron (or maia-scan) to the mail server's
+# port 25, and finds them again in the database, by their subject, and in the
+# logs, by the names that Postfix and maiad give them. The logs of those two
+# are written along into a file there meanwhile.
+ck_send() {
+    if ck_has cron; then _box=$ck_id_cron; else _box=$ck_id_scan; fi
+    _file=/tmp/maia-check-mail.log
+    if ! $engine_cmd exec "$_box" sh -c '[ -s "$0" ] && : >"$1"' "$ck_shared" "$_file" 2>/dev/null; then
+        ck_note "not sent: the image is older than this check (docker compose up -d --build), or its Maia source is"
+        return 0
+    fi
+    ck_note "on their way; what becomes of them takes up to two minutes"
+    if mkfifo "$ck_tmp/pipe"; then
+        $engine_cmd exec -i "$_box" sh -c 'cat >>"$0"' "$_file" <"$ck_tmp/pipe" >/dev/null 2>&1 &
+        ck_pids="$!"
+        exec 4>"$ck_tmp/pipe"
+        $engine_cmd logs -f --since 2s "$ck_id_mx" >&4 2>&1 </dev/null &
+        ck_pids="$ck_pids $!"
+        if ck_has scan; then
+            $engine_cmd logs -f --since 2s "$ck_id_scan" >&4 2>&1 </dev/null &
+            ck_pids="$ck_pids $!"
+        fi
+    fi
+    # shellcheck disable=SC2086 # the time limit
+    $ck_limit $engine_cmd exec "$_box" perl "$ck_shared" mail "$check_mail" maia-mx:25 120 /etc/maia/maia.conf "$_file" \
+        >"$ck_tmp/lines" 2>"$ck_tmp/err" </dev/null
+    _st=$?
+    exec 4>&-
+    # (Waited for, as bash would say "Terminated" of each otherwise.)
+    # shellcheck disable=SC2086 # several of them
+    [ -z "$ck_pids" ] || { kill $ck_pids; wait $ck_pids; } 2>/dev/null
+    ck_pids=""
+    $engine_cmd exec "$_box" rm -f "$_file" >/dev/null 2>&1
+    ck_lines "$ck_tmp/lines" || ck_warn "that did not work (status $_st): $(grep . "$ck_tmp/err" | tail -n 1)"
+}
+if [ -n "$check_mail" ]; then
+    ck_head Mail "Three messages to $check_mail"
+    if ! ck_has mx; then
+        ck_warn "not sent: the mail server, maia-mx, does not run on this host" "./maia-setup --check --mail=$check_mail on the host that has it"
+    elif ! ck_has cron && ! ck_has scan; then
+        ck_warn "not sent: that takes maia-cron or maia-scan on this host, to see what becomes of them" "./maia-setup --check --mail=$check_mail on a host that has maia-mx and one of these"
+    else
+        ck_send
+    fi
+fi
 
 # --------------------------------------------------------------------------
 # Room on the disks

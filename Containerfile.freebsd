@@ -133,6 +133,12 @@ RUN set -eux; \
     : >/out/template-checksums; \
     if [ -s /src/upgrade/shipped-checksums.txt ]; then \
         sed -n 's|^\([0-9a-f]\{64\}\) maia_templates/\([^/]*\)$|\1 \2|p' /src/upgrade/shipped-checksums.txt >/out/template-checksums; \
+    fi; \
+    # The checks Maia's own ./install --check and maia-setup --check share. Empty
+    # for a Maia source without them.
+    : >/out/maia-check.pl; \
+    if [ -s /src/upgrade/check.pl ]; then \
+        sed 's|\./install --check|./maia-setup --check|g' /src/upgrade/check.pl >/out/maia-check.pl; \
     fi
 
 # ---------------------------------------------------------------------------
@@ -805,6 +811,7 @@ RUN set -eux; \
 COPY --from=dbd-mysql /out/usr/local/lib/perl5/ /usr/local/lib/perl5/
 COPY --from=source /src/maia_scripts/ /var/lib/maia/scripts/
 COPY --from=source /src/linux/cfg_tpl/maia.conf.tmpl /usr/share/maia/maia.conf.tmpl
+COPY --from=source /out/maia-check.pl /usr/local/lib/maia/maia-check.pl
 COPY perl/MaiaDocker.pm perl/MaiaMail.pm perl/maia-apply-script-fixes /usr/local/lib/maia/
 COPY perl/maia-write-conf /usr/local/sbin/maia-write-conf
 COPY perl/maia-db-init perl/maia-db-check perl/maia-share /usr/local/bin/
@@ -849,6 +856,8 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-db-init; \
     perl -c /usr/local/bin/maia-db-check; \
     perl -c /usr/local/bin/maia-share; \
+    chmod 0644 /usr/local/lib/maia/maia-check.pl; \
+    perl -c /usr/local/lib/maia/maia-check.pl; \
     # The settings hosts share, sealed under a passphrase, open again
     # (CryptX: AES-GCM, PBKDF2).
     maia-share selftest; \

@@ -217,22 +217,24 @@ grep -q -F '"subject": "Maia setup EICAR test"' "$work/sink.log" && fail "the vi
     || ok "and it was not delivered"
 
 # --- 6 ------------------------------------------------------------------------------------
-note "6. maia-setup --check"
+note "6. maia-setup --check --mail"
 t=$(now)
-looked=$("$checkout/maia-setup" --check 2>&1 </dev/null)
+looked=$("$checkout/maia-setup" --check --mail="$admin" 2>&1 </dev/null)
 status=$?
-timed "maia-setup --check, all five containers" "$t"
+timed "maia-setup --check --mail, all five containers" "$t"
 echo "$looked" | show
 flat=$(echo "$looked" | sed 's/^ *//' | tr -s ' \n' ' ')
 case "$status" in 0 | 1 | 2) ok "maia-setup --check, with Podman, ends with $status" ;; *) fail "maia-setup --check ended with $status" ;; esac
 for want in 'maia-database runs and is healthy' 'maia-mx runs and is healthy' 'maia-scan runs and is healthy' 'maia-web runs and is healthy' \
         'maia-cron runs' 'it answers: MariaDB' 'its layout is this version' 'mail that comes in goes to the filter' 'the filter answers at maia-scan:10024' \
         'the mail server that filtered mail goes to answers at smtp.test:2525' 'main.local.cf is in use as it is now' 'no mail waits in the queue' \
-        "the schedule has all of Maia's jobs, and is in use as it is now" 'the login page answers at /maia'; do
+        "the schedule has all of Maia's jobs, and is in use as it is now" 'the login page answers at /maia' \
+        'the quarantine has nothing that is past its' "answers maiad's account" 'in podman compose logs maia-scan' \
+        'the clean message was scanned in' 'and delivered (smtp.test' 'the sample of spam (GTUBE) was found' 'the sample of a virus (EICAR) was found'; do
     case "$flat" in *"$want"*) ok "it says: $want" ;; *) fail "it does not say: $want" ;; esac
 done
 for not in 'going by the old values' 'built before the last change' 'another Maia source' 'older image than' 'could not be checked' 'is older than this check' \
-        'changed since' 'was not looked at' 'docker compose' 'spamassassin/local.cf' 'on the line above'; do
+        'changed since' 'was not looked at' 'docker compose' 'not sent:' 'nothing came of it' 'was not taken' 'spamassassin/local.cf' 'on the line above'; do
     case "$flat" in *"$not"*) fail "it says, of a host that was just set up: $not" ;; esac
 done
 

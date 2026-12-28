@@ -502,10 +502,10 @@ fi
 # as a host has them beside compose.yaml.
 for f in common cron database mx perl web Dockerfile Containerfile.freebsd; do ln -s "$root/$f" "$one/$f"; done
 chmod 0600 "$one/.env"
-# look: runs it; its report without its line breaks is in $looked, its status in $look_status.
+# look [OPTION...]: runs it; its report without its line breaks is in $looked, its status in $look_status.
 look() {
     look_status=0
-    looked=$("$root/maia-setup" --check --dir "$one" 2>&1 </dev/null) || look_status=$?
+    looked=$("$root/maia-setup" --check "$@" --dir "$one" 2>&1 </dev/null) || look_status=$?
     looked_at=$looked
     looked=$(sed 's/^ *//' <<<"$looked" | tr -s ' \n' ' ')
 }
@@ -534,12 +534,18 @@ if [ "$look_status" = 2 ]; then ok "maia-setup --check ends with 2 where somethi
 saw "it finds the containers, the database, the login page and the schedule as they should be" \
     'maia-database runs and is healthy' 'maia-web runs and is healthy' 'ok maia-cron runs' 'it answers: MariaDB' 'its layout is this version' \
     'the login page answers at /maia' "the schedule has all of Maia's jobs, and is in use as it is now" "the mail templates are Maia's current ones" \
-    'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
+    'the quarantine has nothing that is past its' 'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
 saw "it says that the filter and the mail server to deliver to do not answer" \
     'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
 saw "and nothing that is not so: these images are of this checkout, and were started with this .env" \
     '!going by the old values' '!built before the last change' '!another Maia source' '!older than this check' '!could not be checked' '!has changed since' '!have changed since' \
     '!spamassassin/local.cf' '!on the line above'
+
+# --mail, for an address that is not this Maia's: refused, as from outside.
+look --mail=joe@elsewhere.example
+saw "--check --mail sends its messages to the mail server, and says why it does not take them" \
+    'three messages are sent to joe@elsewhere.example' 'problem the clean message was not taken at port 25: .*Relay access denied' \
+    'this host has to take mail for that address'
 
 # Now the files are edited, one is deleted, and the containers restarted. The
 # folder is root's, so a container does the editing.

@@ -539,18 +539,41 @@ What it looks at:
 - **The filter:** rules and `.pre` files of an older SpamAssassin, KAM's rules
   copied by hand, and lines SpamAssassin cannot read (as
   [`maia-sa-clean`](#files-from-an-earlier-installation) finds them); the DNS
-  blocklists.
+  blocklists; whether clamd answers maiad, and how old its signatures are;
+  and what maiad logged of trouble in the last day.
 - **The database:** its layout, the names of the accounts against the login
   name, the largest message, and averages in the reputation of senders that
   no mail can have given.
-- **The maintenance jobs:** a schedule that lacks one; the way out for Maia's
-  own mail; and thresholds for learning by itself that SpamAssassin's Bayes
+- **The maintenance jobs:** a schedule that lacks one; whether they ran, by
+  what they leave in the database; the way out for Maia's own mail; and thresholds for learning by itself that SpamAssassin's Bayes
   tests reach alone, so that Bayes would learn from its own opinion.
 - **The web interface:** the login page of each path, mail templates of
   yours, and a certificate of your own.
 
 It ends with 0 when all is well, 1 with a warning, 2 with a problem, and 3
 when there was nothing to check, which is what Nagios and its kind go by.
+
+**The way of a message.** With an address of a domain that Maia filters, one
+where the message may arrive, it sends three through the mail server on this
+host, as from outside, and says what became of each:
+
+```sh
+./maia-setup --check --mail=you@example.com
+```
+
+```
+==> Three messages to you@example.com
+  ok        the clean message was scanned in 2.3 seconds, with a score of 0.1,
+            and delivered (mail.example.com[192.0.2.25]:25: 250 2.0.0 Ok)
+  ok        the sample of spam (GTUBE) was found in 1.9 seconds, with a score of
+            1000.0, and is in the quarantine
+  ok        the sample of a virus (EICAR) was found in 0.4 seconds
+            (Eicar-Signature), and is in the quarantine
+```
+
+It takes up to two minutes, and needs `maia-mx`, and `maia-cron` or
+`maia-scan`, on the host. The two samples stay in that address's quarantine
+until somebody deletes them or they are old enough.
 
 Each container writes its log to Docker, and `docker compose logs` shows it:
 

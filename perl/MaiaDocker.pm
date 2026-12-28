@@ -10,7 +10,7 @@ our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_q
                     local_file host_path key_file_copy
                     spamassassin_etc sa_learn
                     schema_file schema_tables present_tables sa_user_names
-                    perl_problem);
+                    perl_problem shared_check);
 
 # SpamAssassin's own folder, where it reads its settings and plugins: the
 # same place as MAIA_SPAMASSASSIN_ETC in /usr/local/lib/maia/platform.sh.
@@ -22,6 +22,19 @@ sub spamassassin_etc {
 # FreeBSD's packages put it in /usr/local/bin.
 sub sa_learn {
     return $^O eq 'freebsd' ? '/usr/local/bin/sa-learn' : '/usr/bin/sa-learn';
+}
+
+# shared_check WHAT ARGS...: one of the checks Maia's ./install --check has too
+# (upgrade/check.pl in its source, maia-check.pl here): its lines, each
+# [WORD, TEXT]. None with a Maia source from before them.
+sub shared_check {
+    my @args = @_;
+    my $program = '/usr/local/lib/maia/maia-check.pl';
+    return () unless -s $program;
+    open(my $out, '-|', $^X, $program, @args) or return ();
+    my @lines = map { /^(ok|warn|bad|note|do) (.*)/ ? [ $1, $2 ] : () } <$out>;
+    close($out);
+    return @lines;
 }
 
 # perl_problem CODE NAME [, BEFORE]: what Perl has to say of settings it cannot
