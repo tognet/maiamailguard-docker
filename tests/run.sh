@@ -1641,6 +1641,17 @@ elif count_out=$(cron perl -e "$txrep_count" "$sa_etc" as-it-comes </dev/null 2>
 else
     fail "SpamAssassin's counts by signer, with $sa_fix: $(tail -n 8 <<<"$count_out")"
 fi
+# Mail that passed two relays, learned as spam and then as ham: a fix of
+# Maia's own, in the patch since the one of 20261228.
+sa_fix_date=$(cron sed -n 's/^PATCH_TAG=maia\([0-9]*\)$/\1/p' /usr/share/doc/spamassassin/spamassassin.pin </dev/null 2>/dev/null | tail -n 1)
+if [ -z "$sa_fix" ] || [ "${sa_fix_date:-0}" -lt 20261228 ]; then
+    skipped "SpamAssassin has no fix here for what TxRep learns of mail that passed several relays"
+elif count_out=$(cron perl -e "$txrep_count" "$sa_etc" learn </dev/null 2>&1) \
+        && grep -q '^learned: .* 0 of the other relay; ' <<<"$count_out"; then
+    ok "mail that passed two relays, learned as spam and then as ham, changes the record of the relay its scan went by, and no other"
+else
+    fail "TxRep, learning mail that passed two relays: $(tail -n 10 <<<"$count_out")"
+fi
 cron_extra=(-e MAIA_TXREP_USER=vscan)
 names_conf=$(cron sh -c "grep -h override_username $sa_etc/10_maia_bayes.cf $sa_etc/10_maia_txrep.cf" </dev/null 2>/dev/null)
 cron_extra=()
