@@ -113,7 +113,14 @@ RUN set -eux; \
     mkdir /out/spamassassin; \
     cp "$pin/spamassassin.pin" /out/spamassassin/; \
     fix=$(sed -n 's/^PATCH=//p' "$pin/spamassassin.pin" | head -n 1); \
-    if [ -n "$fix" ]; then cp "$pin/$fix" /out/spamassassin/; fi
+    if [ -n "$fix" ]; then cp "$pin/$fix" /out/spamassassin/; fi; \
+    # The checksum of every version of the mail templates Maia has shipped, by
+    # which maia-install-templates knows one that nobody edited. Empty for a
+    # Maia source without the list: then every old template counts as edited.
+    : >/out/template-checksums; \
+    if [ -s /src/upgrade/shipped-checksums.txt ]; then \
+        sed -n 's|^\([0-9a-f]\{64\}\) maia_templates/\([^/]*\)$|\1 \2|p' /src/upgrade/shipped-checksums.txt >/out/template-checksums; \
+    fi
 
 # ---------------------------------------------------------------------------
 # web-modules: the PEAR modules the web interface loads, installed by Composer
@@ -175,6 +182,7 @@ RUN apt-get update \
 # Maia's stock mail templates. At start, maia-install-templates copies them to
 # /var/lib/maia/templates and puts the *.tpl from the mounted folder on top.
 COPY --from=source /src/maia_templates/ /usr/share/maia/templates/
+COPY --from=source /out/template-checksums /usr/share/maia/template-checksums
 # Starter files for your own settings. Each container puts the ones for its
 # mounted folder there (/opt/maia/... on the host) when the folder lacks them.
 COPY opt-maia/ /usr/share/maia/local/

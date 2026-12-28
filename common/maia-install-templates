@@ -6,8 +6,12 @@
 # /opt/maia/templates on the host).
 #
 # A stock template the folder does not have yet is copied into it first, so
-# the templates are there to be found and edited. A file in the folder is
-# never changed.
+# the templates are there to be found and edited. A file in the folder that
+# was edited is never changed. One that nobody edited, but that an earlier
+# image put there, is an old version of Maia's own: the current one takes its
+# place. Which those are says /usr/share/maia/template-checksums, the SHA-256
+# of every version Maia has shipped, from Maia's own list
+# (upgrade/shipped-checksums.txt in its source).
 #
 # The copies Maia reads are made world-readable, so the files in the folder
 # can have any owner and mode on the host. Runs at every container start:
@@ -19,6 +23,31 @@ set -eu
 stock=${MAIA_STOCK_TEMPLATES:-/usr/share/maia/templates}
 custom=${MAIA_ETC_DIR:-/etc/maia}/templates
 live=${MAIA_LIVE_TEMPLATES:-/var/lib/maia/templates}
+checksums=${MAIA_TEMPLATE_CHECKSUMS:-/usr/share/maia/template-checksums}
+
+# maias_own NAME FILE: FILE is a version of that template as Maia shipped it.
+maias_own() {
+    [ -s "$checksums" ] || return 1
+    if command -v sha256sum >/dev/null 2>&1; then
+        _sum=$(sha256sum <"$2")
+    else
+        _sum=$(sha256 -q <"$2")
+    fi
+    grep -q -x -F -e "${_sum%% *} $1" "$checksums"
+}
+# renew NAME FILE: Maia's current template takes FILE's place, with FILE's
+# owner and mode. Under another name first, then renamed: maia-web and
+# maia-cron share the folder, and may start at the same time. Fails where the
+# folder cannot be written to; a link is left alone, and what it points to.
+renew() {
+    [ ! -L "$2" ] || return 1
+    _new=${2%/*}/.$1.$(uname -n).$$
+    if cp -p "$2" "$_new" 2>/dev/null && cat "$stock/$1" >"$_new" && mv -f "$_new" "$2" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_new" 2>/dev/null || true
+    return 1
+}
 
 mkdir -p "$live"
 rm -f "$live"/*.tpl
@@ -41,6 +70,14 @@ for f in "$custom"/*.tpl; do
         echo "maia: $(maia_host_path "$f") is not a template Maia uses by that name ($(cd "$stock" && ls *.tpl | tr '\n' ' ' | sed 's/ $//; s/ /, /g')); copied anyway" >&2
     elif cmp -s "$f" "$stock/$name"; then
         # The stock template, unchanged: nothing to say.
+        continue
+    elif maias_own "$name" "$f"; then
+        # (Maia's current one is in $live already.)
+        if renew "$name" "$f"; then
+            echo "maia: $(maia_host_path "$f") was an earlier version of Maia's own, never edited: now it is the current one" >&2
+        else
+            echo "maia: $(maia_host_path "$f") is an earlier version of Maia's own, never edited: Maia's current one is used in its place" >&2
+        fi
         continue
     else
         echo "maia: using your $(maia_host_path "$f"), which differs from Maia's own" >&2

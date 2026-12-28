@@ -57,6 +57,7 @@ on:
       - 'tests/from-earlier-fixture.sh'
       - 'setup/**'
       - 'tests/seed-bayes.pl'
+      - 'tests/templates-update.sh'
       - 'tests/txrep-count.pl'
       - 'tests/run.sh'
       - 'tests/platform.sh'

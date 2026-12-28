@@ -404,22 +404,59 @@ postconf -c "$conf" -M "10025/inet = 10025 inet n - n - - smtpd -o syslog_name=p
 
 # --- your own settings ---------------------------------------------------------------------------
 # A starter file nobody has edited holds only comments and changes nothing.
+#
+# Postfix reads each file by itself first. One it cannot read stops the
+# container, with Postfix's reason and the line; what it only wonders about, a
+# misspelled setting for one, goes to the log.
 main_local=$(maia_local mx main.local.cf postfix-main.local.cf)
-if [ -n "$main_local" ] && maia_has_settings "$main_local"; then
-    # Read the file the way Postfix would, then set each parameter in turn.
-    scratch=$(mktemp -d)
-    cp "$main_local" "$scratch/main.cf"
-    cp "$conf/master.cf" "$scratch/master.cf"
-    postconf -c "$scratch" -n 2>/dev/null | while IFS= read -r setting; do
-        postconf -c "$conf" -e "$setting"
-    done
-    rm -rf "$scratch"
-    warn "using your main.cf settings, $(maia_host_path "$main_local")"
-fi
 master_local=$(maia_local mx master.local.cf postfix-master.local.cf)
+scratch=$(mktemp -d)
+# said_of COPY YOURS: what Postfix said (in $scratch/said) of your file, whose
+# copy it read: each thing once, with the path the file has on the host.
+said_of() {
+    awk -v copy="$1" -v yours="$(maia_host_path "$2")" '
+        { sub(/^[^ ]*postconf: /, ""); stops = sub(/^fatal: /, ""); sub(/^warning: /, "") }
+        !stops && !index($0, copy) { next }
+        {
+            sub(/^file /, "")
+            while ((at = index($0, copy)) > 0) $0 = substr($0, 1, at - 1) yours substr($0, at + length(copy))
+            if (match($0, /: unused parameter: [^=]*/)) {
+                name = substr($0, RSTART + 20, RLENGTH - 20)
+                $0 = yours ": Postfix has no setting " name ", and nothing uses it: that line does nothing"
+            } else if (match($0, /: undefined parameter: /)) {
+                $0 = yours ": it uses $" substr($0, RSTART + RLENGTH) ", which is not set"
+            }
+            if (!told[$0]++) print "maia: " $0
+        }' "$scratch/said" >&2
+}
 if [ -n "$master_local" ] && maia_has_settings "$master_local"; then
+    : >"$scratch/main.cf"
+    cp "$master_local" "$scratch/master.cf"
+    if ! postconf -c "$scratch" -M >/dev/null 2>"$scratch/said"; then
+        said_of "$scratch/master.cf" "$master_local"
+        die "$(maia_host_path "$master_local") cannot be read as entries for Postfix's master.cf (see above); the mail server is not started"
+    fi
+    # (What it uses may be set in main.local.cf, which is read below.)
+    said_of "$scratch/master.cf" "$master_local" 2>&1 | { grep -v 'which is not set$' || true; } >&2
     { echo; echo "# --- from $(maia_host_path "$master_local") ---"; cat "$master_local"; } >>"$conf/master.cf"
     warn "using your master.cf entries, $(maia_host_path "$master_local")"
 fi
+if [ -n "$main_local" ] && maia_has_settings "$main_local"; then
+    # Read the file the way Postfix would, then set each parameter in turn.
+    # (With master.cf as it is by now: an entry of yours may use a parameter
+    # that this file sets.)
+    cp "$main_local" "$scratch/main.cf"
+    cp "$conf/master.cf" "$scratch/master.cf"
+    if ! postconf -c "$scratch" -n >"$scratch/settings" 2>"$scratch/said"; then
+        said_of "$scratch/main.cf" "$main_local"
+        die "$(maia_host_path "$main_local") cannot be read as settings for Postfix's main.cf (see above); the mail server is not started"
+    fi
+    said_of "$scratch/main.cf" "$main_local"
+    while IFS= read -r setting; do
+        postconf -c "$conf" -e "$setting"
+    done <"$scratch/settings"
+    warn "using your main.cf settings, $(maia_host_path "$main_local")"
+fi
+rm -rf "$scratch"
 
 warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"
