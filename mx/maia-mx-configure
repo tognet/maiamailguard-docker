@@ -83,10 +83,24 @@ esac
 host_ok "$domain" || die "MAIA_MAIL_DOMAIN ('$domain') is not a domain name"
 
 # --- the mail filter -------------------------------------------------------------
-scan_host=${MAIA_SCAN_HOST:-maia-scan}
+# One name, or several: Postfix goes to the first one and, when that cannot
+# take the message, on to the next (lmtp_fallback_relay, in master.cf below).
 scan_port=${MAIA_SCAN_PORT:-10024}
-host_ok "$scan_host" || die "MAIA_SCAN_HOST ('$scan_host') is not a host name"
 port_ok "$scan_port" || die "MAIA_SCAN_PORT ('$scan_port') is not a port number"
+scan_hosts=""
+for entry in $(printf '%s' "${MAIA_SCAN_HOST:-maia-scan}" | tr ',' ' '); do
+    host_ok "$entry" || die "MAIA_SCAN_HOST: '$entry' is not a host name; several are separated by spaces"
+    case " $scan_hosts " in
+        *" $entry "*) ;;
+        *) scan_hosts="$scan_hosts${scan_hosts:+ }$entry" ;;
+    esac
+done
+[ -n "$scan_hosts" ] || scan_hosts=maia-scan
+scan_host=${scan_hosts%% *}
+scan_others=""
+for entry in $scan_hosts; do
+    [ "$entry" = "$scan_host" ] || scan_others="$scan_others${scan_others:+,}[$entry]:$scan_port"
+done
 # Messages handed to the filter at the same time: one fewer than the filter
 # has processes, so its health check always finds one free.
 scan_processes=${MAIA_SCAN_PROCESSES:-8}
@@ -392,14 +406,28 @@ smtp_tls_CAfile = $MAIA_CA_BUNDLE
 smtp_tls_loglevel = 1
 EOF
 
+# --- a server whose name is not found -----------------------------------------------------------
+# To Postfix, a name that does not exist is an error for good, and the message
+# goes back to its sender. A container has no name while it is stopped, and
+# many resolvers then say just that. So for the filter, and for the mail server
+# that filtered mail goes to, it is a reason to wait like any other: the mail
+# stays in the queue. What those servers themselves refuse is refused as before.
+cat >"$conf/maia-not-found" <<'EOF'
+/^5(\.[0-9]+\.[0-9]+ (unable to look up host|Host or domain name not found).*)$/  4${1}
+EOF
+chmod 644 "$conf/maia-not-found"
+
 # --- master.cf -------------------------------------------------------------------------------
-# The package's own master.cf, with three changes: nothing runs chrooted (the
-# container is the jail), the "maia" transport that talks to the filter, and
-# the listener that takes filtered mail back (both as in upstream Maia's
-# master.cf).
+# The package's own master.cf, with four changes: nothing runs chrooted (the
+# container is the jail), the "maia" transport that talks to the filter, the
+# listener that takes filtered mail back (both as in upstream Maia's
+# master.cf), and the wait for a server whose name is not found. A filter on
+# a network takes a connection at once or not at all, so ten seconds are plenty
+# before the next one is asked.
 cp "$master_base" "$conf/master.cf"
 postconf -c "$conf" -F '*/*/chroot = n'
-postconf -c "$conf" -M "maia/unix = maia unix - - n - $filter_concurrency lmtp -o lmtp_data_done_timeout=1200 -o lmtp_send_xforward_command=yes"
+postconf -c "$conf" -M "maia/unix = maia unix - - n - $filter_concurrency lmtp -o lmtp_data_done_timeout=1200 -o lmtp_send_xforward_command=yes -o lmtp_connect_timeout=10 -o lmtp_delivery_status_filter=regexp:$conf/maia-not-found${scan_others:+ -o lmtp_fallback_relay=$scan_others}"
+postconf -c "$conf" -P "relay/unix/smtp_delivery_status_filter=regexp:$conf/maia-not-found"
 postconf -c "$conf" -M "10025/inet = 10025 inet n - n - - smtpd -o syslog_name=postfix/reinject -o content_filter= -o smtpd_delay_reject=no -o smtpd_client_restrictions=permit_mynetworks,reject -o smtpd_helo_restrictions= -o smtpd_sender_restrictions= -o smtpd_relay_restrictions= -o smtpd_recipient_restrictions=permit_mynetworks,reject -o smtpd_data_restrictions=reject_unauth_pipelining -o smtpd_end_of_data_restrictions= -o smtpd_restriction_classes= -o mynetworks=$trusted -o smtpd_authorized_xforward_hosts=$trusted -o smtpd_error_sleep_time=0 -o smtpd_soft_error_limit=1001 -o smtpd_hard_error_limit=1000 -o smtpd_client_connection_count_limit=0 -o smtpd_client_connection_rate_limit=0 -o receive_override_options=no_header_body_checks,no_unknown_recipient_checks,no_milters,no_address_mappings -o local_header_rewrite_clients= -o smtpd_milters= -o local_recipient_maps= -o relay_recipient_maps= -o smtpd_tls_security_level=none"
 
 # --- your own settings ---------------------------------------------------------------------------
@@ -459,4 +487,4 @@ if [ -n "$main_local" ] && maia_has_settings "$main_local"; then
 fi
 rm -rf "$scratch"
 
-warn "mail server: $hostname; filter at $scan_host:$scan_port; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"
+warn "mail server: $hostname; filter at $scan_host:$scan_port${scan_others:+, then $(printf '%s' "$scan_others" | tr -d '[]' | sed 's/,/, /g')}; default delivery to ${deliver_host:-(none)}${deliver_host:+:$deliver_port}; size limit $size_bytes bytes; recipient check $([ "$verify" = 1 ] && echo on || echo off); $tls_note"

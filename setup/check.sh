@@ -157,7 +157,7 @@ done
 ( cd "$self_dir" && for _f in .env.example README.md ARCHITECTURE.md compose*.yaml Dockerfile Containerfile.freebsd maia-setup common cron database mx perl scan web freebsd; do
     [ -e "$_f" ] && echo "$_f"
 done | xargs grep -r -h -o -E '\bMAIA_[A-Z0-9_]+' 2>/dev/null ) | sort -u >"$ck_tmp/known"
-sed -n -e 's/\r$//' -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$env_file" >"$ck_tmp/names"
+sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:].*/\2/p' "$env_file" >"$ck_tmp/names"
 _odd=""
 if [ -s "$ck_tmp/known" ]; then
     while IFS= read -r _name <&3; do

@@ -70,7 +70,10 @@ wide() {
 }
 filter=$(value content_filter)
 case "$filter" in
-    "maia:"*) line ok "mail that comes in goes to the filter, ${filter#maia:}" ;;
+    "maia:"*)
+        more=$(postconf -c "$new" -P maia/unix/lmtp_fallback_relay 2>/dev/null)
+        more=${more#*= }
+        line ok "mail that comes in goes to the filter, ${filter#maia:}${more:+; when that cannot take it, to ${more//,/, }}" ;;
     "")
         line bad "content_filter is empty: mail goes on without being filtered"
         helps "take it out of $main_name" ;;
@@ -157,32 +160,80 @@ maia_check_certificate "${MAIA_MX_TLS_CERT:-$etc/tls/fullchain.pem}" "${MAIA_MX_
     "the mail server's certificate" "incoming mail is not encrypted on its way here"
 
 # --- the way through --------------------------------------------------------------------
-# greet NAME HOST PORT HELP: that server's greeting.
-greet() {
-    local greeting
+# greeting HOST PORT: what that server says when it is called.
+greeting() {
     # shellcheck disable=SC2016 # the inner shell's own
-    greeting=$(timeout -k 2 25 bash -c 'exec 3<>"/dev/tcp/$0/$1" && IFS= read -r -t 20 g <&3 && printf "%s" "$g"; printf "QUIT\r\n" >&3' "$2" "$3" 2>/dev/null | tr -d '\r')
-    case "$greeting" in
-        220*) line ok "$1 answers at $2:$3" ;;
-        "") line bad "$1 does not answer at $2:$3"; helps "$4" ;;
-        *) line bad "$1, at $2:$3, answers: $greeting"; helps "$4" ;;
+    timeout -k 2 25 bash -c 'exec 3<>"/dev/tcp/$0/$1" && IFS= read -r -t 20 g <&3 && printf "%s" "$g"; printf "QUIT\r\n" >&3' "$1" "$2" 2>/dev/null | tr -d '\r'
+}
+# greet NAME HOST PORT HELP [WORD]: how that server greets; WORD is for one
+# that does not, "bad" if none is given.
+greet() {
+    local said
+    said=$(greeting "$2" "$3")
+    case "$said" in
+        220*) line ok "$1 answers at $2:$3"; return 0 ;;
+        "") line "${5:-bad}" "$1 does not answer at $2:$3" ;;
+        *) line "${5:-bad}" "$1, at $2:$3, answers: $said" ;;
+    esac
+    helps "$4"
+    return 1
+}
+# addresses HOST: the ones that name has.
+addresses() {
+    case "$1" in
+        *[!0-9.]*)
+            { getent ahosts "$1" || getent hosts "$1"; } 2>/dev/null | awk '{ print $1 }' | sort -u ;;
+        *) printf '%s\n' "$1" ;;
     esac
 }
 greet "Postfix" 127.0.0.1 25 "docker compose logs --tail 50 maia-mx says why"
-greet "the filter" "${MAIA_SCAN_HOST:-maia-scan}" "${MAIA_SCAN_PORT:-10024}" \
-    "see that it runs; on another host, that it lets this one in (MAIA_TRUSTED_HOSTS there) and its firewall does. Mail waits in the queue meanwhile"
+# The filters: MAIA_SCAN_HOST may name several, and the next one takes the mail
+# that the one before it cannot. They answer at the same time, so that several
+# that are away do not add up.
+read -r -a filters <<<"$(printf '%s' "${MAIA_SCAN_HOST:-maia-scan}" | tr ',' ' ')"
+scan_port=${MAIA_SCAN_PORT:-10024}
+see="see that it runs; on another host, that it lets this one in (MAIA_TRUSTED_HOSTS there) and its firewall does."
+if [ "${#filters[@]}" -le 1 ]; then
+    greet "the filter" "${filters[0]:-maia-scan}" "$scan_port" "$see Mail waits in the queue meanwhile"
+else
+    for i in "${!filters[@]}"; do
+        greet "filter $((i + 1)) of ${#filters[@]}" "${filters[i]}" "$scan_port" "$see The others take its mail meanwhile" warn >"$work/filter.$i" &
+    done
+    wait
+    if ! grep -q '^ok ' "$work"/filter.*; then
+        line bad "none of the ${#filters[@]} filters in MAIA_SCAN_HOST answers: mail waits in the queue"
+    fi
+    for i in "${!filters[@]}"; do cat "$work/filter.$i"; done
+fi
+# A filter hands the mail back at port 10025, which lets in only the addresses
+# it knows.
+back=$(postconf -c "$new" -P 10025/inet/mynetworks 2>/dev/null)
+back=${back#*= }
+printf '%s' "$back" | tr -d '[]' | tr -s ', ' '\n' | sed -e '/^$/d' -e 's/$/ yes/' >"$work/trusted"
+if [ -s "$work/trusted" ]; then
+    for filter in "${filters[@]}"; do
+        while IFS= read -r address; do
+            [ -n "$address" ] || continue
+            [ -n "$(postmap -c "$new" -q "$address" "cidr:$work/trusted" 2>/dev/null)" ] && continue
+            line warn "the filter $filter ($address) could not hand filtered mail back: port 10025 here does not let that address in"
+            helps "name it in MAIA_TRUSTED_HOSTS in .env (./maia-setup asks for it), unless its mail comes from another address of that host"
+        done <<<"$(addresses "$filter")"
+    done
+fi
 if [ -n "${MAIA_DELIVER_HOST:-}" ]; then
     greet "the mail server that filtered mail goes to" "$MAIA_DELIVER_HOST" "${MAIA_DELIVER_PORT:-25}" \
         "see that it runs, and lets this host in; MAIA_DELIVER_HOST and MAIA_DELIVER_PORT in .env name it"
 fi
 queue=$(postqueue -j 2>/dev/null)
 waiting=$(grep -c . <<<"$queue")
-held=$(grep -c -e ":${MAIA_SCAN_PORT:-10024}[]:\" ]" -e "name=${MAIA_SCAN_HOST:-maia-scan} " <<<"$queue")
+reasons=(-e ":${scan_port}[]:\" ]")
+for filter in "${filters[@]:-maia-scan}"; do reasons+=(-e "name=$filter " -e "look up host $filter:"); done
+held=$(grep -c "${reasons[@]}" <<<"$queue")
 if [ "$waiting" = 0 ]; then
     line ok "no mail waits in the queue"
 elif [ "$held" -gt 0 ]; then
-    line warn "mail waits in the queue because the filter did not take it: $held of $waiting messages"
-    helps "docker compose exec maia-mx postqueue -p shows why; once the filter answers, postqueue -f there has Postfix try again"
+    line warn "mail waits in the queue because no filter took it: $held of $waiting messages"
+    helps "docker compose exec maia-mx postqueue -p shows why; once one answers, postqueue -f there has Postfix try again"
 else
     line note "$waiting messages wait in the queue (docker compose exec maia-mx postqueue -p shows them, and why)"
 fi

@@ -375,6 +375,7 @@ def main():
         ("Messages filtered at the same time", ENTER),
         ("address for the other hosts", "192.0.2.2" + ENTER),
         ("Who may connect", ENTER),
+        ("The mail filters", ENTER),                        # maia-scan, the one here
         ("Keep Europe/Berlin", ENTER),                      # the time zone shared
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
