@@ -26,7 +26,9 @@ stub=$work/stub
 mkdir "$stub"
 cat >"$stub/docker" <<'STUB'
 #!/bin/bash
-echo "docker $*" | tr '\n' ' ' >>"$FAKE/calls"; echo >>"$FAKE/calls"
+# (In one write: some of them run at the same time.)
+call="docker $*"
+printf '%s\n' "${call//$'\n'/ }" >>"$FAKE/calls"
 has() { [ -f "$FAKE/$1" ] && cat "$FAKE/$1" || printf '%s\n' "$2"; }
 case "$*" in
     "compose version") exit 0 ;;
