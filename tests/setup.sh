@@ -393,6 +393,49 @@ run_suite() {
     else
         fail "the memory questions on a small host:"; tail -n 30 <<<"$out"
     fi
+    # Run again on a host that was given more memory: .env's answers stay in
+    # the fields, the questions say what is proposed now, and a new ceiling
+    # brings its own number of messages.
+    host=$(new_host memory-again)
+    # again MEGABYTES CEILING COUNT: "ceiling processes" in .env after those
+    # two answers ("" for Enter); what was asked is in $work/memory-asked.
+    again() {
+        # Five questions come before these two; Enter for all the others.
+        { printf '%s\n' "" "" "" "" "" "$2" "$3"; printf '\n%.0s' {1..20}; } \
+            | MAIA_SETUP_HOST_MEMORY_MB=$1 setup --plain --no-up --dir "$host" "${all[@]}" >"$work/memory-asked" 2>&1
+        # The text is wrapped to the screen's width.
+        tr -s ' \n' ' ' <"$work/memory-asked" >"$work/memory-asked.line"
+        echo "$(value "$host/.env" MAIA_SCAN_MEMORY) $(value "$host/.env" MAIA_SCAN_PROCESSES)"
+    }
+    # check_again TEXT WANT PATTERN GOT: what .env has, and what the questions said.
+    check_again() {
+        if [ "$4" = "$2" ] && grep -q -e "$3" "$work/memory-asked.line"; then
+            ok "$1: $4"
+        else
+            fail "$1: got '$4', expected '$2'"; grep -A 22 '^Memory ceiling' "$work/memory-asked"
+        fi
+    }
+    setup_3gb() { MAIA_SETUP_HOST_MEMORY_MB=2900 setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" "${all[@]}" "$@" >/dev/null 2>&1; }
+    setup_3gb
+    got=$(again 2900 "" "")
+    check_again "run again on the same host, nothing changes" "2000M 2" 'Proposed is 70% of that: 2000M\. Written' "$got"
+    got=$(again 7940 "" "")
+    check_again "with more memory, Enter keeps both, and the question says what is proposed" "2000M 2" \
+        'Proposed is 70% of that: 5500M\. It is 2000M so far, and stays that unless you change it here\.' "$got"
+    got=$(again 7940 5500M "")
+    check_again "a new ceiling offers the number that goes with it" "5500M 13" \
+        'Proposed for a ceiling of 5500M: 13\..*It is 2 so far\..*\[13\]:' "$got"
+    got=$(again 7940 "" 9)
+    check_again "a number of your own is taken" "5500M 9" 'Proposed for a ceiling of 5500M: 13\.' "$got"
+    got=$(again 7940 "" "")
+    check_again "and stays in the field while the ceiling is the same" "5500M 9" \
+        'It is 9 so far, and stays that unless you change it here\..*\[9\]:' "$got"
+    check_proposal "with --yes, a number of your own stays when the ceiling changes" "4G 9" 7940 MAIA_SCAN_MEMORY=4G
+    rm -rf "$host/.env" "$host/opt"
+    setup_3gb
+    check_proposal "and one that came from the old ceiling follows the new one" "5500M 13" 7940 MAIA_SCAN_MEMORY=5500M
+    check_proposal "with --yes alone, both stay" "2000M 2" 7940
+    host=$(new_host memory)
     refused "a ceiling that is no amount of memory" "MAIA_SCAN_MEMORY.*amount of memory" --yes --print --dir "$host" "${all[@]}" MAIA_SCAN_MEMORY=lots
     refused "a process count of zero" "MAIA_SCAN_PROCESSES.*number of processes" --yes --print --dir "$host" "${all[@]}" MAIA_SCAN_PROCESSES=0
     out=$(setup --yes --print --dir "$host" COMPOSE_PROFILES=mx MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=secret \

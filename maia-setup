@@ -2548,6 +2548,13 @@ memory_mb() {
         *) echo $((_number / 1048576)) ;;
     esac
 }
+# processes_for MEGABYTES: the number of messages at a time for that ceiling.
+processes_for() {
+    _count=$((($1 - reserve_mb) / per_process_mb))
+    [ "$_count" -lt 2 ] && _count=2
+    [ "$_count" -gt 15 ] && _count=15
+    echo "$_count"
+}
 # as_gb MEGABYTES: "7.8 GB"
 as_gb() { awk -v mb="$1" 'BEGIN { printf "%.1f GB", mb / 1024 }'; }
 
@@ -2566,6 +2573,16 @@ if here scan; then
         _default=4G
         _about="This host's memory could not be read, so 4G is proposed."
     fi
+    # What .env has is in the answer field. When it is not what is proposed,
+    # as on a host that was given more memory since, the question says so.
+    old_ceiling_mb=""
+    if [ -n "$(old MAIA_SCAN_MEMORY)" ] && ok_memory "$(old MAIA_SCAN_MEMORY)"; then
+        old_ceiling_mb=$(memory_mb "$(old MAIA_SCAN_MEMORY)")
+        if [ "$old_ceiling_mb" != "$(memory_mb "$_default")" ]; then
+            _about="$_about It is $(old MAIA_SCAN_MEMORY) so far, and stays that unless you change it here."
+        fi
+        [ "$old_ceiling_mb" -gt 0 ] || old_ceiling_mb=$share_mb
+    fi
     ask MAIA_SCAN_MEMORY ok_memory "$_default" "Memory ceiling for the mail filter" "The most memory the mail filter's container may use. It holds ClamAV's signatures and unpacks whatever arrives from the Internet, so it is the one part that is given a ceiling: when it is reached, a process inside that container is stopped, and the rest of this host is left alone.
 
 $_about Written like 4G or 2800M; 0 for no ceiling."
@@ -2578,9 +2595,20 @@ $_about Written like 4G or 2800M; 0 for no ceiling."
         ceiling_mb=$share_mb
         _for="70% of this host's memory"
     fi
-    _default=$(((ceiling_mb - reserve_mb) / per_process_mb))
-    [ "$_default" -lt 2 ] && _default=2
-    [ "$_default" -gt 15 ] && _default=15
+    _default=$(processes_for "$ceiling_mb")
+    # A new ceiling brings its own number: .env's was for the old one. Where
+    # nothing is asked (--yes), a number that did not come from the old
+    # ceiling is one of your own, and stays.
+    _so_far=$(old MAIA_SCAN_PROCESSES)
+    if [ -z "$_so_far" ] || [ "$_so_far" = "$_default" ]; then
+        _so_far=""
+    elif [ -n "$old_ceiling_mb" ] && [ "$old_ceiling_mb" != "$ceiling_mb" ] \
+            && { [ "$mode" != none ] || [ "$_so_far" = "$(processes_for "$old_ceiling_mb")" ]; }; then
+        o_MAIA_SCAN_PROCESSES=$_default
+        _so_far=" It is $_so_far so far."
+    else
+        _so_far=" It is $_so_far so far, and stays that unless you change it here."
+    fi
     scan_tight=0
     _tight=""
     if [ "$ceiling_mb" -lt $((reserve_mb + 2 * per_process_mb)) ]; then
@@ -2591,7 +2619,7 @@ ClamAV alone needs about ${reserve_mb}M, so with this ceiling the filter may not
     fi
     ask MAIA_SCAN_PROCESSES ok_processes "$_default" "Messages filtered at the same time" "How many messages the filter works on at once. The mail server hands it one fewer at a time, and waits with the rest. More gets mail through sooner when much arrives together; each one needs memory.
 
-Proposed for $_for: $_default. That counts ${reserve_mb}M for ClamAV and the filter at rest, and ${per_process_mb}M for each message being filtered; at least 2, at most 15.$_tight"
+Proposed for $_for: $_default. That counts ${reserve_mb}M for ClamAV and the filter at rest, and ${per_process_mb}M for each message being filtered; at least 2, at most 15.$_so_far$_tight"
 elif here mx; then
     ask MAIA_SCAN_PROCESSES ok_processes 8 "The filter's process count" "How many messages the filter on the other host works on at once: MAIA_SCAN_PROCESSES in that host's .env. This mail server hands it one fewer at a time."
 fi
