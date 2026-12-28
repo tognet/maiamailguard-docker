@@ -4268,9 +4268,10 @@ if [ "$scan_up" = 1 ]; then
         # A container's name is gone while it is stopped. Where the resolver
         # then says that there is no such name (stub A does), that is an error
         # for good to Postfix by itself, and it returns the message to its
-        # sender. Here it waits.
+        # sender. Here it waits. (On FreeBSD a name without a dot is asked of
+        # Podman's resolver, whatever others are named.)
         if [ "$kind" = maia-database ]; then
-            if [ "$MAIA_OS" = FreeBSD ]; then mx_dns=(-e MAIA_DNS_RESOLVERS="$dns_a_ip"); else mx_dns=(--dns "$dns_a_ip"); fi
+            if [ "$MAIA_OS" = FreeBSD ]; then mx_dns=(); else mx_dns=(--dns "$dns_a_ip"); fi
             docker run -d --name "$mx_alone" --network "$net" "${mx_dns[@]}" \
                 -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST="$db" -e MAIA_DB_PASSWORD="$pass" \
                 -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_MAIL_DOMAIN=example.com \
@@ -4280,13 +4281,12 @@ if [ "$scan_up" = 1 ]; then
             mx_alone_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$mx_alone")
             alone_took() {
                 docker exec "$sink" python /send-mail.py --protocol smtp --host "$mx_alone_ip" --to "$admin" \
-                    --subject "Maia MX no filter test" --retries 5 2>&1 | grep -q '^answer: 250'
+                    --subject "Maia MX no filter test" 2>&1 | grep -q '^answer: 250'
             }
             alone_said() { docker logs "$mx_alone" 2>&1 | grep -E 'postfix/lmtp.*status=' >/dev/null; }
             if wait_until 60 alone_took && wait_until 30 alone_said; then
                 alone_log=$(docker logs "$mx_alone" 2>&1)
-                # On FreeBSD the question goes through dnsmasq to two resolvers,
-                # and which one answers first decides the last two numbers.
+                # What Podman's resolver says of it decides the last two numbers.
                 if [ "$MAIA_OS" = FreeBSD ]; then dsn='4\.[0-9.]+'; else dsn='4\.4\.4'; fi
                 if grep -E -q "postfix/lmtp.*dsn=$dsn, status=deferred \(.*(not found|look up host)" <<<"$alone_log" \
                         && ! grep -q -E 'status=bounced|sender non-delivery' <<<"$alone_log"; then
