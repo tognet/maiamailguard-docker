@@ -165,6 +165,7 @@ D	web	$auth_exchange_params	"{hostname:port/imap/norsh/notls/%%NTDOMAIN%%/%%USER
 D	web	$auth_external	"/bin/false"
 D	web	$auth_imap_host	"localhost"
 D	web	$auth_imap_port	143
+D	web	$auth_internal_login	"username"
 D	web	$auth_ldap_attribute	"mailroutingaddress"
 D	web	$auth_ldap_base_dn	"dc=domain, dc=tld"
 D	web	$auth_ldap_bind_dn	"cn=company, dc=domain, dc=tld"
@@ -517,6 +518,7 @@ K	web	$auth_imap_timeout
 K	web	$auth_imap_tls_ca_file
 K	web	$auth_imap_tls_peer_name
 K	web	$auth_imap_tls_verify
+K	web	$auth_internal_login
 K	web	$auth_ldap_attribute
 K	web	$auth_ldap_base_dn
 K	web	$auth_ldap_bind_dn
