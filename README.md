@@ -498,6 +498,60 @@ cannot reach the database, and names it; a restart would not help there, so
 none is made. See "Watching maiad" under
 [The mail filter: maia-scan](ARCHITECTURE.md#the-mail-filter-maia-scan).
 
+**Looking over the whole.** On each host, as root:
+
+```sh
+./maia-setup --check
+```
+
+It changes nothing. It says what is right, what is not, and what helps:
+
+```
+==> The containers
+  ok        maia-mx runs and is healthy
+  warning   built before the last change to this checkout (a git pull, say):
+            maia-mx, maia-scan. What differs: maia-common.sh
+            -> docker compose up -d --build
+
+==> The mail server, maia-mx
+  problem   maia-mx would stop at its next start with your files as they are
+            now: /opt/maia/mx/main.local.cf, line 5: missing '=' after
+            attribute name: "biff yes"
+            -> correct that; maia-mx keeps running with what it started with
+               until then
+```
+
+What it looks at:
+
+- **`.env`:** settings that nothing reads, misspelled as a rule; a `MAIA_REF`
+  of your own left from earlier; the filter's memory ceiling against the
+  memory this host has now; who can read the file.
+- **The containers:** whether they run and are healthy; started before `.env`
+  was changed, or built before the last `git pull`; system packages that are
+  weeks old; processes stopped at the memory ceiling.
+- **Your files in `/opt/maia`:** a mistake that would stop a container at its
+  next start; changes that wait for a restart; settings that Maia, maiad or
+  Postfix does not have, or that `.env` sets as well; settings of an earlier
+  installation that wait to be merged.
+- **The mail server:** settings of yours that let mail past the filter, or
+  let anyone send through this host; its certificate; whether the filter and
+  the mail server behind it answer; mail that waits for the filter.
+- **The filter:** rules and `.pre` files of an older SpamAssassin, KAM's rules
+  copied by hand, and lines SpamAssassin cannot read (as
+  [`maia-sa-clean`](#files-from-an-earlier-installation) finds them); the DNS
+  blocklists.
+- **The database:** its layout, the names of the accounts against the login
+  name, the largest message, and averages in the reputation of senders that
+  no mail can have given.
+- **The maintenance jobs:** a schedule that lacks one; the way out for Maia's
+  own mail; and thresholds for learning by itself that SpamAssassin's Bayes
+  tests reach alone, so that Bayes would learn from its own opinion.
+- **The web interface:** the login page of each path, mail templates of
+  yours, and a certificate of your own.
+
+It ends with 0 when all is well, 1 with a warning, 2 with a problem, and 3
+when there was nothing to check, which is what Nagios and its kind go by.
+
 Each container writes its log to Docker, and `docker compose logs` shows it:
 
 ```sh
@@ -2510,7 +2564,9 @@ database in use before the start: the questions about an older layout and
 SpamAssassin's names, what `--yes` and the `--db-...` options decide, the
 backup before a change and what follows when it fails, and a database that
 does not answer or is empty, and the mail server's size limit against
-maiad's. `tests/setup-menus.py` then works the
+maiad's. It runs `tests/setup-check.sh` as well, for `maia-setup --check`:
+the host's part of the report and the exit status, with a stand-in for
+Docker. `tests/setup-menus.py` then works the
 menus through a pseudo-terminal, screen by screen: a first setup, a second
 run, leaving with Esc, and the FreeBSD host's question. The stand-ins for
 what `maia-setup` runs on a host (Docker, Podman, `pfctl`, `kldstat`,
@@ -2531,7 +2587,9 @@ writes for each layout, brings up `compose.yaml` on one host as its
 instructions say, and then runs two Compose projects, both set up by
 `maia-setup`, that stand in for two hosts and reach each other through
 published ports. On the one host it also follows the folder for your own files: filled
-at the first start, edited, restarted, and each edit found in effect. GitHub
+at the first start, edited, restarted, and each edit found in effect.
+`maia-setup --check` is run there on the containers as they are, between an
+edit and the restart, and with mistakes planted. GitHub
 Actions runs all of it on every pull request.
 
 A merge into `main` starts no tests: the pull request's run has just passed on

@@ -275,12 +275,12 @@ RUN set -eux; \
 
 COPY mx/maia-mx-configure /usr/local/sbin/maia-mx-configure
 COPY mx/entrypoint.sh /usr/local/bin/maia-mx-entrypoint
-COPY mx/maia-mx-healthcheck /usr/local/bin/maia-mx-healthcheck
-COPY mx/maia-mx-transports /usr/local/bin/maia-mx-transports
+COPY mx/maia-mx-healthcheck mx/maia-mx-transports mx/maia-mx-check /usr/local/bin/
 
 RUN set -eux; \
     chmod 0755 /usr/local/sbin/maia-mx-configure /usr/local/bin/maia-mx-entrypoint \
-               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports; \
+               /usr/local/bin/maia-mx-healthcheck /usr/local/bin/maia-mx-transports \
+               /usr/local/bin/maia-mx-check; \
     # Write a configuration with stand-in values and let Postfix check it, so a
     # mistake shows up now and not at run time.
     MAIA_DB_HOST=build-check MAIA_DB_PASSWORD=x MAIA_MX_HOSTNAME=mx.example.com \
@@ -374,7 +374,7 @@ COPY web/php-maia.ini /etc/php/maia.ini
 COPY web/entrypoint.sh /usr/local/bin/maia-web-entrypoint
 COPY web/maia-web-paths web/maia-web-healthcheck web/maia-smoke-test web/maia-apply-fixes \
      web/maia-create-admin web/maia-mail-check web/maia-web-tls web/maia-web-modules \
-     /usr/local/bin/
+     web/maia-web-check /usr/local/bin/
 COPY web/maia-cli.php /usr/local/lib/maia/web-cli.php
 COPY web/maia-smtp.php /usr/local/lib/maia/web-smtp.php
 COPY web/maia-create-admin.php /usr/local/lib/maia/create-admin.php
@@ -386,7 +386,7 @@ RUN set -eux; \
                /usr/local/bin/maia-web-healthcheck /usr/local/bin/maia-smoke-test \
                /usr/local/bin/maia-apply-fixes /usr/local/bin/maia-create-admin \
                /usr/local/bin/maia-mail-check /usr/local/bin/maia-web-tls \
-               /usr/local/bin/maia-web-modules; \
+               /usr/local/bin/maia-web-modules /usr/local/bin/maia-web-check; \
     for f in web-cli.php web-smtp.php create-admin.php mail-check.php; do \
         chmod 0644 "/usr/local/lib/maia/$f"; \
         php -l "/usr/local/lib/maia/$f"; \
@@ -739,13 +739,14 @@ RUN set -eux; \
         sed -i -E 's/^(session\s+)required(\s+pam_loginuid\.so)/\1optional\2/' /etc/pam.d/cron; \
     fi
 
-COPY cron/maia-cron-run cron/maia-mail-check /usr/local/bin/
+COPY cron/maia-cron-run cron/maia-mail-check cron/maia-cron-check /usr/local/bin/
 COPY cron/entrypoint.sh /usr/local/bin/maia-cron-entrypoint
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/maia-cron-run /usr/local/bin/maia-mail-check \
-               /usr/local/bin/maia-cron-entrypoint; \
+               /usr/local/bin/maia-cron-check /usr/local/bin/maia-cron-entrypoint; \
     perl -c /usr/local/bin/maia-mail-check; \
+    perl -c /usr/local/bin/maia-cron-check; \
     # The stock schedule is one cron accepts.
     crontab -u root /usr/share/maia/local/cron/crontab; \
     crontab -u root -r; \
@@ -954,7 +955,8 @@ COPY scan/clamd.conf scan/freshclam.conf /etc/clamav/
 COPY scan/selftest/ /usr/share/maia/selftest/
 COPY scan/maia-write-maiad-conf /usr/local/sbin/maia-write-maiad-conf
 COPY scan/maia-scan-run scan/maia-scan-healthcheck scan/maia-scan-probe scan/maia-scan-logwatch \
-     scan/maia-scan-dns-check scan/maia-sa-update scan/maia-sa-clean /usr/local/bin/
+     scan/maia-scan-dns-check scan/maia-sa-update scan/maia-sa-clean \
+     scan/maia-scan-check /usr/local/bin/
 COPY scan/entrypoint.sh /usr/local/bin/maia-scan-entrypoint
 
 RUN set -eux; \
@@ -963,7 +965,7 @@ RUN set -eux; \
                /usr/local/bin/maia-scan-run /usr/local/bin/maia-scan-healthcheck \
                /usr/local/bin/maia-scan-probe /usr/local/bin/maia-scan-logwatch \
                /usr/local/bin/maia-scan-dns-check /usr/local/bin/maia-sa-update /usr/local/bin/maia-sa-clean \
-               /usr/local/bin/maia-scan-entrypoint; \
+               /usr/local/bin/maia-scan-check /usr/local/bin/maia-scan-entrypoint; \
     chmod 0644 /etc/clamav/clamd.conf /etc/clamav/freshclam.conf \
                /etc/spamassassin/clamav.cf /etc/spamassassin/sanesecurity.cf; \
     chmod 0755 /usr/share/maia/selftest; chmod 0644 /usr/share/maia/selftest/*; \
@@ -1028,6 +1030,7 @@ RUN set -eux; \
     perl -c /usr/local/bin/maia-scan-dns-check; \
     bash -n /usr/local/bin/maia-sa-update; \
     perl -c /usr/local/bin/maia-sa-clean; \
+    perl -c /usr/local/bin/maia-scan-check; \
     # The example channel file is KAM's, and its key the one KAM publishes.
     maia-sa-update --check /usr/share/maia/local/spamassassin/channel.d/KAM_channel.conf.example \
         | grep -q 'kam.sa-channels.mcgrail.com, whose updates must be signed with key 21D97142272C9066FCAA792B4A156DA524C063D8$'; \

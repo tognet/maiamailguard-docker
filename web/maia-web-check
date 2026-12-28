@@ -1,0 +1,154 @@
+#!/bin/sh
+# maia-web-check: what the web interface's container can say of its set-up,
+# for maia-setup --check. It changes nothing. Its lines are a word (ok, warn,
+# bad, note, or do: what helps with the line before) and a text.
+#
+#   - config.local.php and php.ini: whether PHP can read them, settings that
+#     nothing in Maia reads, and those that .env sets as well
+#   - the mail templates: which ones are yours
+#   - whether any of these has changed since the container started
+#   - a certificate of your own for port 443
+#   - the login page of each instance
+set -u
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+
+etc=${MAIA_ETC_DIR:-/etc/maia}
+root=${MAIA_WEB_ROOT:-/var/www/maia}
+line() { printf '%s %s\n' "$1" "$2"; }
+helps() { line 'do' "$1"; }
+restart="docker compose restart maia-web"
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+
+# --- config.local.php ---------------------------------------------------------------
+config=$(maia_local web config.local.php config.local.php)
+if [ -n "$config" ] && grep -q -v -E '^[[:space:]]*((//|#).*|<\?php)?[[:space:]]*$' "$config"; then
+    name=$(maia_host_path "$config")
+    if ! php -l "$config" >"$work/said" 2>&1; then
+        line bad "$name cannot be read, and would stop maia-web at its next start: $(grep -i -m 1 error "$work/said" | sed "s|$config|$name|")"
+        helps "correct that line; maia-web keeps running with what it started with until then"
+    else
+        if cmp -s "$config" /var/lib/maia/config.local.php; then
+            line ok "$name is in use as it is now"
+        else
+            line warn "$name has changed since maia-web started, which goes by the old one"
+            helps "$restart"
+        fi
+        # The settings it makes, outside of comments.
+        # shellcheck disable=SC2016 # PHP's variables
+        php -r '
+            preg_match_all("/(?:<\?php|[;{}])\s*\\$(\w+)\s*(?:\[[^\]]*\]\s*)*[-+.*\/]?=(?![=>])/", php_strip_whitespace($argv[1]), $m);
+            foreach ($m[1] as $n) echo $n, "\n";' "$config" | sort -u >"$work/names"
+        while IFS= read -r setting; do
+            whose=""
+            case "$setting" in
+                GLOBALS) continue ;;
+                maia_sql_dsn | maia_dbuser | maia_dbuser_pass) whose="MAIA_DB_HOST and the other MAIA_DB_ settings" ;;
+                auth_method) whose=MAIA_AUTH_METHOD ;;
+                address_rewriting_type) whose=MAIA_ADDRESS_REWRITING_TYPE ;;
+                routing_domain) whose=MAIA_ROUTING_DOMAIN ;;
+                auth_imap_host | auth_imap_port) whose="MAIA_IMAP_HOST and MAIA_IMAP_PORT" ;;
+                auth_pop3_host | auth_pop3_port) whose="MAIA_POP3_HOST and MAIA_POP3_PORT" ;;
+                auth_imap_allow_plaintext) whose=MAIA_IMAP_ALLOW_PLAINTEXT ;;
+                auth_imap_tls_verify) whose=MAIA_IMAP_TLS_VERIFY ;;
+                default_display_language) whose=MAIA_DEFAULT_LANGUAGE ;;
+                default_session_timeout) whose=MAIA_SESSION_TIMEOUT ;;
+                sa_per_user_bayes) whose=MAIA_PER_USER_BAYES ;;
+            esac
+            if [ -n "$whose" ]; then
+                # A setting that .env does not have is this file's to make.
+                first=${whose%% *}
+                eval "in_env=\${$first:-}"
+                [ -n "$in_env" ] || continue
+                case "$whose" in *" and "*) does=do ;; *) does=does ;; esac
+                line warn "$name sets \$$setting, so $whose in .env $does not count"
+                helps "take it out of the file, unless you mean it"
+            elif ! grep -r -q -w -F --include='*.php' --include=config.php.dist --exclude=config.local.php -e "\$$setting" "$root" 2>/dev/null \
+                    && ! grep -q -w -F -e "GLOBALS['$setting']" -r --include='*.php' "$root" 2>/dev/null \
+                    && [ "$(grep -c -w -F -e "\$$setting" "$config")" -lt 2 ]; then
+                line warn "$name sets \$$setting, which nothing in Maia reads: it does nothing"
+                helps "see how it is spelled ($root/config.php.dist in maia-web has them all), or take the line out"
+            fi
+        done <"$work/names"
+    fi
+fi
+
+# --- php.ini ---------------------------------------------------------------------------
+ini=$(maia_local web php.ini php.ini)
+if [ -n "$ini" ] && maia_has_settings "$ini"; then
+    name=$(maia_host_path "$ini")
+    # shellcheck disable=SC2016 # PHP's variable
+    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_NORMAL) === false ? 1 : 0);' "$ini" >"$work/said" 2>&1; then
+        line bad "$name cannot be read, and would stop maia-web at its next start: $(grep -m 1 . "$work/said" | sed "s|$ini|$name|")"
+        helps "correct that line; maia-web keeps running with what it started with until then"
+    elif ! cmp -s "$ini" /etc/php/maia-local.ini; then
+        line warn "$name has changed since maia-web started, which goes by the old one"
+        helps "$restart"
+    else
+        line ok "$name is in use as it is now"
+    fi
+fi
+
+# --- the mail templates --------------------------------------------------------------------
+stock=${MAIA_STOCK_TEMPLATES:-/usr/share/maia/templates}
+live=${MAIA_LIVE_TEMPLATES:-/var/lib/maia/templates}
+differ="" stale="" all=0
+for file in "$etc"/templates/*.tpl; do
+    [ -f "$file" ] || continue
+    base=${file##*/}
+    all=$((all + 1))
+    if [ ! -s "$file" ]; then
+        line warn "$(maia_host_path "$file") is empty: Maia's own is used in its place"
+        helps "delete it and restart maia-web, to have Maia's own there again"
+        continue
+    fi
+    if [ ! -f "$stock/$base" ]; then
+        line warn "$(maia_host_path "$file") is no template of Maia's: nothing uses it"
+        helps "Maia's are $(cd "$stock" && echo *.tpl | sed 's/ /, /g')"
+        continue
+    fi
+    cmp -s "$file" "$live/$base" || stale="$stale $base"
+    cmp -s "$file" "$stock/$base" || differ="$differ $base"
+done
+if [ -n "$stale" ]; then
+    line warn "mail templates have changed since maia-web started, which goes by the old ones:$stale"
+    helps "docker compose restart maia-web maia-cron"
+fi
+if [ -n "$differ" ]; then
+    line note "mail templates of yours, which an update leaves as they are:$differ"
+    helps "what is different in one: docker compose exec maia-web diff $stock/digest.tpl $etc/templates/digest.tpl"
+elif [ "$all" -gt 0 ]; then
+    line ok "the mail templates are Maia's current ones"
+fi
+
+# --- a certificate of your own ------------------------------------------------------------------
+if [ -e "$etc/web/fullchain.pem" ] || [ -e "$etc/web/privkey.pem" ]; then
+    maia_check_certificate "$etc/web/fullchain.pem" "$etc/web/privkey.pem" "the web interface's certificate" "HTTPS uses one it signed itself"
+    if ! cmp -s "$etc/web/fullchain.pem" /var/lib/maia/tls/cert.pem; then
+        line warn "that certificate is not the one in use: it was put there after maia-web started, or could not be used"
+        helps "$restart"
+    fi
+fi
+
+# --- the login page --------------------------------------------------------------------------------
+for path in $(maia-web-paths list 2>/dev/null); do
+    [ "$path" = / ] && path=""
+    # shellcheck disable=SC2016 # PHP's variables
+    said=$(php -d display_errors=0 -r '
+        $c = stream_context_create(["http" => ["ignore_errors" => true, "timeout" => 30]]);
+        $p = @file_get_contents($argv[1], false, $c);
+        // (the headers of the last redirect are the ones that count)
+        $s = "no answer";
+        foreach (http_get_last_response_headers() ?? [] as $h) if (strncmp($h, "HTTP/", 5) === 0) $s = $h;
+        if ($p !== false && preg_match("/ 200 /", $s) && preg_match("/id=\"loginform\"|action=\"xlogin\\.php\"|name=\"pwd\"/", $p)) {
+            echo preg_match("~<b>(Warning|Notice|Deprecated|Fatal error)</b>:\s*(.{1,200})~s", $p, $m) ? "php " . $m[1] . ": " . strip_tags($m[2]) : "ok";
+        } else {
+            echo "bad ", $s, ": ", substr(trim(preg_replace("/\s+/", " ", strip_tags((string) $p))), 0, 160);
+        }' "http://127.0.0.1$path/login.php" 2>/dev/null | tr '\n' ' ')
+    case "$said" in
+        ok*) line ok "the login page answers at ${path:-/}" ;;
+        php*) line warn "the login page at ${path:-/} has a message of PHP's in it: ${said#php }"; helps "docker compose logs --tail 50 maia-web may say more" ;;
+        *) line bad "the login page at ${path:-/} does not come up: ${said#bad }"; helps "docker compose logs --tail 50 maia-web says why" ;;
+    esac
+done

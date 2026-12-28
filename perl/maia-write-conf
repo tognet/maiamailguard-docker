@@ -20,9 +20,9 @@
 use strict;
 use warnings;
 use lib '/usr/local/lib/maia';
-use File::Temp ();
 use MaiaDocker qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
-                  local_file host_path key_file_copy spamassassin_etc sa_learn sa_user_names);
+                  local_file host_path key_file_copy spamassassin_etc sa_learn sa_user_names
+                  perl_problem);
 
 my $filter     = grep { $_ eq '--filter' } @ARGV;
 my $folder     = $filter ? 'scan' : 'cron';
@@ -35,26 +35,6 @@ my $bayes_file = "$sa_etc/10_maia_bayes.cf";
 my $txrep_file = "$sa_etc/10_maia_txrep.cf";
 my $pre_file   = "$sa_etc/maia.pre";
 my $dns_file   = "$sa_etc/10_maia_dns.cf";
-
-# perl_problem CODE NAME: what Perl has to say of settings it cannot read, by
-# their lines in the file NAME; nothing when it can. They are not run.
-sub perl_problem {
-    my ($code, $name) = @_;
-    $name =~ s/["\r\n]//g;
-    my $file = File::Temp->new();
-    print $file qq{# line 1 "$name"\n$code\n;\n1;\n};
-    close($file);
-    my $pid = open(my $said, '-|');
-    die "maia: cannot start perl: $!\n" unless defined $pid;
-    if (!$pid) {
-        open(STDERR, '>&', \*STDOUT);
-        exec($^X, '-c', $file->filename) or exit 127;
-    }
-    my $text = do { local $/; <$said> } // '';
-    return undef if close($said);
-    $text =~ s/^.* had compilation errors\.\n//m;
-    return length $text ? $text : "maia: perl stopped at $name\n";
-}
 
 # process-quarantine.pl accepts these names (or 0-8) and nothing else.
 sub pq_log_level {

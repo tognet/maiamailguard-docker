@@ -9,7 +9,8 @@ use Exporter 'import';
 our @EXPORT_OK = qw(env_value env_bool env_integer env_secret db_settings perl_quote write_private
                     local_file host_path key_file_copy
                     spamassassin_etc sa_learn
-                    schema_file schema_tables present_tables sa_user_names);
+                    schema_file schema_tables present_tables sa_user_names
+                    perl_problem);
 
 # SpamAssassin's own folder, where it reads its settings and plugins: the
 # same place as MAIA_SPAMASSASSIN_ETC in /usr/local/lib/maia/platform.sh.
@@ -21,6 +22,29 @@ sub spamassassin_etc {
 # FreeBSD's packages put it in /usr/local/bin.
 sub sa_learn {
     return $^O eq 'freebsd' ? '/usr/local/bin/sa-learn' : '/usr/bin/sa-learn';
+}
+
+# perl_problem CODE NAME [, BEFORE]: what Perl has to say of settings it cannot
+# read, by their lines in the file NAME; nothing when it can. They are not
+# run. BEFORE is Perl that comes first: what the program that reads them has
+# declared by then.
+sub perl_problem {
+    my ($code, $name, $before) = @_;
+    require File::Temp;
+    $name =~ s/["\r\n]//g;
+    my $file = File::Temp->new();
+    print $file (defined $before ? "$before\n" : '') . qq{# line 1 "$name"\n$code\n;\n1;\n};
+    close($file);
+    my $pid = open(my $said, '-|');
+    die "maia: cannot start perl: $!\n" unless defined $pid;
+    if (!$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec($^X, '-c', $file->filename) or exit 127;
+    }
+    my $text = do { local $/; <$said> } // '';
+    return undef if close($said);
+    $text =~ s/^.* had compilation errors\.\n//m;
+    return length $text ? $text : "maia: perl stopped at $name\n";
 }
 
 # env_value NAME [, DEFAULT]: an unset or empty variable gives the default.

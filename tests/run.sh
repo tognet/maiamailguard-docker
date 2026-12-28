@@ -4494,12 +4494,12 @@ if [ "$kind" = maia-database ]; then
         fail "maia-sa-clean on the filter's own folder: status $clean_rc; $(tail -n 2 <<<"$clean_out")"
     fi
     # A filter with the cleaned copies as its own files.
-    mkdir "$clean_dir/own" "$clean_dir/own/spamassassin"
+    mkdir "$clean_dir/own" "$clean_dir/own/spamassassin" "$clean_dir/own/scan"
     if cp "$cleaned/local.cf" "$cleaned/oldplugin.pre" "$cleaned/MaiaOldTest.pm" "$cleaned/KAM.cf" "$clean_dir/own/spamassassin/"; then
         chmod -R a+rX "$clean_dir/own"
         docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
         docker run -d --name "$clean_scan" --network "$net" "${scan_env[@]}" -e MAIA_DIR=/opt/maia \
-            -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" "$SCAN_IMAGE" >/dev/null
+            -v "$clean_dir/own/spamassassin:/etc/maia/spamassassin" -v "$clean_dir/own/scan:/etc/maia/scan" "$SCAN_IMAGE" >/dev/null
         if wait_for_scan "$clean_scan"; then
             clean_log=$(docker logs "$clean_scan" 2>&1)
             clean_message=$'From: sender@example.net\nTo: admin@example.com\nSubject: Maia old rule test\nMessage-ID: <maia-old-rule@example.net>\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n\nOld rules.\n'
@@ -4509,6 +4509,50 @@ if [ "$kind" = maia-database ]; then
             else
                 fail "the filter with the cleaned files: $(grep 'spamassassin --lint' <<<"$clean_log" | head -n 5 | tr '\n' '|')"
             fi
+
+            # maia-scan-check, which maia-setup --check runs in the filter: on
+            # those files, then on the old ones put in their place, and on a
+            # maiad.local.conf with mistakes.
+            # scan_says TEXT PATTERN...: it has a line like each of them (one that begins with !: none).
+            scan_says() {
+                local text=$1 said pattern
+                shift
+                said=$(docker exec "$clean_scan" maia-scan-check 2>&1) || true
+                for pattern in "$@"; do
+                    case "$pattern" in
+                        !*) if grep -q -e "${pattern#!}" <<<"$said"; then fail "$text: it says '${pattern#!}'"; sed 's/^/     /' <<<"$said"; return; fi ;;
+                        *) if ! grep -q -e "$pattern" <<<"$said"; then fail "$text: no line like '$pattern'"; sed 's/^/     /' <<<"$said"; return; fi ;;
+                    esac
+                done
+                ok "$text"
+            }
+            scan_says "maia-scan-check has nothing against the cleaned files, but for KAM's rules by hand" \
+                "^warn /opt/maia/spamassassin/KAM.cf: a copy of KAM's rules, which go stale. Turn on KAM's update channel instead" \
+                '!^bad' '!spamassassin/local.cf' '!complains' '!changed since' '!was not looked at' '!were not looked at' \
+                '^note SpamAssassin is set not to use the network'
+            cp "$clean_dir/old/local.cf" "$clean_dir/old/dnswl.cf" "$clean_dir/old/v310.pre" "$clean_dir/own/spamassassin/"
+            rm -f "$clean_dir/own/scan/maiad.local.conf"
+            # shellcheck disable=SC2016 # Perl's variables
+            printf '%s\n' '$enable_db = 1;' '$max_servers = 3;' '$sa_spam_subject_tg = "x";' 'my $mine = 1;' >"$clean_dir/own/scan/maiad.local.conf"
+            # (Only what was written here: the container's own files there can be root's.)
+            chmod a+r "$clean_dir/own/spamassassin/local.cf" "$clean_dir/own/spamassassin/dnswl.cf" \
+                "$clean_dir/own/spamassassin/v310.pre" "$clean_dir/own/scan/maiad.local.conf"
+            # shellcheck disable=SC2016 # Perl's variables
+            scan_says "and on an old host's it names what is out of date, what the image sets itself, and what has not been read yet" \
+                '^warn /opt/maia/spamassassin has changed since the filter started, which goes by the old files: dnswl.cf, local.cf, v310.pre' \
+                '^warn /opt/maia/spamassassin/v310.pre: one of SpamAssassin.s own .pre files, which the image has in their current version' \
+                '^warn /opt/maia/spamassassin/dnswl.cf: SpamAssassin has its rules itself now (RCVD_IN_DNSWL_HI)' \
+                '^warn /opt/maia/spamassassin/local.cf: line [0-9]*: bayes_sql_dsn .* the image keeps Bayes data and sender reputation in the Maia database itself' \
+                '^note /opt/maia/spamassassin/local.cf: and [0-9]* more lines like these' '^do maia-sa-clean writes cleaned copies' '!old-password'
+            # shellcheck disable=SC2016 # Perl's variables
+            scan_says "a maiad.local.conf with a misspelled setting would stop the filter; one without effect, and one that .env has" \
+                '^bad /opt/maia/scan/maiad.local.conf sets $sa_spam_subject_tg, which maiad does not have: the filter does not start with it' \
+                '^warn /opt/maia/scan/maiad.local.conf sets $enable_db, which has no effect any more' \
+                '^warn /opt/maia/scan/maiad.local.conf sets $max_servers, so MAIA_SCAN_PROCESSES in .env does not count' '!mine'
+            # shellcheck disable=SC2016 # Perl's variables
+            printf '%s\n' '$sa_timeout = 30' '$max_requests = 5;' >"$clean_dir/own/scan/maiad.local.conf"
+            scan_says "one that is not valid Perl, with the line" \
+                '^bad /opt/maia/scan/maiad.local.conf cannot be read, and would stop the filter at its next start: .*maiad.local.conf line 2'
         else
             fail "the filter with the cleaned files did not come up"
             docker logs "$clean_scan" 2>&1 | tail -n 15

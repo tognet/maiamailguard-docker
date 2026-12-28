@@ -14,6 +14,11 @@
 #       (MAIA_ADDRESS_REWRITING_TYPE goes with that).
 #   maia-db-check --report
 #       The same, as "report NAME=VALUE" lines for maia-setup.
+#   maia-db-check --check
+#       What of it is right and what is not, for maia-setup --check: lines of
+#       a word (ok, warn, bad, note, or do: what helps with the line before)
+#       and a text. Also whether the sender reputation has averages that no
+#       mail can have given, as SpamAssassin's TxRep up to 4.0.3 could write.
 #   maia-db-check --backup DIR
 #       Writes the whole database to DIR as an SQL file, compressed
 #       (mariadb-dump or pg_dump), and checks that the dump is complete.
@@ -53,16 +58,16 @@ my $account_re = qr/^maia-user-[0-9]+\z/;
 
 my %opt = (to => 'maia');
 GetOptionsFromArray(\@ARGV, \%opt,
-    'report', 'backup=s', 'upgrade-layout', 'migrate-names=s', 'to=s', 'help|h')
+    'report', 'check', 'backup=s', 'upgrade-layout', 'migrate-names=s', 'to=s', 'help|h')
     or usage(1);
 usage(0) if $opt{help};
 usage(1) if @ARGV;
 my $actions = grep { defined $opt{$_} } qw(backup upgrade-layout migrate-names);
-usage(1) if $actions > 1 || ($actions && $opt{report});
+usage(1) if $actions > 1 || ($actions && ($opt{report} || $opt{check})) || ($opt{report} && $opt{check});
 
 sub usage {
     my ($status) = @_;
-    my $text = "usage: maia-db-check [--report]\n"
+    my $text = "usage: maia-db-check [--report | --check]\n"
              . "       maia-db-check --backup DIR\n"
              . "       maia-db-check --upgrade-layout\n"
              . "       maia-db-check --migrate-names NAME[,NAME...] [--to maia]\n";
@@ -97,6 +102,9 @@ if (!$dbh) {
         print "report status=unreachable\n";
         print "report where=$where\n";
         print "report error=" . one_line($connect_error) . "\n";
+    } elsif ($opt{check}) {
+        print "bad the database $where does not answer: " . one_line($connect_error) . "\n";
+        print "do see that it runs, and lets this host in: MAIA_DB_HOST, MAIA_DB_USER and MAIA_DB_PASSWORD in .env\n";
     } else {
         say_log("could not connect to the database $where: $connect_error");
     }
@@ -301,6 +309,10 @@ sub report {
     my $shared = ($present{maia_docker_shared}
         && $dbh->selectrow_array("SELECT COUNT(*) FROM maia_docker_shared WHERE name = 'bundle'")) ? 1 : 0;
 
+    if ($opt{check}) {
+        check_lines(\%r, \@missing, \@layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user);
+        return 0;
+    }
     if ($opt{report}) {
         print "report status=ok\n";
         print "report version=$r{version}\n";
@@ -385,6 +397,103 @@ sub report {
         . "$txrep_user for the sender reputation (MAIA_TXREP_USER)\n";
     print "Backup before a change: " . ($tool ? "$tool, with --backup DIR" : "not from here: $why_not") . "\n";
     return 0;
+}
+
+# --- for maia-setup --check ----------------------------------------------------------
+sub check_lines {
+    my ($r, $missing, $layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user) = @_;
+    my $line = sub { my ($word, $text) = @_; print "$word " . one_line($text) . "\n"; };
+    my $run = 'docker compose run --rm --no-deps maia-cron maia-db-check';
+    if ($r->{tables} ne 'all') {
+        $line->('bad', "the database ($r->{version}, $db->{user}\@$db->{host}/$db->{name}) "
+            . ($r->{tables} eq 'none' ? "has none of Maia's tables" : "lacks some of Maia's tables: @$missing"));
+        $line->('do', $r->{tables} eq 'none' ? 'docker compose run --rm maia-cron maia-db-init sets up an empty database; or .env names another database than the one in use'
+                                             : 'an earlier setup stopped half-way, or it is of a much older Maia; restore a backup of it, or see "A database of an older Maia" in the README');
+        return;
+    }
+    $line->('ok', "it answers: $r->{version}, $db->{user}\@$db->{host}/$db->{name}, " . int($r->{bytes} / 1048576 + 0.5) . ' MB');
+    if ($r->{layout} eq 'current') {
+        $line->('ok', "its layout is this version's");
+    } elsif ($r->{layout} eq 'upgrade') {
+        $line->('warn', 'its layout is an older one: mail with raw 8-bit text can be garbled, and mail stored encrypted not read');
+        $line->('do', './maia-setup offers the upgrade, after a backup ("A database of an older Maia" in the README)');
+    } else {
+        $line->('warn', 'its layout ' . ($r->{layout} eq 'blocked' ? 'is an older one, and something is in the way of upgrading it: ' : 'could not be checked: ')
+            . (@$layout_lines ? $layout_lines->[-1] : 'no answer'));
+        $line->('do', "$run shows all of it");
+    }
+
+    # The names SpamAssassin's data is under. (Without either in the database,
+    # these are not what counts.)
+    for my $w ([ 'Bayes data', 'MAIA_BAYES_USER', env_bool('MAIA_BAYES_SQL', 1), $bayes_user, { map { $_ => $bayes->{$_}[0] } keys %$bayes }, 'tokens' ],
+               [ 'the reputation of senders', 'MAIA_TXREP_USER', env_bool('MAIA_TXREP_SQL', 1), $txrep_user, $txrep, 'senders' ]) {
+        my ($what, $setting, $used, $name, $has, $unit) = @$w;
+        next unless $used && %$has;
+        my ($most) = sort { $has->{$b} <=> $has->{$a} || $a cmp $b } keys %$has;
+        if ($most ne $name && $has->{$most} > 10 * ($has->{$name} || 0)) {
+            $line->('warn', "$what is mostly under the name $most (" . grouped($has->{$most}) . " $unit), and these containers use $name (" . grouped($has->{$name} || 0) . ')');
+            $line->('do', "./maia-setup offers to use that name ($setting) or to move the data");
+        }
+    }
+
+    # The accounts, and the login name.
+    my $method = lc env_value('MAIA_AUTH_METHOD', 'internal');
+    if ($named && $method eq 'imap') {
+        my $type  = env_integer('MAIA_ADDRESS_REWRITING_TYPE', 0);
+        my $other = grep { /^MAIA_INSTANCE_\w+_AUTH_METHOD\z/ && lc $ENV{$_} eq 'internal' } keys %ENV;
+        my $short = $named->{short} + ($other ? 0 : $named->{short_own});
+        if ($type == 4 && $short) {
+            $line->('warn', "$short accounts are named by the part before the @ of their address"
+                . (defined $named->{example} ? sprintf(' (%s, for one, is %s)', split(/ /, $named->{example}, 2)) : '') . ', and MAIA_ADDRESS_REWRITING_TYPE=4 looks for the full address: their logins are refused, though the mail server takes the password');
+            $line->('do', 'set it to 0 in .env, and docker compose up -d: ./maia-setup offers it');
+        } else {
+            $line->('ok', "the accounts can log in by the name they have (MAIA_ADDRESS_REWRITING_TYPE=$type)");
+        }
+    }
+
+    # The largest message.
+    if (defined $limit && defined $packet && $limit > $packet) {
+        $line->('warn', "the database server's max_allowed_packet is " . size_text($packet) . ", below the largest message maiad takes, " . size_text($limit) . ': larger ones than that cannot be kept');
+        $line->('do', 'set max_allowed_packet = 64M under [mysqld] on that server, and restart it');
+    }
+    if (defined $limit && (env_value('COMPOSE_PROFILES', '') =~ /\bmx\b/)) {
+        my $mx = env_value('MAIA_MESSAGE_SIZE_LIMIT', '25M');
+        my %unit = ('' => 1, K => 1024, M => 1048576, G => 1073741824);
+        if ($mx =~ /^(\d+)([KMG]?)B?\z/i) {
+            my $bytes = $1 * $unit{uc $2};
+            if ($bytes == $limit) {
+                $line->('ok', 'the largest message is ' . size_text($limit) . ', for the mail server and maiad alike');
+            } else {
+                $line->('warn', 'the mail server takes messages of up to ' . size_text($bytes) . ' (MAIA_MESSAGE_SIZE_LIMIT), and maiad up to ' . size_text($limit) . ' (Message size limit, in System Configuration): '
+                    . ($bytes > $limit ? 'those in between are bounced, or passed on unscanned' : 'the mail server refuses what maiad would take'));
+                $line->('do', 'make the two agree: ./maia-setup offers it');
+            }
+        }
+    }
+
+    # TxRep's averages. Learned mail adds 20 points and the average so far, so
+    # an honest average grows slowly with the count; 50 points more are left
+    # for the mail itself. (A record of one message can be a sender listed by
+    # hand, at a hundred points and more: not counted.)
+    if (%$txrep) {
+        my $wrong = 'msgcount > 1 AND ABS(totscore / msgcount) > 70 + 20 * LN(msgcount)';
+        my $lately = $is_mysql ? 'last_hit > NOW() - INTERVAL 7 DAY' : "last_hit > NOW() - INTERVAL '7 days'";
+        my ($all, $bad, $new) = eval {
+            local $dbh->{PrintError} = 0;
+            $dbh->selectrow_array("SELECT COUNT(*), SUM(CASE WHEN $wrong THEN 1 ELSE 0 END), SUM(CASE WHEN $wrong AND $lately THEN 1 ELSE 0 END) FROM txrep");
+        };
+        if (defined $all) {
+            ($bad, $new) = ($bad || 0, $new || 0);
+            if ($new >= 5) {
+                $line->('warn', "the reputation of senders (TxRep) has " . grouped($new) . ' records of the last week with averages that no mail can have given: a SpamAssassin that counts wrong writes to it');
+                $line->('do', 'update every host that uses this database: older containers, and any SpamAssassin up to 4.0.3 without its fixes outside of them');
+            } elsif ($bad >= 5) {
+                $line->('note', "the reputation of senders (TxRep) has " . grouped($bad) . ' of ' . grouped($all) . ' records with averages that no mail can have given, from a SpamAssassin that counted wrong; none of the last week. They leave with age (MAIA_TXREP_EXPIRE_DAYS)');
+            } else {
+                $line->('ok', 'the reputation of senders (TxRep) has ' . grouped($all) . ' records, and their averages are ones that mail can have given');
+            }
+        }
+    }
 }
 
 # --- the backup ---------------------------------------------------------------------

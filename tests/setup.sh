@@ -6,6 +6,7 @@
 # a pipe. Everything runs once for each shell found on this machine that
 # /bin/sh could be: dash, bash and BusyBox's sh.
 #
+# maia-setup --check is tests/setup-check.sh's.
 # Its menus are driven through a pseudo-terminal by tests/setup-menus.py, when
 # whiptail and python3 are on this machine. tests/compose.sh starts containers
 # from files this tool wrote.
@@ -2038,6 +2039,8 @@ for candidate in "dash" "bash" "busybox sh"; do
     fi
     if "${shell[@]}" -n "$root/maia-setup"; then ok "[$candidate] reads the script"; else fail "[$candidate] does not read the script"; fi
     run_suite
+    # maia-setup --check, which has stand-ins of its own.
+    if PATH=${PATH#"$stub:"} "$root/tests/setup-check.sh" "$candidate"; then :; else failures=$((failures + 1)); fi
 done
 
 # The reader of an earlier installation's files is awk: it has to read the
