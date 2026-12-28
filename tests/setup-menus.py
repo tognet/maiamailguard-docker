@@ -52,9 +52,9 @@ OK = "[  OK  ]" if PROGRAM == "bsddialog" else "<Ok>"
 # The arrow keys as a terminal sends them. bsddialog (ncurses) puts an xterm
 # into its application mode, where they are ESC O and a letter.
 if PROGRAM == "bsddialog":
-    LEFT, DOWN = "\x1bOD", "\x1bOB"
+    LEFT, DOWN, UP = "\x1bOD", "\x1bOB", "\x1bOA"
 else:
-    LEFT, DOWN = "\x1b[D", "\x1b[B"
+    LEFT, DOWN, UP = "\x1b[D", "\x1b[B", "\x1b[A"
 # A box of text to scroll: whiptail's arrow keys scroll it, and Tab reaches
 # its button; bsddialog's Enter leaves it.
 TEXT_DONE = ENTER if PROGRAM == "bsddialog" else TAB + ENTER
@@ -496,9 +496,10 @@ def main():
     choices = ("Prepare it now (freebsd/host-setup.sh)", "Show me its commands; change nothing on this host",
                "Skip; I will prepare it myself")
 
-    def freebsd(name, extra, steps, system="FreeBSD"):
-        """maia-setup as on FreeBSD (or Linux), as root, in a new checkout;
-        returns (status, drawn, missing, the stand-ins' calls)."""
+    def freebsd(name, extra, steps, system="FreeBSD", given=None):
+        """maia-setup as on FreeBSD (or Linux), as root, in a new checkout,
+        with the answers given on the command line; returns (status, drawn,
+        missing, the stand-ins' calls)."""
         path = os.path.join(work, name)
         shutil.rmtree(path, ignore_errors=True)
         os.makedirs(path)
@@ -514,7 +515,7 @@ def main():
         else:
             os.environ.pop("MAIA_SETUP_OS", None)
         try:
-            result = drive([setup, "--dir", path, f"MAIA_DIR={path}/opt"] + answers, steps)
+            result = drive([setup, "--dir", path, f"MAIA_DIR={path}/opt"] + (given or answers), steps)
         finally:
             os.environ.clear()
             os.environ.update(saved)
@@ -559,6 +560,42 @@ def main():
     else:
         fail(f"FreeBSD, stopping at pf: status {status}, calls {calls}")
         print(drawn[-1500:])
+
+    # --- a text that is taller than its box ------------------------------------------
+    # Three names of SpamAssassin's data in a database in use: the question
+    # comes on two screens, and nothing of it is cut off.
+    report = os.path.join(work, "menus-report")
+    with open(report, "w") as handle:
+        handle.write("".join(f"report {line}\n" for line in (
+            "status=ok", "version=PostgreSQL 16.4", "size_mb=2300", "tables=all", "layout=current",
+            "bayes_name=vscan 1234567", "bayes_name=maia 1200", "bayes_name=amavis 90000",
+            "txrep_name=vscan 456789", "txrep_name=maia 900", "bayes_user=maia", "txrep_user=maia",
+            "bayes_sql=1", "txrep_sql=1", "backup=yes")))
+    status, drawn, missing, calls = freebsd("menus-tall", {"HOST_STATE": "prepared", "DB_REPORT": report}, [
+        ("Maia Mailguard setup", ""),
+        (OK, ENTER),
+        ("Where released mail goes", ENTER),
+        ("Write these answers?", ENTER),
+        ("Build the images and start Maia now?", ENTER),
+        ("SpamAssassin's data (1 of 2)", ENTER),            # the rest of it
+        ("SpamAssassin's data (2 of 2)", UP + ENTER),       # keep the names
+    ], system="FreeBSD" if PROGRAM == "bsddialog" else "Linux", given=[
+        "COMPOSE_PROFILES=cron,scan,web", "MAIA_DB_TYPE=pgsql", "MAIA_DB_HOST=db.example.com", "MAIA_DB_NAME=maia",
+        "MAIA_DB_USER=maia", "MAIA_DB_PASSWORD=secret", "--database-in-use", "MAIA_MAIL_DOMAIN=example.com",
+        "MAIA_BASE_URL=https://mailcp.example.com/maia", "MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141", "MAIA_AUTH_METHOD=internal",
+        "MAIA_SMTP_HOST=mail.example.com", "MAIA_SMTP_SECURITY=starttls", "MAIA_SMTP_PORT=587", "MAIA_SMTP_USER=",
+        "MAIA_SMTP_PASSWORD=", "MAIA_ADMIN_EMAIL=postmaster@example.com", "TZ=UTC", "MAIA_INTERNAL_ADDRESS=127.0.0.1",
+        "MAIA_TRUSTED_HOSTS=10.0.0.0/8", "MAIA_DNS_RESOLVERS=", "MAIA_SCAN_MEMORY=3G", "MAIA_SCAN_PROCESSES=4"])
+    got = settings(os.path.join(work, "menus-tall", "opt", ".env")) if not missing else {}
+    if missing:
+        fail(f"a tall text: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("MAIA_BAYES_USER") == "vscan" and "(90,000 tokens)" in drawn and "More" in drawn \
+            and "maia-setup offers this again." in drawn and "Stop here; nothing is started" in drawn:
+        ok("a text taller than its box comes on two screens, whole, with the question under the second")
+    else:
+        fail(f"a tall text: status {status}, MAIA_BAYES_USER {got.get('MAIA_BAYES_USER')}, calls {calls}")
+        print(drawn[-2500:])
 
     # --- 8. Linux: installing Docker -------------------------------------------------
     if PROGRAM != "whiptail":

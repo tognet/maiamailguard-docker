@@ -503,19 +503,72 @@ leave() {
     exit 1
 }
 
-# box_height TEXT EXTRA: rows for a box with that text, wrapped at 68 columns.
+# The boxes are 74 columns wide, with a text of 70, and at most 22 rows high,
+# for a terminal of 80 by 24.
+# box_need TEXT EXTRA: the rows for all of that text, wrapped, and EXTRA more
+# for what the box has beside it. box_height: the same, or the most there are.
+box_need() { echo $(($(printf '%s\n' "$1" | fold -s -w 70 | wc -l) + $2)); }
 box_height() {
-    printf '%s\n' "$1" | awk -v extra="$2" '
-        { n += (length($0) == 0) ? 1 : int((length($0) + 67) / 68) }
-        END { h = n + extra; if (h > 22) h = 22; print h }'
+    _need=$(box_need "$1" "$2")
+    if [ "$_need" -gt 22 ]; then echo 22; else echo "$_need"; fi
 }
 # wt ARGS: one box, drawn by $menu_prog on the terminal; the answer is
-# printed. Both programs take the same boxes and arguments; two options are
+# printed. Both programs take the same boxes and arguments; three options are
 # named differently: no_names hides the tags of a menu's items, default_no
-# puts the focus on "No". bsddialog also merges repeated spaces in a text
+# puts the focus on "No", ok_label names the button. bsddialog also merges repeated spaces in a text
 # unless told not to (text_as_is), which would undo indented lines.
 wt() { "$menu_prog" ${text_as_is:+"$text_as_is"} --backtitle "$backtitle" "$@" 3>&1 1>/dev/tty 2>&3 </dev/tty; }
-no_names=--notags default_no=--defaultno text_as_is=""
+no_names=--notags default_no=--defaultno ok_label=--ok-button text_as_is=""
+
+# ui_pages TITLE TEXT EXTRA: where a text is taller than its box, which needs
+# EXTRA rows beside it, all but the end of it comes first, in boxes of its
+# own, with Enter for the next. ui_text is what is left for the box itself,
+# and ui_title its title. Status 1 when one of them was left with Esc.
+#
+# (Otherwise both programs cut a text above a list short, and whiptail takes
+# no Enter in a tall one before a Tab.) A page ends with a paragraph where it
+# can, but for the last one, which would leave a question with nothing above
+# it; or before a line that is set in. As in frontend/ui.sh of Maia's source.
+ui_pages() {
+    ui_title=$1 ui_text=$2
+    [ "$(box_need "$2" "$3")" -gt 22 ] || return 0
+    _pages=$(printf '%s\n' "$2" | fold -s -w 70 | awk -v full=15 -v last="$((22 - $3))" '
+        { sub(/[ \t]+$/, ""); line[++n] = $0 }
+        function put(from, to,   i) {
+            while (from <= to && line[from] == "") from++
+            while (to >= from && line[to] == "") to--
+            for (i = from; i <= to; i++) print line[i]
+        }
+        END {
+            if (last < 3) last = 3
+            for (i = 1; i <= n; i++) if (line[i] == "") final = i
+            more = int((n - last + full - 1) / full)
+            at = 0
+            while (more > 0) {
+                # the page ends after this many lines at least, and at most
+                low = n - at - last - (more - 1) * full
+                if (low < 1) low = 1
+                high = full < n - at - 1 ? full : n - at - 1
+                end = 0
+                for (i = high; i >= low && !end; i--) if (line[at + i] == "" && at + i != final) end = i
+                if (!end && final > at && final - at >= low && final - at <= high) end = final - at
+                for (i = high; i >= low && !end; i--) if (line[at + i + 1] ~ /^  /) end = i
+                if (!end) end = high
+                put(at + 1, at + end); print "="
+                at += end; more--
+            }
+            put(at + 1, n)
+        }')
+    _of=$(($(printf '%s\n' "$_pages" | grep -c -x =) + 1))
+    _page=1
+    while [ "$_page" -le "$_of" ]; do
+        ui_text=$(printf '%s\n' "$_pages" | awk -v page="$_page" 'BEGIN { p = 1 } $0 == "=" { p++; next } p == page')
+        ui_title="$1 ($_page of $_of)"
+        [ "$_page" -lt "$_of" ] || break
+        wt --title "$ui_title" "$ok_label" More --msgbox "$ui_text" "$(box_height "$ui_text" 7)" 74 || return 1
+        _page=$((_page + 1))
+    done
+}
 
 # show_text TEXT: for plain text questions, wrapped and set in a little.
 show_text() { printf '%s\n' "$1" | fold -s -w 74 | sed -e 's/[[:space:]]*$//' -e 's/^/  /' >&2; }
@@ -523,7 +576,7 @@ show_text() { printf '%s\n' "$1" | fold -s -w 74 | sed -e 's/[[:space:]]*$//' -e
 # ui_note TITLE TEXT
 ui_note() {
     case "$mode" in
-        menus) wt --title "$1" --msgbox "$2" "$(box_height "$2" 7)" 74 || true ;;
+        menus) if ui_pages "$1" "$2" 7; then wt --title "$ui_title" --msgbox "$ui_text" "$(box_height "$ui_text" 7)" 74 || true; fi ;;
         plain) say ""; say "$1"; show_text "$2" ;;
     esac
 }
@@ -551,7 +604,8 @@ ui_input() {
         menus)
             _box=--inputbox
             [ "${4:-}" = secret ] && _box=--passwordbox
-            wt --title "$1" "$_box" "$2" "$(box_height "$2" 8)" 74 "$3" || return 1
+            ui_pages "$1" "$2" 8 || return 1
+            wt --title "$ui_title" "$_box" "$ui_text" "$(box_height "$ui_text" 8)" 74 "$3" || return 1
             ;;
         plain)
             say ""
@@ -590,8 +644,9 @@ ui_menu() {
             # A long list scrolls within twelve rows.
             _count=$(($# / 2))
             [ "$_count" -gt 12 ] && _count=12
-            wt --title "$_title" --default-item "$_default" "$no_names" \
-                --menu "$_text" "$(box_height "$_text" $((8 + _count)))" 74 "$_count" "$@" || return 1
+            ui_pages "$_title" "$_text" $((8 + _count)) || return 1
+            wt --title "$ui_title" --default-item "$_default" "$no_names" \
+                --menu "$ui_text" "$(box_height "$ui_text" $((8 + _count)))" 74 "$_count" "$@" || return 1
             ;;
         plain)
             say ""
@@ -627,10 +682,11 @@ ui_menu() {
 ui_yesno() {
     case "$mode" in
         menus)
+            ui_pages "$1" "$2" 7 || return 1
             if [ "$3" = no ]; then
-                wt --title "$1" "$default_no" --yesno "$2" "$(box_height "$2" 7)" 74
+                wt --title "$ui_title" "$default_no" --yesno "$ui_text" "$(box_height "$ui_text" 7)" 74
             else
-                wt --title "$1" --yesno "$2" "$(box_height "$2" 7)" 74
+                wt --title "$ui_title" --yesno "$ui_text" "$(box_height "$ui_text" 7)" 74
             fi
             ;;
         plain)
@@ -1037,7 +1093,7 @@ elif [ "$want_plain" = 1 ] || [ ! -t 0 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = du
 elif [ "$freebsd" = 1 ] && command -v bsddialog >/dev/null 2>&1; then
     mode=menus
     menu_prog=bsddialog
-    no_names=--no-names default_no=--default-no text_as_is=--text-unchanged
+    no_names=--no-names default_no=--default-no ok_label=--ok-label text_as_is=--text-unchanged
 elif command -v whiptail >/dev/null 2>&1; then
     mode=menus
     menu_prog=whiptail
