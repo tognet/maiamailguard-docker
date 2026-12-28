@@ -123,7 +123,7 @@ ck_end() {
     exit 1
 }
 
-echo "Maia Mailguard on $(uname -n), looked over on $(date '+%Y-%m-%d at %H:%M'). Nothing is changed."
+echo "Maia Mailguard on $(uname -n), looked over on $(date '+%Y-%m-%d at %H:%M'). Nothing is changed." | ck_wrap "$ck_wide"
 if [ "$had_env" = 0 ]; then
     ck_head Setup "This host"
     ck_bad "there is no .env here ($([ -n "$env_file" ] && echo "$env_file" || echo "$env_link")): Maia was not set up from this folder" \
