@@ -31,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=bc4bbebbc9b7930068eecf35c14acb3bf868a78a
+ARG MAIA_REF=42fe7e06ad9a1736cfed63d2541d5246a8d4e5cf
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
@@ -632,7 +632,7 @@ RUN set -eux; \
     chown maia:maia /var/lib/maia; \
     install -d -m 0755 /etc/maia; \
     # SpamAssassin is the version the file names (with the tag of its fixes,
-    # where it has one: 4.0.3-maia20261227), finds its settings and rules, and
+    # where it has one: 4.0.3-maia20261228), finds its settings and rules, and
     # nothing brought Debian's along.
     [ "$(perl -MMail::SpamAssassin -e 'print Mail::SpamAssassin::Version()')" = \
       "$(sed -n 's/^VERSION=//p' /usr/share/doc/spamassassin/spamassassin.pin)$(sed -n 's/^PATCH_TAG=/-/p' /usr/share/doc/spamassassin/spamassassin.pin)" ]; \

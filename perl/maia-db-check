@@ -541,13 +541,14 @@ sub check_lines {
     # TxRep's averages. Learned mail adds 20 points and the average so far, so
     # an honest average grows slowly with the count; 50 points more are left
     # for the mail itself. (A record of one message can be a sender listed by
-    # hand, at a hundred points and more: not counted.)
+    # hand, at a hundred points and more: not counted. One with "signer" for an
+    # address is no sender's: it says which relay a message's scan went by.)
     if (%$txrep) {
         my $wrong = 'msgcount > 1 AND ABS(totscore / msgcount) > 70 + 20 * LN(msgcount)';
         my $lately = $is_mysql ? 'last_hit > NOW() - INTERVAL 7 DAY' : "last_hit > NOW() - INTERVAL '7 days'";
         my ($all, $bad, $new) = eval {
             local $dbh->{PrintError} = 0;
-            $dbh->selectrow_array("SELECT COUNT(*), SUM(CASE WHEN $wrong THEN 1 ELSE 0 END), SUM(CASE WHEN $wrong AND $lately THEN 1 ELSE 0 END) FROM txrep");
+            $dbh->selectrow_array("SELECT COUNT(*), SUM(CASE WHEN $wrong THEN 1 ELSE 0 END), SUM(CASE WHEN $wrong AND $lately THEN 1 ELSE 0 END) FROM txrep WHERE ip <> 'signer'");
         };
         if (defined $all) {
             ($bad, $new) = ($bad || 0, $new || 0);
