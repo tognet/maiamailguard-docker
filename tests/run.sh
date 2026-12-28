@@ -4626,19 +4626,21 @@ if [ "$kind" = maia-database ]; then
 
     own_work=$(mktemp -d)
     mkdir "$own_work/mx" "$own_work/cron"
+    chmod -R a+rX "$own_work"
     # with_mx MAIN MASTER, with_cron TEXT: what the container says with those
     # files, and its exit status in own_status.
     with_mx() {
         printf '%s\n' "$1" >"$own_work/mx/main.local.cf"
         printf '%s\n' "$2" >"$own_work/mx/master.local.cf"
-        chmod -R a+rX "$own_work"
+        chmod a+r "$own_work/mx/main.local.cf" "$own_work/mx/master.local.cf"
         own_status=0
         own_out=$(docker run --rm -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST=db.example.net -e MAIA_DB_PASSWORD=x -e MAIA_DIR=/opt/maia \
             -e MAIA_MX_HOSTNAME=mx.example.com -e MAIA_SCAN_HOST=192.0.2.9 -v "$own_work/mx:/etc/maia/mx" "$MX_IMAGE" true 2>&1) || own_status=$?
     }
     with_cron() {
         printf '%s\n' "$1" >"$own_work/cron/maia.local.conf"
-        chmod -R a+rX "$own_work"
+        # (Not the folder's other files: maia-cron's starter schedule is root's.)
+        chmod a+r "$own_work/cron/maia.local.conf"
         own_status=0
         own_out=$(docker run --rm -e MAIA_DB_TYPE="$db_type" -e MAIA_DB_HOST=db.example.net -e MAIA_DB_PASSWORD=x -e MAIA_DIR=/opt/maia \
             -e MAIA_SMTP_HOST=smtp.example.net -v "$own_work/cron:/etc/maia/cron" "$CRON_IMAGE" \
