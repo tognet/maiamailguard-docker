@@ -653,6 +653,7 @@ function read_statement(r, c, nrm, ln,    what, nm) {
         versions[cur_file] = version
     }
     if (cur_role == "maiad" && nm == "$daemon_user" && literal(value, lang)) fact("daemon_user", lit)
+    if (cur_role == "maiad" && nm == "$MYHOME" && literal(value, lang)) myhome = lit
     if ((cur_role, nm) in rules) {
         what = rules[cur_role, nm]
         # A setting that becomes an answer, but whose value is worked out in
@@ -695,6 +696,10 @@ function apply(what, ln, nm,    w, n) {
     if (w[1] == "key") {
         if (literal(value, lang) && lit != "") {
             fact("key_file", lit)
+            fact("key_where", cur_file " " nm)
+        } else if (match(value, /"\$MYHOME\/[A-Za-z0-9._\/-]+"/)) {
+            # (as amavisd.conf had it: only the file's name matters)
+            fact("key_file", (myhome != "" ? myhome : "$MYHOME") substr(value, RSTART + 8, RLENGTH - 9))
             fact("key_where", cur_file " " nm)
         } else if (!(literal(value, lang) && lit == "")) left(ln, nm, "notvalue")
         return
@@ -1039,7 +1044,13 @@ function shown(name, v) {
 }
 function pad(s, w) { while (length(s) < w) s = s " "; return s }
 function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt, byreason, files, fl, nf, order, x, said, w) {
-    printf "From the earlier installation in %s\n", from
+    n = rl("exports", a)
+    if (n) printf "From the old hosts, by maia-export:\n"
+    else printf "From the earlier installation in %s\n", from
+    for (i = 1; i <= n; i++) {
+        split(a[i], f, "\t")
+        print "  " f[1] (f[2] != "" ? " (" f[2] ")" : "") ": " f[3]
+    }
     n = rl("files", a)
     nf = 0
     for (i = 1; i <= n; i++) { split(a[i], f, "\t"); files[++nf] = f[1] }
@@ -1050,7 +1061,7 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
         if (f[1] == "web_dsn" && f[2] == "pear") pear = 1
         if (f[1] == "daemon_user") daemon_user = f[2]
     }
-    printf "\nRead:\n"
+    if (nf) printf "\nRead:\n"
     for (i = 1; i <= nf; i++) {
         line = "  " pad(files[i], 13)
         if (files[i] in version_of) line = line "Maia " version_of[files[i]]
@@ -1110,6 +1121,14 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
         split(x[i], f, "\t")
         if (f[2] == "password") print "  the database's password: " f[1] " has another; " f[4] " was taken"
         else print "  the database's " (f[2] == "name" ? "name" : f[2] == "type" ? "kind" : f[2]) ": " f[1] " says " f[3] "; " f[4] " was taken"
+    }
+
+    n = rl("hosts", a)
+    if (n) printf "\nThe old hosts differ. These have otherwise:\n"
+    for (i = 1; i <= n; i++) {
+        line = a[i]; k = line; sub(/\t.*/, "", k); sub(/^[^\t]*\t/, "", line)
+        if (k != said) { print "  " k ":"; said = k }
+        print "    " line
     }
 
     n = rl("key", a)
@@ -1189,7 +1208,7 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
         }
     }
     n = rl("also", a)
-    if (n) printf "\nAlso in the folder:\n"
+    if (n) printf "\nAlso there:\n"
     for (i = 1; i <= n; i++) print "  " a[i]
 }
 function carried_list(x, m, part,    i, f, line, file) {

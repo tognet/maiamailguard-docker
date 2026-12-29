@@ -55,6 +55,8 @@ on:
       - 'tests/sa-names-seed.sh'
       - 'tests/sa-old-fixture.sh'
       - 'tests/import-fixture.sh'
+      - 'maia-export'
+      - 'tests/old-host.sh'
       - 'setup/**'
       - 'tests/seed-bayes.pl'
       - 'tests/templates-update.sh'

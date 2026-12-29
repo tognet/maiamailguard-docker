@@ -943,7 +943,7 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_own_backup=0 want_db_check=1
-import_dir="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
+import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
@@ -961,6 +961,25 @@ show_help() {
                 || die "--help has no topic '$1'. It has: $(sed -n 's/^= //p' "$_help" | grep -v -x main | tr '\n' ' ')all"
             awk -v topic="= $_topic" '/^= / { on = ($0 == topic); next } on' "$_help" ;;
     esac
+}
+# import_add PATH: one more thing to import: a file that maia-export wrote, a
+# folder with some of these, or a folder with copies of the old files.
+# Status 1, and $problem, when it is none.
+import_add() {
+    case "$1" in /*) _source=$1 ;; *) _source=$PWD/$1 ;; esac
+    if [ -d "$_source" ]; then
+        _source=$(cd "$_source" && pwd)
+        _many=""
+        for _file in "$_source"/maia-export-*.tar.gz; do
+            [ ! -f "$_file" ] || _many="$_many$_file$nl"
+        done
+        import_sources="$import_sources${_many:-$_source$nl}"
+    elif [ -f "$_source" ] && [ -r "$_source" ]; then
+        import_sources="$import_sources$_source$nl"
+    else
+        problem="there is no file or folder $1"
+        return 1
+    fi
 }
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -991,10 +1010,16 @@ while [ "$#" -gt 0 ]; do
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --import)
-            [ "$#" -ge 2 ] || die "--import needs the folder with the earlier installation's files"
-            import_dir=$2
-            shift ;;
-        --import=*) import_dir=${1#--import=} ;;
+            [ "$#" -ge 2 ] || die "--import needs the files that maia-export wrote on the old hosts, or a folder with the earlier installation's files"
+            shift
+            import_add "$1" || die "--import: $problem"
+            # Several can follow.
+            while [ "$#" -ge 2 ] && [ -e "$2" ]; do
+                case "$2" in -*) break ;; esac
+                shift
+                import_add "$1" || die "--import: $problem"
+            done ;;
+        --import=*) import_add "${1#--import=}" || die "--import: $problem" ;;
         --from | --from=*) die "--from is called --import now: ./maia-setup --import DIR" ;;
         --check) want_check=1 want_yes=1 want_host=no ;;
         --mail)
@@ -1042,24 +1067,20 @@ done
 [ -d "$dir" ] || die "there is no folder $dir"
 dir=$(cd "$dir" && pwd)
 [ -f "$dir/compose.yaml" ] || die "there is no compose.yaml in $dir; run maia-setup from the folder that has it, or name the folder with --dir"
-if [ -n "$import_dir" ]; then
-    [ -d "$import_dir" ] || die "--import: there is no folder $import_dir"
-    import_dir=$(cd "$import_dir" && pwd)
-fi
-[ "$want_join" = 1 ] && [ -n "$import_dir" ] && die "--join and --import go two different ways: joining takes its settings from the hosts that share them, --import from an earlier installation's files"
+[ "$want_join" = 1 ] && [ -n "$import_sources" ] && die "--join and --import go two different ways: joining takes its settings from the hosts that share them, --import from an earlier installation's files"
 if [ "$want_share" = 1 ]; then
-    [ "$want_join" = 1 ] || [ -n "$import_dir" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
+    [ "$want_join" = 1 ] || [ -n "$import_sources" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
     [ "$want_print" = 1 ] && die "--share writes the passphrase and publishes; it has no --print"
 fi
 if [ "$want_check" = 1 ]; then
-    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$import_dir$cli_names" ] || die "--check does only that: run it by itself, or with --mail or --dir"
+    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$import_sources$cli_names" ] || die "--check does only that: run it by itself, or with --mail or --dir"
 fi
 if [ -n "$check_mail" ]; then
     [ "$want_check" = 1 ] || die "--mail goes with --check"
     ok_test_address "$check_mail" || die "--mail: '$check_mail' is no address"
 fi
 if [ "$want_sync" = 1 ]; then
-    [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$import_dir" ] && die "--sync does only that: run it by itself, on a host that joined"
+    [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$import_sources" ] && die "--sync does only that: run it by itself, on a host that joined"
 fi
 if [ -n "$share_to" ]; then
     [ "$want_share" = 1 ] || die "--to goes with --share: ./maia-setup --share --to FILE, on the host that runs maia-cron"
@@ -1521,6 +1542,7 @@ cleanup_all() {
     if [ -n "$join_out" ] && [ -d "$join_out" ]; then rm -rf "$join_out"; fi
     if [ -n "${join_in:-}" ] && [ -d "$join_in" ]; then rm -rf "$join_in"; fi
     if [ -n "${export_out:-}" ] && [ -d "$export_out" ]; then rm -rf "$export_out"; fi
+    if [ -n "${import_in:-}" ] && [ -d "$import_in" ]; then rm -rf "$import_in"; fi
 }
 
 # Fetching what is shared, for --join and --sync.
@@ -2349,7 +2371,7 @@ $(cat "$_diff.settings")" yes; then
 begin=""
 if [ "$want_join" = 1 ]; then
     begin="join"
-elif [ "$state" = new ] && [ -z "$import_dir" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
+elif [ "$state" = new ] && [ -z "$import_sources" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
     begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can import the settings of an earlier Maia and go on with its database, while the old host is left as it is; or it can join an existing Maia container deployment, as one more mail server, filter or web interface, with the settings that are shared there (maia-setup --share), from the database or a file." new \
         new "A new Maia" \
         import "Import an earlier Maia (before 1.0.6) and use its database" \
@@ -2359,15 +2381,18 @@ case "$begin" in
     new) [ "$want_db" = ask ] && want_db=new ;;
     import)
         [ "$want_db" = ask ] && want_db=in-use
-        if [ -z "$import_dir" ] && [ "$mode" != none ]; then
+        if [ -z "$import_sources" ] && [ "$mode" != none ]; then
             while :; do
-                _from=$(ui_input "The earlier installation's files" "If you have copies of the earlier installation's maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php, name the folder they are in: the questions then start from what they say, and the settings that site changed go into your own files. Leave it empty to answer the questions yourself." "" optional) || leave
+                _from=$(ui_input "The earlier installation's files" "Run maia-export, which is beside maia-setup, on each of the old hosts: it packs what is needed into one file (maia-export --help says how). Copy these files here, and name them, or the folder they are in. Several are separated by spaces.
+
+A folder with copies of the old maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php will do as well. The questions then start from what they say. Leave it empty to answer the questions yourself." "" optional) || leave
                 [ -z "$_from" ] && break
-                if [ -d "$_from" ]; then
-                    import_dir=$(cd "$_from" && pwd)
-                    break
-                fi
-                ui_note "That folder cannot be used" "There is no folder $_from."
+                problem=""
+                # (A pattern with * is filled in here, as a shell would.)
+                for _path in $_from; do import_add "$_path" || break; done
+                [ -n "$problem" ] || break
+                import_sources=""
+                ui_note "That cannot be used" "T${problem#t}."
             done
         fi
         ;;
@@ -2398,6 +2423,222 @@ import_has_settings() {
     grep -v -E '^[[:space:]]*($|#|//|/?\*|<\?php|\?>)' "$1" 2>/dev/null | grep -q .
 }
 
+# import_open: the files of maia-export's, unpacked into a folder of their own
+# (import_in), and what they hold together, for import_read (import_dir). Each
+# host has a number N: ih_N its name, id_N the folder, ip_N its parts, is_N the
+# system, ia_N the file it came in, iu_N 1 when that has a dump of the database.
+import_in="" import_numbers="" import_label="" import_list="" import_first=""
+import_open() {
+    # One folder of copies: read where it is.
+    _count=$(printf '%s' "$import_sources" | grep -c .)
+    _one=${import_sources%"$nl"}
+    if [ "$_count" = 1 ] && [ -d "$_one" ] && [ ! -f "$_one/manifest" ]; then
+        import_dir=$_one import_label=$_one
+        return 0
+    fi
+    import_in=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-import.XXXXXX") || die "could not make a temporary folder"
+    trap cleanup_all EXIT
+    trap 'exit 1' HUP INT TERM
+    _i=0
+    while IFS= read -r _source <&3; do
+        [ -n "$_source" ] || continue
+        _i=$((_i + 1))
+        _file="" _dump=0
+        if [ -d "$_source" ]; then
+            _folder=$_source
+        else
+            _file=$_source
+            import_unpack "$_source" "$_i"
+        fi
+        _host=$(import_fact "$_folder" host) _parts=$(import_fact "$_folder" parts) _system=$(import_fact "$_folder" system)
+        if [ ! -f "$_folder/manifest" ]; then
+            _host=${_folder##*/}
+            if [ -f "$_folder/maiad.conf" ] || [ -f "$_folder/amavisd.conf" ]; then _parts=scan; fi
+            [ ! -f "$_folder/config.php" ] || _parts=$_parts${_parts:+,}web
+            [ ! -f "$_folder/maia.conf" ] || _parts=$_parts${_parts:+,}cron
+            [ -n "$_parts" ] || die "--import: $_folder has none of maiad.conf, amavisd.conf, maia.conf or config.php"
+        else
+            case "$(import_fact "$_folder" format)" in
+                1) ;;
+                *) die "--import: $_source was written by a newer maia-export than this maia-setup knows (git pull brings this one up to date)" ;;
+            esac
+        fi
+        # (The name becomes that of a folder.)
+        case "$_host" in "" | .* | *[!A-Za-z0-9._-]*) _host=host-$_i ;; esac
+        for _n in $import_numbers; do
+            eval "_other=\$ih_$_n"
+            [ "$_other" != "$_host" ] || _host=$_host-$_i
+        done
+        eval "ih_$_i=\$_host id_$_i=\$_folder ip_$_i=\$_parts is_$_i=\$_system ia_$_i=\$_file iu_$_i=\$_dump"
+        import_numbers="$import_numbers${import_numbers:+ }$_i"
+    done 3<<EOF
+$import_sources
+EOF
+    import_choose
+    import_together
+}
+# import_fact FOLDER NAME: from an export's manifest
+import_fact() { sed -n "s/^$2$tab//p" "$1/manifest" 2>/dev/null | head -n 1; }
+# import_unpack FILE N: into import_in/N; _folder. Only plain files and folders,
+# in the one folder that maia-export makes; a dump of the database stays packed.
+import_unpack() {
+    _names=$(tar -tzf "$1" 2>/dev/null) && [ -n "$_names" ] || die "--import: $1 is not a file of maia-export's (it cannot be unpacked)"
+    if printf '%s\n' "$_names" | grep -q -v -E '^maia-export-[A-Za-z0-9.-]+/' || printf '%s\n' "$_names" | grep -q -E '(^|/)\.\.(/|$)' \
+            || tar -tvzf "$1" 2>/dev/null | grep -q -v '^[-d]' || [ "$(printf '%s\n' "$_names" | sed 's|/.*||' | sort -u | wc -l)" -ne 1 ]; then
+        die "--import: $1 is not a file of maia-export's (it holds something else)"
+    fi
+    case "$_names" in */database.sql.gz*) _dump=1 ;; esac
+    mkdir "$import_in/$2" && tar -xzf "$1" -o -C "$import_in/$2" --exclude '*/database.sql.gz' || die "--import: $1 could not be unpacked"
+    _folder=$import_in/$2/$(printf '%s\n' "$_names" | head -n 1 | sed 's|/.*||')
+    [ -f "$_folder/manifest" ] || die "--import: $1 is not a file of maia-export's (it has no manifest)"
+}
+import_part_names() {
+    printf '%s' "$1" | tr ',' '\n' | sed -e 's/^scan$/mail filter/' -e 's/^mx$/mail server/' -e 's/^web$/web interface/' \
+        -e 's/^cron$/maintenance scripts/' | tr '\n' ',' | sed -e 's/,$//' -e 's/,/, /g'
+}
+# import_file N FILE: that host's copy; the filter's configuration by either name.
+import_file() {
+    eval "_dir=\$id_$1"
+    if [ "$2" = filter ]; then
+        if [ -f "$_dir/maiad.conf" ]; then printf '%s' "$_dir/maiad.conf"; elif [ -f "$_dir/amavisd.conf" ]; then printf '%s' "$_dir/amavisd.conf"; fi
+    elif [ -f "$_dir/$2" ]; then
+        printf '%s' "$_dir/$2"
+    fi
+}
+# import_choose: where two hosts have a file each and these differ, one counts.
+# It is asked which; otherwise the one that was named first.
+import_choose() {
+    _differ=""
+    for _name in filter maia.conf config.php spamassassin/local.cf postfix/main.cf; do
+        _seen=""
+        for _n in $import_numbers; do
+            _this=$(import_file "$_n" "$_name")
+            [ -n "$_this" ] || continue
+            if [ -z "$_seen" ]; then
+                _seen=$_this _by=$_n
+            elif ! cmp -s "$_seen" "$_this"; then
+                for _x in $_by $_n; do case " $_differ " in *" $_x "*) ;; *) _differ="$_differ${_differ:+ }$_x" ;; esac; done
+            fi
+        done
+    done
+    [ -n "$_differ" ] || return 0
+    import_first=${_differ%% *}
+    if [ "$mode" != none ]; then
+        set --
+        for _n in $_differ; do
+            eval "_host=\$ih_$_n _parts=\$ip_$_n"
+            _label="$_host: $(printf '%s' "$_parts" | sed -e 's/scan/filter/' -e 's/mx/mail server/' -e 's/,/, /g')"
+            [ "${#_label}" -le 64 ] || _label=$(printf '%.61s...' "$_label")
+            set -- "$@" "$_n" "$_label"
+        done
+        import_first=$(ui_menu "Which old host counts?" "Several of the old hosts have the same part of Maia, set up differently. The questions can start from one of them. What the others have otherwise is listed at the end, so nothing is lost.
+
+If this host replaces one of them, choose that one." "$import_first" "$@") || leave
+    fi
+    _order=$import_first
+    for _n in $import_numbers; do [ "$_n" = "$import_first" ] || _order="$_order $_n"; done
+    import_numbers=$_order
+}
+# import_together: one folder with the first host's copy of each file.
+import_together() {
+    import_dir=$import_in/all
+    mkdir "$import_dir" || die "could not make a temporary folder"
+    import_label="" import_list="" import_sa="" import_templates="" import_postfix="" import_jobs=""
+    for _n in $import_numbers; do
+        eval "_host=\$ih_$_n _parts=\$ip_$_n _dir=\$id_$_n"
+        import_label="$import_label${import_label:+, }$_host"
+        import_list="$import_list$nl  $_host: $(import_part_names "$_parts")"
+        if [ ! -f "$import_dir/maiad.conf" ] && [ ! -f "$import_dir/amavisd.conf" ]; then
+            _this=$(import_file "$_n" filter)
+            [ -z "$_this" ] || cp "$_this" "$import_dir/${_this##*/}"
+        fi
+        for _this in "$_dir"/*; do
+            [ -f "$_this" ] || continue
+            case "${_this##*/}" in maiad.conf | amavisd.conf | manifest | cron | database | database-access.txt) continue ;; esac
+            [ -f "$import_dir/${_this##*/}" ] || cp "$_this" "$import_dir/${_this##*/}"
+        done
+        [ -n "$import_sa" ] || [ ! -d "$_dir/spamassassin" ] || import_sa=$_n
+        [ -n "$import_templates" ] || [ ! -d "$_dir/templates" ] || import_templates=$_n
+        [ -n "$import_postfix" ] || [ ! -d "$_dir/postfix" ] || import_postfix=$_n
+        [ -n "$import_jobs" ] || [ ! -f "$_dir/cron" ] || import_jobs=$_n
+    done
+}
+# import_kept N: where that host's files are kept in the end (a folder of yours
+# stays where it is).
+import_kept() {
+    eval "_file=\$ia_$1 _host=\$ih_$1 _dir=\$id_$1"
+    if [ -n "$_file" ]; then printf '%s' "$(get MAIA_DIR)/import/$_host"; else printf '%s' "$_dir"; fi
+}
+# import_each: each host's files, read by themselves, into import_in/out-N. The
+# database is the one that the first host names: all of it, not one host's
+# server with another's password. "localhost" there is that old host.
+import_each() {
+    _found=""
+    for _n in $import_numbers; do
+        eval "_host=\$ih_$_n _dir=\$id_$_n"
+        _files=""
+        for _f in maia.conf maiad.conf amavisd.conf config.php; do [ ! -f "$_dir/$_f" ] || _files="$_files $_f"; done
+        [ -n "$_files" ] && mkdir "$import_in/out-$_n" || continue
+        # shellcheck disable=SC2086 # the file names: fixed ones, without spaces
+        ( cd "$_dir" && LC_ALL=C awk -f "$self_dir/setup/import.awk" -v out="$import_in/out-$_n" \
+            -v defaults="$self_dir/setup/maia-defaults.txt" $_files ) >/dev/null 2>&1 || continue
+        [ -z "$_found" ] && grep -q "^MAIA_DB_TYPE$tab" "$import_in/out-$_n/answers" 2>/dev/null || continue
+        _found=$_n
+        for _name in MAIA_DB_TYPE MAIA_DB_HOST MAIA_DB_PORT MAIA_DB_NAME MAIA_DB_USER MAIA_DB_PASSWORD; do
+            _line=$(grep "^$_name$tab" "$import_in/out-$_n/answers" | head -n 1)
+            _rest=${_line#*"$tab"}
+            _value=${_rest%"$tab"*} _where=${_rest##*"$tab"}
+            if [ -z "$_line" ] && [ "$_name" = MAIA_DB_HOST ] && grep -q '^MAIA_DB_HOST' "$import_in/out-$_n/keep" 2>/dev/null; then
+                _value=$_host _where="the old host itself, $_host"
+                grep -v '^MAIA_DB_HOST' "$import_out/keep" >"$import_in/keep"
+                cat "$import_in/keep" >"$import_out/keep"
+            fi
+            eval "_before=\${f_$_name:-}"
+            [ "$_value" != "$_before" ] || continue
+            # (A line of the list says which file won, which is no longer so.)
+            rm -f "$import_out/dbdiffer"
+            eval "f_$_name=\$_value fw_$_name=\$_where"
+            case " $import_names " in *" $_name "*) ;; *) import_names="$import_names $_name" ;; esac
+        done
+    done
+}
+# import_compare: what the other hosts have otherwise, for the list.
+import_compare() {
+    : >"$import_out/hosts"
+    for _n in $import_numbers; do
+        eval "_host=\$ih_$_n _dir=\$id_$_n"
+        [ -d "$import_in/out-$_n" ] || continue
+        # A host whose files are all the ones taken has nothing to say.
+        _same=1
+        for _f in maia.conf maiad.conf amavisd.conf config.php; do [ ! -f "$_dir/$_f" ] || cmp -s "$_dir/$_f" "$import_dir/$_f" || _same=0; done
+        [ "$_same" = 0 ] || continue
+        cat "$import_in/out-$_n/answers" "$import_in/out-$_n/extras" 2>/dev/null | while IFS= read -r _line; do
+            _name=${_line%%"$tab"*}
+            _rest=${_line#*"$tab"}
+            _value=${_rest%"$tab"*}
+            _taken=$(fget "$_name")
+            [ "$_value" != "$_taken" ] || continue
+            case "$_name" in
+                MAIA_MX_HOSTNAME) continue ;;
+                *PASSWORD*) _text="another database password" ;;
+                *) _text="$_name=$_value" ;;
+            esac
+            case "$_name=$_taken" in
+                *PASSWORD*) printf '%s\t%s\n' "$_host" "$_text" ;;
+                *=) printf '%s\t%s (%s)\n' "$_host" "$_text" "${_rest##*"$tab"}" ;;
+                *) printf '%s\t%s (%s); taken: %s\n' "$_host" "$_text" "${_rest##*"$tab"}" "$_taken" ;;
+            esac
+        done >>"$import_out/hosts"
+        for _p in scan cron web; do
+            [ -s "$import_in/out-$_n/$_p" ] || continue
+            grep . "$import_in/out-$_n/$_p" | grep -v -x -F -f "$import_out/$_p" 2>/dev/null | sed "s/^/$_host$tab/" >"$import_in/lines"
+            head -n 15 "$import_in/lines" >>"$import_out/hosts"
+            _more=$(($(wc -l <"$import_in/lines") - 15))
+            [ "$_more" -le 0 ] || printf '%s\t... and %s lines more in %s\n' "$_host" "$_more" "$(import_kept "$_n")" >>"$import_out/hosts"
+        done
+    done
+}
+
 import_read() {
     _files=""
     for _f in maia.conf maiad.conf amavisd.conf config.php; do
@@ -2405,18 +2646,19 @@ import_read() {
         [ "$_f" = amavisd.conf ] && [ -f "$import_dir/maiad.conf" ] && continue
         [ -f "$import_dir/$_f" ] && _files="$_files $_f"
     done
-    [ -n "$_files" ] || die "--import: $import_dir has none of maiad.conf, amavisd.conf, maia.conf or config.php"
+    # (An old host may have had the mail server alone, or the database.)
+    [ -n "$_files$import_numbers" ] || die "--import: $import_label has none of maiad.conf, amavisd.conf, maia.conf or config.php"
     for _f in $_files; do
-        [ -r "$import_dir/$_f" ] || die "--import: $import_dir/$_f cannot be read"
+        [ -r "$import_dir/$_f" ] || die "--import: $_f of $import_label cannot be read"
     done
     [ -f "$self_dir/setup/import.awk" ] || die "--import: $self_dir/setup/import.awk is missing from this checkout"
     import_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-from.XXXXXX") || die "could not make a temporary folder"
     trap cleanup_all EXIT
     trap 'exit 1' HUP INT TERM
     # shellcheck disable=SC2086 # the file names: fixed ones, without spaces
-    ( cd "$import_dir" && LC_ALL=C awk -f "$self_dir/setup/import.awk" -v out="$import_out" \
+    [ -z "$_files" ] || ( cd "$import_dir" && LC_ALL=C awk -f "$self_dir/setup/import.awk" -v out="$import_out" \
         -v defaults="$self_dir/setup/maia-defaults.txt" $_files ) \
-        || die "--import: the files in $import_dir could not be read"
+        || die "--import: the files of $import_label could not be read"
     for _kind in answers extras; do
         [ -f "$import_out/$_kind" ] || continue
         # NAME<TAB>value<TAB>where
@@ -2430,6 +2672,14 @@ import_read() {
             import_names="$import_names $_name"
         done <"$import_out/$_kind"
     done
+    if [ -n "$import_numbers" ]; then
+        import_each
+        import_compare
+        for _n in $import_numbers; do
+            eval "_host=\$ih_$_n _parts=\$ip_$_n _system=\$is_$_n"
+            printf '%s\t%s\t%s\n' "$_host" "$_system" "$(import_part_names "$_parts")"
+        done >"$import_out/exports"
+    fi
     # The encryption key: MAIA_KEY_FILE, when the key is in the folder too.
     import_key=$(sed -n "s/^key_file$tab//p" "$import_out/facts" 2>/dev/null | head -n 1)
     import_key_name=""
@@ -2450,13 +2700,13 @@ import_read() {
     _carried=0
     [ -f "$import_out/carried" ] && _carried=$(wc -l <"$import_out/carried" | tr -d ' ')
     if [ "$mode" != none ]; then
-        ui_note "An earlier installation" "Read from $import_dir: $_read${_version:+ (Maia $_version)}.
+        ui_note "An earlier installation" "Read from ${import_list:-$import_label: }${import_list:+$nl$nl}$_read${_version:+ (Maia $_version)}.
 
 The questions start from what these files say: $_count settings, the database among them where they name one. The $_carried settings the site changed from Maia's own go into your own files, for the parts that run here.
 
 At the end, setup lists what it took and what it left out, and why. Nothing is written before the last question."
     else
-        say "maia-setup: reading the earlier installation in $import_dir: $_read${_version:+ (Maia $_version)}"
+        say "maia-setup: reading the earlier installation in $import_label: ${_read:-none of the files that Maia reads}${_version:+ (Maia $_version)}"
     fi
 }
 
@@ -2563,7 +2813,7 @@ import_final() {
     done <"$import_out/taken"
 }
 
-[ -n "$import_dir" ] && import_read
+[ -n "$import_sources" ] && { import_open; import_read; }
 
 # --------------------------------------------------------------------------
 # 1. What runs on this host
@@ -3819,7 +4069,7 @@ if [ "$want_print" = 1 ]; then
             cat "$import_out/$_p"
         done
         import_final
-        LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" -v from="$import_dir" >&2
+        LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" -v from="$import_label" >&2
     fi
     if [ "$begin" = join ]; then
         say "maia-setup: the files $join_host shares, which would go into $(get MAIA_DIR):"
@@ -3907,7 +4157,7 @@ summary() {
     echo "Time zone: $(get TZ)"
     echo "Your own files: $(get MAIA_DIR)"
     if [ -n "$import_dir" ]; then
-        echo "From the earlier installation in $import_dir: what that site changed goes"
+        echo "From the earlier installation in $import_label: what that site changed goes"
         echo "into your own files, and the list of what was taken is kept beside them"
     fi
 }
@@ -4278,7 +4528,7 @@ import_write() {
             else
                 import_key_status=missing
                 printf 'missing\tthe old files name %s, which is not in %s. Copy it to %s/keys/ and add MAIA_KEY_FILE=/etc/maia/keys/%s to .env (README, "Storing mail encrypted")\n' \
-                    "$import_key" "$import_dir" "$maia_dir" "$import_key_name" >"$import_out/key"
+                    "$import_key" "$import_label" "$maia_dir" "$import_key_name" >"$import_out/key"
             fi
         elif [ -f "$_key" ]; then
             if cmp -s "$_key" "$import_dir/$import_key_name"; then
@@ -4298,17 +4548,38 @@ import_write() {
             printf 'missing\tcould not copy %s to %s; copy it yourself\n' "$import_dir/$import_key_name" "$_key" >"$import_out/key"
         fi
     fi
+    # The unpacked files stay, for root only: they are asked for again below, and
+    # by --import-db.
+    import_keeps=""
+    for _n in $import_numbers; do
+        eval "_file=\$ia_$_n _dir=\$id_$_n _dump=\$iu_$_n"
+        [ -n "$_file" ] || continue
+        _to=$(import_kept "$_n")
+        if ( umask 077; mkdir -p "$maia_dir/import" ) && chmod 700 "$maia_dir/import" && { [ ! -e "$_to" ] || rm -rf "$_to"; } \
+                && ( umask 077; cp -R "$_dir" "$_to" ); then
+            printf 'archive\t%s\ndump\t%s\n' "$_file" "$_dump" >>"$_to/manifest"
+            import_keeps="$maia_dir/import"
+        else
+            say "Could not write $_to"
+        fi
+    done
     # What else is in the folder
     _also=""
-    if [ -d "$import_dir/templates" ] || ls "$import_dir"/*.tpl >/dev/null 2>&1; then
+    _dir=$import_dir
+    [ -z "$import_numbers" ] || { _dir=""; [ -z "$import_templates" ] || _dir=$(import_kept "$import_templates"); }
+    if [ -n "$_dir" ] && { [ -d "$_dir/templates" ] || ls "$_dir"/*.tpl >/dev/null 2>&1; }; then
         _also="Mail templates: not imported. Copy the ones that site changed into $maia_dir/templates (README, \"Your own files\")."
+        [ -z "$import_numbers" ] || _also="$_also They are in $_dir/templates."
     fi
-    if [ -d "$import_dir/spamassassin" ] && { here scan || here cron; }; then
-        import_sa_dir=$import_dir/spamassassin
+    _dir=$import_dir
+    [ -z "$import_numbers" ] || { _dir=""; [ -z "$import_sa" ] || _dir=$(import_kept "$import_sa"); }
+    if [ -n "$_dir" ] && [ -d "$_dir/spamassassin" ] && { here scan || here cron; }; then
+        import_sa_dir=$_dir/spamassassin
         _also="$_also${_also:+$nl}SpamAssassin's files: maia-sa-clean makes them ready (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
-    elif [ -f "$import_dir/local.cf" ] && { here scan || here cron; }; then
+    elif [ -n "$_dir" ] && [ -f "$_dir/local.cf" ] && { here scan || here cron; }; then
         _also="$_also${_also:+$nl}local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (README, \"Files from an earlier installation\")."
     fi
+    [ -z "$import_keeps" ] || _also="$_also${_also:+$nl}The files of the old hosts are in $import_keeps, for root only. They hold passwords: delete that folder once the move is done."
     [ -n "$_also" ] && printf '%s\n' "$_also" >"$import_out/also"
     import_final
     _list=$maia_dir/import-report.txt
@@ -4316,7 +4587,7 @@ import_write() {
          { echo "Maia Mailguard: maia-setup --import, $_when"
            echo
            LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" \
-               -v from="$import_dir" -v full=1
+               -v from="$import_label" -v full=1
          } >"$_list.new.$$" ) && mv -f "$_list.new.$$" "$_list"; then
         import_list=$_list
     else
@@ -4325,7 +4596,7 @@ import_write() {
     fi
     say ""
     LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" \
-        -v from="$import_dir" >&2
+        -v from="$import_label" >&2
     if [ -n "$import_list" ]; then
         say ""
         say "This list, with every setting left out and the line it was on, is kept in"

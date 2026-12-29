@@ -12,7 +12,7 @@ name: build
 # whose tests to use.
 on:
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml', '.github/workflows/old-hosts.yml', 'tests/old-hosts.sh']
   workflow_dispatch:
     inputs:
       maia_ref:
@@ -109,6 +109,11 @@ jobs:
             command -v $a >/dev/null || sudo apt-get install -y --no-install-recommends $a
           done
           tests/setup.sh
+
+      # The exporter for old hosts, and the import of its files. (On old Debian
+      # releases themselves: old-hosts.yml.)
+      - name: Test maia-export
+        run: tests/export.sh
 
       - name: Build maia-database
         id: database
