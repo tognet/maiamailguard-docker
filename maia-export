@@ -498,7 +498,7 @@ if is_part database; then db_put here yes; else db_put here no; fi
 # listening PORT: the addresses this host listens on there
 listening() {
     { netstat -an 2>/dev/null || ss -ltn 2>/dev/null; } | grep -i listen | awk -v p="$1" '
-        { for (i = 1; i <= NF; i++) if ($i ~ ("[.:]" p "$")) { a = $i; sub("[.:]" p "$", "", a); print a; break } }' | sort -u | tr '\n' ' ' | sed 's/ $//'
+        { for (i = 1; i <= NF; i++) if ($i ~ ("[.:]" p "$")) { a = $i; sub("[.:]" p "$", "", a); if (a !~ /\//) print a; break } }' | sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 db_answers=no
 if [ -n "$db_client" ]; then
@@ -692,7 +692,7 @@ if is_part mx; then
     postconf -n >"$box/postfix/postconf-n" 2>/dev/null
     printf 'file\tpostfix/postconf-n\t\tPostfix'"'"'s settings, as postconf -n says them\n' >>"$manifest"
     # The maps and lists that they name, as text. Not the passwords for other
-    # servers, and no certificates or keys: these are named, no more.
+    # servers and databases, and no certificates or keys: these are named, no more.
     {
         cat "$box/postfix/postconf-n"
         sed 's/^#.*//' "$R$postfix_dir/master.cf" 2>/dev/null | tr ' 	' '\n\n' | sed -n 's/^\([a-z0-9_]*\)=\(.*\)$/\1 = \2/p'
@@ -711,7 +711,13 @@ if is_part mx; then
                 *tls*file | *tls*path | *key_file | *cert_file) note "$f" "$setting_name: certificates and keys stay here"; continue ;;
             esac
             [ -f "$R$f" ] || continue
-            pack "$f" "postfix/files$f" "$setting_name"
+            pack "$f" "postfix/files$f" "$setting_name" || continue
+            case "$word" in
+                *mysql:* | *pgsql:* | *ldap:*)
+                    # (how a database is asked, not with which password)
+                    sed -e 's/^\([ 	]*[a-z_]*password[ 	]*=\).*/\1 (left out)/' -e 's/^\([ 	]*[a-z_]*bind_pw[ 	]*=\).*/\1 (left out)/' "$box/postfix/files$f" >"$work/map" \
+                        && cat "$work/map" >"$box/postfix/files$f" ;;
+            esac
         done
     done
 fi

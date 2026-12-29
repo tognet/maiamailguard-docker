@@ -86,7 +86,8 @@ checks() {
     fi
     if has maiad.conf mx2.example.net && has blowfish.key 'not a real key' && has spamassassin/rules/site.cf SITE_RULE && has spamassassin/init.pre TextCat \
             && has postfix/main.cf content_filter && has postfix/master.cf 10025 && has postfix/files/usr/local/etc/postfix/transport 10.0.0.20 \
-            && has postfix/files/usr/local/etc/postfix/recipients.pcre abuse && has postfix/files/usr/local/etc/postfix/relay_domains example.com; then
+            && has postfix/files/usr/local/etc/postfix/recipients.pcre abuse && has postfix/files/usr/local/etc/postfix/relay_domains example.com \
+            && has postfix/files/usr/local/etc/postfix/aliases.cf 'query = SELECT 1'; then
         ok "with maiad.conf, the key, SpamAssassin's files, Postfix's files and the maps they name"
     else
         fail "what is in the file:"; ( cd "$unpacked" && find . -type f )

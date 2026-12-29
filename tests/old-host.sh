@@ -55,6 +55,7 @@ X
 config_directory = /usr/local/etc/postfix
 myhostname = mx2.example.net
 relay_domains = hash:/usr/local/etc/postfix/relay_domains
+virtual_alias_maps = proxy:pgsql:/usr/local/etc/postfix/aliases.cf
 transport_maps = hash:/usr/local/etc/postfix/transport
 smtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org, check_recipient_access pcre:/usr/local/etc/postfix/recipients.pcre
 smtp_sasl_password_maps = hash:/usr/local/etc/postfix/sasl_passwd
@@ -73,6 +74,7 @@ X
     printf 'example.net OK\nexample.com OK\n' | put /usr/local/etc/postfix/relay_domains
     printf 'example.net smtp:[mail.example.net]\nexample.com smtp:[10.0.0.20]:2525\n' | put /usr/local/etc/postfix/transport
     printf '/^abuse@/ OK\n' | put /usr/local/etc/postfix/recipients.pcre
+    printf 'hosts = sql1\nuser = mail\npassword = swordfish\nquery = SELECT 1\n' | put /usr/local/etc/postfix/aliases.cf
     printf 'relay.example.net user:swordfish\n' | put /usr/local/etc/postfix/sasl_passwd
     printf 'PRIVATE KEY\n' | put /usr/local/etc/postfix/tls/key.pem
     printf '%s\n' '  501  ??  Ss  0:01.00 /usr/local/libexec/postfix/master -w' '  733  ??  Ss  0:12.00 maiad (master) (perl)' '  900  ??  S  0:00.10 sshd: root' | put /ps
