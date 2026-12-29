@@ -11,6 +11,8 @@ screen's title has been drawn and then presses keys.
   2. A second run that keeps every answer, and "no" to building and starting.
      2b. A run that changes a few on the screens, and goes back between them.
   3. Esc at the first question: nothing is written.
+     3a. Importing two old hosts from maia-export's files: they differ, and
+     the second is chosen.
      3b. Joining a Maia that works, through the menus; 3c. then --sync on
      that host: the differences in a box to scroll, chosen one by one.
   4. An .env that is a plain file in the checkout, readable by everyone: "yes"
@@ -44,6 +46,7 @@ import select
 import signal
 import shutil
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -368,6 +371,47 @@ def main():
     else:
         fail(f"Esc at the first question: status {status}, missing screen: {missing}")
         print(drawn[-800:])
+
+    # --- 3a. importing two old hosts ---------------------------------------------
+    imported = os.path.join(work, "menus-import")
+    shutil.rmtree(imported, ignore_errors=True)
+    os.makedirs(os.path.join(imported, "files"))
+    shutil.copy(os.path.join(root, "compose.yaml"), imported)
+    for kind, name in (("debian-all", "mail.example.org"), ("freebsd-mxscan", "mx2.example.net")):
+        old = os.path.join(imported, kind)
+        subprocess.run(["sh", os.path.join(root, "tests", "old-host.sh"), old, kind], check=True)
+        subprocess.run([os.path.join(root, "maia-export"), "--yes", "--out", os.path.join(imported, "files")], check=True,
+                       stdout=subprocess.DEVNULL, env=dict(os.environ, MAIA_EXPORT_ROOT=old, MAIA_EXPORT_HOST=name,
+                                                           MAIA_EXPORT_PS=os.path.join(old, "ps")))
+    status, drawn, missing = drive([setup, "--dir", imported, f"MAIA_DIR={imported}/opt"], [
+        ("Maia Mailguard setup", ""),
+        (OK, ENTER),
+        ("How this host begins", DOWN + ENTER),             # import
+        ("The earlier installation's files", imported + "/no-such-folder" + ENTER),
+        ("There is no file or folder", ENTER),
+        ("The earlier installation's files", imported + "/files" + ENTER),
+        ("Which old host counts?", DOWN + ENTER),           # mx2
+        ("An earlier installation", ENTER),
+        ("What runs on this host", ENTER),                  # everything but the database
+        ("The database", ENTER),
+        ("Mail server and filter", ENTER),
+        ("Web interface and logins", ENTER),
+        ("Outgoing mail and time zone", ENTER),
+        ("Write these answers?", ENTER),
+        ("Build the images and start Maia now?", TAB + ENTER),
+    ], seconds=30)
+    got = settings(os.path.join(imported, "opt", ".env")) if os.path.exists(os.path.join(imported, "opt", ".env")) else {}
+    if missing:
+        fail(f"importing: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and got.get("MAIA_MX_HOSTNAME") == "mx2.example.net" and got.get("MAIA_DB_HOST") == "sql1.example.net" \
+            and got.get("MAIA_BASE_URL") == "http://mail.example.org/maia" \
+            and os.path.exists(os.path.join(imported, "opt", "import", "mail.example.org", "amavisd.conf")) \
+            and "The old hosts differ" in drawn:
+        ok("importing two old hosts through the menus: the one chosen counts, and what the other has otherwise is listed")
+    else:
+        fail(f"importing through the menus: status {status}, .env {got}")
+        print(drawn[-1500:])
 
     # --- 3b. joining a Maia that works -------------------------------------------
     # What the stand-in for maia-share hands over: a setting asked about, one

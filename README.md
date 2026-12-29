@@ -866,10 +866,10 @@ with nothing but the standard tools every Linux has.
   root, it also offers to prepare the host: Docker on Linux (see
   [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
   [On FreeBSD](#on-freebsd)).
-- **An earlier installation's configuration.** `--import DIR` reads its
-  `maiad.conf`, `maia.conf` and `config.php` (copies of them, in `DIR`), and
-  offers what they say as the answers; the settings the site changed go to
-  your own files. Nothing is done to the old installation. See
+- **An earlier installation's configuration.** `maia-export`, run on each old
+  host, packs it into one file; `--import FILE...` reads these, offers what
+  they say as the answers, and puts the settings the site changed into your
+  own files. Nothing is done to the old installation. See
   [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs
   `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
@@ -1799,34 +1799,76 @@ changed later under System Configuration in the web interface.
 
 #### The settings of an earlier installation
 
-`maia-setup --import DIR` reads them from the configuration files of an
-earlier Maia, from 1.0.4 on. Copy these from the old host into one folder
-on this one; nothing is done to the old host itself:
+Two tools bring them over from a Maia installed without containers, from
+1.0.2 on: `maia-export` packs them on the old host, and `maia-setup
+--import` reads them on the new one. Neither changes anything on the old host.
 
-- `maiad.conf` (Maia 1.0 called it `amavisd.conf`), from the host that ran
-  the filter;
-- `maia.conf`, from the host that ran the maintenance scripts;
-- the web interface's `config.php`;
-- the key of the mail it stored encrypted, if it did, under the name
-  `maiad.conf` gives it (`blowfish.key`, say).
-
-Whatever of these the folder has is enough; then:
+`maia-export` is one file, beside `maia-setup`. Old hosts can rarely fetch it
+from GitHub themselves, so copy it there, and run it on every old host or
+jail that has a part of Maia:
 
 ```sh
-./maia-setup --import /root/old-maia
+scp maia-export root@old-host:
+ssh -t root@old-host sh maia-export
+scp 'root@old-host:maia-export-*.tar.gz' .
 ```
 
-The files are read as text, on this host, before anything else; nothing in
-them is run, and they are not changed.
+It is written for the shells and tools that hosts of about 2008 and later
+have, and tested on Debian 5, 6 and 7. It looks at what runs, what starts at
+boot, Postfix's settings, the web server's and the crontabs, says which parts
+of Maia this host seems to have, with the reason for each, and asks whether
+that is right. Then it packs what belongs to them:
+
+| Part | What goes into the file |
+| --- | --- |
+| `scan`, the filter | `maiad.conf` (in Maia 1.0, `amavisd.conf`), SpamAssassin's folder |
+| `mx`, the mail server | Postfix's `main.cf` and `master.cf`, what `postconf -n` says, and the maps and lists they name |
+| `web`, the web interface | `config.php` |
+| `cron`, the maintenance scripts | `maia.conf`, the mail templates, SpamAssassin's folder, and the lines of crontabs that run Maia's scripts, those switched off included |
+| `database` | How the database server is reached, its version and size; a dump, if you ask for one |
+
+With it goes the key of mail stored encrypted, if there is one. Passwords
+for other mail servers (`smtp_sasl_password_maps`) and TLS keys are left out,
+and named. The file holds the database's password, so it is written for root
+only: keep it that way, and delete it once the new host is set up.
+
+- `--show` says what it finds and writes nothing. `--yes` goes by what it
+  finds without asking.
+- `--parts scan,mx` says what the host has. `--maiad-conf FILE`,
+  `--maia-conf FILE` and `--web DIR` name what is in an unusual place.
+- `--dump` puts a dump of the database into the file, made with the old
+  host's own `mysqldump` or `pg_dump`, without locking anything.
+  `--no-dump` does not ask. On the host that has the database, it also says
+  what would let the new host read from the server itself.
+
+Then, on the new host, with the files of all the old ones, or the folder
+they are in:
+
+```sh
+./maia-setup --import maia-export-*.tar.gz
+```
+
+Several old hosts can have the same part, such as three mail servers with a
+filter each. Where their files differ, one host's count: `maia-setup` asks
+which, and without questions (`--yes`) it is the one named first. What the
+others have otherwise is listed at the end. The unpacked files stay in
+`/opt/maia/import`, for root only, one folder for each host; delete them once
+the move is done.
+
+A folder with copies of `maiad.conf` (or `amavisd.conf`), `maia.conf`,
+`config.php` and the key does as well, without `maia-export`; whatever of
+these it has is enough. The files are read as text, on this host, before
+anything else; nothing in them is run, and they are not changed.
 
 - **Answers.** The database (any of the three files' ways of naming it, the
   PEAR DB string of Maia before 1.05 too), the mail domain and the mail
   server's name, the filter's process count, the web interface's address,
   how people log in and the IMAP server, the login name and the time zone
   become the answers offered, ahead of those of a current `.env`. The command
-  line still comes first. A database or mail server the old host reached as
-  `localhost` is asked for, and so are values left as Maia's templates had
-  them, such as `yourdomain.tld`.
+  line still comes first. A database the old host reached as `localhost` is
+  offered under that host's name, from a file of `maia-export`'s, and asked
+  for otherwise, as a mail server is; so are values left as Maia's templates
+  had them, such as `yourdomain.tld`.
 - **Lines for `.env`.** Settings of the old files that these images take
   from `.env` without asking are added to it, for the parts on this host:
   `MAIA_LOCAL_DOMAINS`, `MAIA_PER_USER_BAYES`, `MAIA_DEFAULT_LANGUAGE`,
@@ -1853,7 +1895,7 @@ and keeps the list, line by line, as `/opt/maia/import-report.txt`.
 Passwords are in neither. `--print` shows the `.env` and the settings for
 your files that it would write, and the list, and writes nothing.
 
-Run it on each new host with the same folder: each takes what its parts
+Run it on each new host with the same files: each takes what its parts
 need, and the list names the settings meant for the others. The mail
 templates are not imported (copy the ones the site changed into
 `/opt/maia/templates`), nor are SpamAssassin's files: `maia-sa-clean` does those
@@ -2675,6 +2717,18 @@ fresh database and exercises the images against it:
   running, SpamAssassin asking DCC through it, and running `dccproc` while
   `dccifd` is gone. The ordinary filter image must have no DCC in it.
 
+`tests/export.sh` runs `maia-export` under dash, bash and BusyBox on old
+hosts laid out in folders (`tests/old-host.sh`): a FreeBSD one with the mail
+server and the filter, a Debian one with everything, one with the web
+interface and the scripts, and one with an amavisd-new that is not Maia's. It
+checks what it finds, what it packs and leaves out, that nothing on the host
+changes and that no password is shown, then what `maia-setup --import` makes
+of the files, one or several, and that it refuses files that are not
+`maia-export`'s. `tests/old-hosts.sh RELEASE` does it on Debian lenny, squeeze
+and wheezy themselves (2009, 2011 and 2013), in containers, with the Postfix,
+MySQL and PostgreSQL of that time and a dump of each database
+(`.github/workflows/old-hosts.yml`).
+
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when
 run again, and its plain-text questions answered through a pipe. With a
@@ -2682,7 +2736,7 @@ stand-in for `host-setup.sh`, it also checks the offer to prepare the host,
 Docker on Linux and Podman on FreeBSD: when it is asked and with which
 choice first, what each choice does and in which order, and that `--yes`
 alone, `--no-host-setup` and a run that is not root's leave the host alone.
-For `--import`, it reads made-up configuration files of a Maia 1.0.4 from
+For `--import` of a folder, it reads made-up configuration files of a Maia 1.0.4 from
 FreeBSD's package and of a Maia 1.05 on Linux
 (`tests/import-fixture.sh`): the answers, the `.env` lines, your own
 files and the key, what the command line, a current `.env`, a file of yours

@@ -11,7 +11,9 @@ questions first; nothing is changed before the last one is answered.
                                 the same, and follow three test messages
 
 Starting from what you have:
-  ./maia-setup --import DIR     import the configuration of an earlier Maia
+  ./maia-setup --import FILE... import the configuration of an earlier Maia,
+                                from the files that ./maia-export writes on
+                                the old hosts, or from a folder
   ./maia-setup --join           join this host to an existing Maia container
                                 deployment
 
@@ -70,13 +72,26 @@ other accounts on this host could read is closed, and a line says so.
 = import
 Import: the configuration of an earlier Maia
 
-  ./maia-setup --import DIR
+  ./maia-setup --import FILE...
 
-Reads the configuration of an earlier Maia installation, 1.0.4 or later, and
+Reads the configuration of an earlier Maia installation, 1.0.2 or later, and
 offers what it says as the answers. It works on copies: nothing is done to the
 old installation, which goes on running until you stop it.
 
-Copy these from the old host into one folder, DIR. Any of them will do:
+First run maia-export, beside this script, on every old host or jail that has
+a part of Maia. It finds out what that host does, asks whether that is right,
+and packs the configuration into one file, for root only:
+
+  scp maia-export root@old-host:
+  ssh -t root@old-host sh maia-export
+  scp 'root@old-host:maia-export-*.tar.gz' .
+
+Then name all the files, or the folder they are in. (maia-export --help has
+its options.) Where two old hosts have the same part of Maia, set up
+differently, you are asked which counts; with --yes, the first one named does.
+What the others have otherwise is listed.
+
+A folder with copies of these does as well. Any of them will do:
   maiad.conf (amavisd.conf in Maia 1.0), from the host with the mail filter
   maia.conf, from the host with the maintenance scripts
   config.php, from the web interface
@@ -93,6 +108,8 @@ They are read as text; nothing in them is run.
     already is left alone, and the old ones go beside it, as .imported.
   - A list of what was taken, and of what was left out and why, is shown at
     the end and kept as /opt/maia/import-report.txt.
+  - What maia-export packed is kept, unpacked, in /opt/maia/import, for root
+    only. It holds passwords: delete that folder once the move is done.
 
 With --print, all of it is shown and nothing is written.
 
