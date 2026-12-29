@@ -269,6 +269,7 @@ checks() {
     printf '45 8 * * 1 maia /var/lib/maia/scripts/send-quarantine-reminders.pl\n@hourly maia /var/lib/maia/scripts/send-quarantine-digests.pl\n' >>"$work/webcron/etc/cron.d/maia"
     printf 'mine\n' >"$work/webcron/var/lib/maia/templates/newuser.tpl"
     printf 'other\n' >"$work/webcron/var/lib/maia/templates/welcome.tpl"
+    rm -rf "${files:?}.webcron"
     mv "$files" "$files.kept" && mkdir "$files"
     export_from webcron web9.example.com --yes || cat "$work/said"
     new_host again
