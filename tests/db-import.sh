@@ -44,18 +44,25 @@ load() {
         old_pgsql maia -c 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO maia'
     fi
 }
-# tool TARGET ARGS...: a command of maia-cron's, for the new database named
-tool() {
+# tool TARGET ARGS...: a command of maia-cron's, for the new database named, by
+# itself. set_up TARGET ARGS...: the same with the configuration that the
+# image's entrypoint writes, for Maia's own scripts.
+tool() { local to=$1; shift; in_cron "$to" --entrypoint "$1" "$CRON_IMAGE" "${@:2}"; }
+set_up() { local to=$1; shift; in_cron "$to" "$CRON_IMAGE" "$@"; }
+in_cron() {
     local to=$1 type=mysql
     shift
     [ "$to" = new ] || type=pgsql
     docker run --rm -i --network "$net" -e MAIA_DB_TYPE="$type" -e MAIA_DB_HOST="$net-$to" -e MAIA_DB_PASSWORD=pw -e MAIA_DB_NAME=maia -e MAIA_DB_USER=maia \
         -e MAIA_MAIL_DOMAIN=example.org -e MAIA_ADMIN_EMAIL=new@example.org -e MAIA_BASE_URL=https://maia.example.org -e MAIA_REINJECT_HOST=maia-mx \
-        -v "$root/tests:/tests:ro" -v "$work:/work:ro" --entrypoint "$1" "$CRON_IMAGE" "${@:2}"
+        -v "$root/tests:/tests:ro" -v "$work:/work:ro" "$@"
 }
-source_of() { printf 'type\t%s\nhost\t%s\nport\t\nname\tmaia\nuser\tmaia\npassword\t%s\n' "$1" "$net-$1" "${2:-it\'s \"old\"}"; }
+old_password="it's \"old\""
+source_of() { printf 'type\t%s\nhost\t%s\nport\t\nname\tmaia\nuser\tmaia\npassword\t%s\n' "$1" "$net-$1" "${2:-$old_password}"; }
 within tool new maia-db-check </dev/null || { fail "maia-database did not come up"; docker logs "$net-new" 2>&1 | tail -n 10; exit 1; }
-tool newpg maia-db-init </dev/null >"$work/init" 2>&1 || { fail "a new database on PostgreSQL"; cat "$work/init"; exit 1; }
+set_up newpg maia-db-init </dev/null >"$work/init" 2>&1 || { fail "a new database on PostgreSQL"; cat "$work/init"; exit 1; }
+# (maia-database has no SpamAssassin: the mail filter loads the rules' names.)
+set_up new maia-as-maia /var/lib/maia/scripts/load-sa-rules.pl </dev/null >"$work/init" 2>&1 || { fail "today's rules in maia-database"; tail -n 20 "$work/init"; }
 ok "they run"
 
 # arrived TARGET KIND LAYOUT WHAT
@@ -77,9 +84,9 @@ else
 fi
 if source_of mysql | tool new maia-db-import --copy >"$work/copy" 2>&1; then arrived new mysql 1.0.2a "MySQL, the layout of 1.0.2a, into maia-database"; else fail "--copy from MySQL:"; cat "$work/copy"; fi
 if tool new maia-db-check --check </dev/null 2>/dev/null | grep '^bad' >"$work/bad"; then fail "maia-db-check finds:"; cat "$work/bad"; else ok "maia-db-check has nothing against it"; fi
-tool new maia-as-maia /var/lib/maia/scripts/maiadbtool.pl --check-layout </dev/null >"$work/layout" 2>&1 && ok "its layout is the current one" || { fail "the layout after the copy:"; cat "$work/layout"; }
+set_up new maia-as-maia /var/lib/maia/scripts/maiadbtool.pl --check-layout </dev/null >"$work/layout" 2>&1 && ok "its layout is the current one" || { fail "the layout after the copy:"; cat "$work/layout"; }
 if tool new sh -c 'grep -q -- "--check-data" /var/lib/maia/scripts/maiadbtool.pl' </dev/null; then
-    tool new maia-as-maia /var/lib/maia/scripts/maiadbtool.pl --check-data </dev/null >"$work/data" 2>&1 && ok "and its rows point at each other as they should" || { fail "maiadbtool.pl --check-data:"; cat "$work/data"; }
+    set_up new maia-as-maia /var/lib/maia/scripts/maiadbtool.pl --check-data </dev/null >"$work/data" 2>&1 && ok "and its rows point at each other as they should" || { fail "maiadbtool.pl --check-data:"; cat "$work/data"; }
 fi
 if ! source_of pgsql | tool new maia-db-import --copy >"$work/copy" 2>&1 && grep -q 'of its own already, which would go: --replace' "$work/copy"; then
     ok "a database with accounts is not replaced unasked"
