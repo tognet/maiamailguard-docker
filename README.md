@@ -366,7 +366,8 @@ It writes cleaned copies to `/root/old-spamassassin/cleaned`, with
 `REPORT.txt`, which says line by line what it changed or left out and why.
 It changes nothing in the old folder, and never writes to
 `/opt/maia/spamassassin`: look the copies over, then put the ones you want
-there and restart `maia-scan` and `maia-cron`.
+there and restart `maia-scan` and `maia-cron`. (`maia-setup --import` runs it
+on the files that `maia-export` packed, and offers to put them there.)
 
 - **Left out:** where Bayes data and sender reputation were kept (the
   images keep both in the Maia database), the paths of DCC, Pyzor and
@@ -1896,11 +1897,52 @@ Passwords are in neither. `--print` shows the `.env` and the settings for
 your files that it would write, and the list, and writes nothing.
 
 Run it on each new host with the same files: each takes what its parts
-need, and the list names the settings meant for the others. The mail
-templates are not imported (copy the ones the site changed into
-`/opt/maia/templates`), nor are SpamAssassin's files: `maia-sa-clean` does those
-(see [Files from an earlier installation](#files-from-an-earlier-installation)).
-With a database in use, what is in it is looked at as described next.
+need, and the list names the settings meant for the others.
+
+From a file of `maia-export`'s, more comes along:
+
+- **The mail server.** Postfix's `main.cf` and `master.cf` are not copied:
+  `maia-mx` writes current ones, for a server that takes mail from the
+  Internet for Maia's domains. From the old ones come the answers that do the
+  same: the server's name, where the mail goes, `MAIA_MESSAGE_SIZE_LIMIT`, and
+  `MAIA_MX_RBLS`, without the blocklists that have closed since (some of those
+  answer that every server is listed, and would refuse all mail). Settings
+  that `maia-mx` can have too, such as `header_checks` or access lists, go to
+  `/opt/maia/mx/main.local.cf.imported`, each switched off, with their maps in
+  `/opt/maia/mx/imported`. The list says what became of the rest: networks and
+  logins that sent mail out through the old host, for one, belong on your own
+  mail server.
+- **Domains and routes.** `maia-mx` reads the domains it takes mail for, and
+  each one's route, from Maia's database, where the old Postfix had
+  `relay_domains` and `transport_maps`. `maia-setup` compares the two when it
+  starts Maia (`maia-db-check --domains`), and offers to add the domains Maia
+  lacks and the routes that are missing or cannot be used. A route that works
+  is never changed. A database in use is compared before the start, and with
+  `--yes` only changed with `--db-domains add`; a new one gets them once it is
+  up. By hand:
+
+  ```sh
+  docker compose exec -T maia-cron maia-db-check --domains - --write \
+      </opt/maia/import/domains
+  ```
+
+- **The maintenance scripts.** Mail that people get stays as it was:
+  reminders go out when they did, and reminders and digests only if the old
+  host sent them. The upkeep runs at `maia-cron`'s own times. Where that makes
+  a difference, it is in `/opt/maia/cron/crontab`.
+- **Mail templates** that the site had changed go to `/opt/maia/templates` and
+  are used. One that nobody had edited is left out, as the images have its
+  current version. A digest made from an older one of Maia's, without what
+  today's links need or without the guard against HTML in a message's subject,
+  goes beside, as `digest.tpl.imported`.
+- **SpamAssassin's files** are made ready by `maia-sa-clean` once the images
+  are built (see
+  [Files from an earlier installation](#files-from-an-earlier-installation)),
+  and used if `/opt/maia/spamassassin` has nothing of yours yet.
+
+A crontab or template of yours that is there already stays as it is, with the
+old one beside it as `.imported`. With a database in use, what is in it is
+looked at as described next.
 
 #### Moving an existing Maia in
 
@@ -2723,7 +2765,8 @@ server and the filter, a Debian one with everything, one with the web
 interface and the scripts, and one with an amavisd-new that is not Maia's. It
 checks what it finds, what it packs and leaves out, that nothing on the host
 changes and that no password is shown, then what `maia-setup --import` makes
-of the files, one or several, and that it refuses files that are not
+of the files, one or several, Postfix's settings, the schedule, the templates
+and SpamAssassin's files among them, and that it refuses files that are not
 `maia-export`'s. `tests/old-hosts.sh RELEASE` does it on Debian lenny, squeeze
 and wheezy themselves (2009, 2011 and 2013), in containers, with the Postfix,
 MySQL and PostgreSQL of that time and a dump of each database

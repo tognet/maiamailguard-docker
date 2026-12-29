@@ -200,7 +200,7 @@ ok_size() {
 ok_rbls() {
     for _n in $(printf '%s' "$1" | tr ',' ' '); do
         case "$_n" in
-            *[!A-Za-z0-9._=-]*)
+            *=*[!0-9.\;[\]]* | *[!A-Za-z0-9._=\;[\]-]*)
                 problem="'$_n' is not a blocklist name such as zen.spamhaus.org."
                 return 1 ;;
         esac
@@ -942,7 +942,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_db_own_backup=0 want_db_check=1
 import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -991,7 +991,7 @@ while [ "$#" -gt 0 ]; do
         --no-host-setup) want_host=no ;;
         --database-in-use) want_db=in-use ;;
         --database-new) want_db=new ;;
-        --db-layout | --db-names | --db-accounts)
+        --db-layout | --db-names | --db-accounts | --db-domains)
             [ "$#" -ge 2 ] || die "$1 needs a value (see --help)"
             _opt=$1
             shift
@@ -999,12 +999,14 @@ while [ "$#" -gt 0 ]; do
                 --db-layout:keep | --db-layout:upgrade) want_db_layout=$1 ;;
                 --db-names:keep | --db-names:migrate) want_db_names=$1 ;;
                 --db-accounts:keep | --db-accounts:rename) want_db_accounts=$1 ;;
+                --db-domains:keep | --db-domains:add) want_db_domains=$1 ;;
                 --db-layout:*) die "$_opt takes keep or upgrade, not '$1'" ;;
                 --db-names:*) die "$_opt takes keep or migrate, not '$1'" ;;
+                --db-domains:*) die "$_opt takes keep or add, not '$1'" ;;
                 *) die "$_opt takes keep or rename, not '$1'" ;;
             esac
             ;;
-        --db-layout=* | --db-names=* | --db-accounts=*)
+        --db-layout=* | --db-names=* | --db-accounts=* | --db-domains=*)
             die "write ${1%%=*} and its value apart: ${1%%=*} ${1#*=}" ;;
         --db-own-backup) want_db_own_backup=1 ;;
         --no-db-check) want_db_check=0 ;;
@@ -2427,7 +2429,7 @@ import_has_settings() {
 # (import_in), and what they hold together, for import_read (import_dir). Each
 # host has a number N: ih_N its name, id_N the folder, ip_N its parts, is_N the
 # system, ia_N the file it came in, iu_N 1 when that has a dump of the database.
-import_in="" import_numbers="" import_label="" import_hosts="" import_first=""
+import_in="" import_numbers="" import_label="" import_hosts="" import_first="" import_sa="" import_templates="" import_jobs=""
 import_open() {
     # One folder of copies: read where it is.
     _count=$(printf '%s' "$import_sources" | grep -c .)
@@ -2549,7 +2551,7 @@ If this host replaces one of them, choose that one." "$import_first" "$@") || le
 import_together() {
     import_dir=$import_in/all
     mkdir "$import_dir" || die "could not make a temporary folder"
-    import_label="" import_hosts="" import_sa="" import_templates="" import_postfix="" import_jobs=""
+    import_label="" import_hosts="" import_sa="" import_templates="" import_jobs=""
     for _n in $import_numbers; do
         eval "_host=\$ih_$_n _parts=\$ip_$_n _dir=\$id_$_n"
         import_label="$import_label${import_label:+, }$_host"
@@ -2565,7 +2567,6 @@ import_together() {
         done
         [ -n "$import_sa" ] || [ ! -d "$_dir/spamassassin" ] || import_sa=$_n
         [ -n "$import_templates" ] || [ ! -d "$_dir/templates" ] || import_templates=$_n
-        [ -n "$import_postfix" ] || [ ! -d "$_dir/postfix" ] || import_postfix=$_n
         [ -n "$import_jobs" ] || [ ! -f "$_dir/cron" ] || import_jobs=$_n
     done
 }
@@ -2607,6 +2608,55 @@ import_each() {
             case " $import_names " in *" $_name "*) ;; *) import_names="$import_names $_name" ;; esac
         done
     done
+}
+# import_mail_servers: what each old mail server's Postfix says that maia-mx
+# needs to know, or that somebody has to decide on (setup/import-postfix.awk).
+import_mail_servers() {
+    _first=""
+    for _n in $import_numbers; do
+        eval "_host=\$ih_$_n _dir=\$id_$_n"
+        [ -f "$_dir/postfix/postconf-n" ] && mkdir "$import_in/postfix-$_n" || continue
+        _out=$import_in/postfix-$_n
+        LC_ALL=C awk -f "$self_dir/setup/import-postfix.awk" -v base="$_dir/postfix" -v out="$_out" -v host="$_host" \
+            -v main_domain="$(fget MAIA_MAIL_DOMAIN)" </dev/null || continue
+        [ -s "$_out/text" ] || continue
+        [ ! -f "$_out/domains" ] || cat "$_out/domains" >>"$import_in/domains"
+        if [ -n "$_first" ]; then
+            sed 1d "$import_in/postfix-$_first/text" >"$import_in/one"
+            sed 1d "$_out/text" >"$import_in/other"
+            echo >>"$import_out/postfix"
+            if cmp -s "$import_in/one" "$import_in/other"; then
+                rm -f "$_out/settings"
+                eval "_as=\$ih_$_first"
+                echo "Postfix on $_host: as on $_as" >>"$import_out/postfix"
+            else
+                cat "$_out/text" >>"$import_out/postfix"
+            fi
+            continue
+        fi
+        _first=$_n
+        cat "$_out/text" >"$import_out/postfix"
+        [ -f "$_out/answers" ] || continue
+        while IFS= read -r _line; do
+            _name=${_line%%"$tab"*}
+            _rest=${_line#*"$tab"}
+            # The mail server's own name counts; else what Maia's files said.
+            [ "$_name" = MAIA_MX_HOSTNAME ] || [ -z "$(fget "$_name")" ] || continue
+            _value=${_rest%"$tab"*} _where=${_rest##*"$tab"}
+            eval "f_$_name=\$_value fw_$_name=\$_where"
+            case " $import_names " in *" $_name "*) ;; *) import_names="$import_names $_name" ;; esac
+        done <"$_out/answers"
+    done
+    [ ! -f "$import_in/domains" ] || awk -F '\t' '!seen[$1]++' "$import_in/domains" >"$import_out/domains"
+}
+# import_schedule: when the old host ran Maia's scripts (setup/import-cron.awk)
+import_schedule() {
+    [ -n "$import_jobs" ] && mkdir "$import_in/jobs" || return 0
+    eval "_host=\$ih_$import_jobs _dir=\$id_$import_jobs"
+    LC_ALL=C awk -f "$self_dir/setup/import-cron.awk" -v base="$self_dir/opt-maia/cron/crontab" -v out="$import_in/jobs" \
+        -v host="$_host" "$_dir/cron" || return 0
+    [ ! -s "$import_in/jobs/text" ] || cp "$import_in/jobs/text" "$import_out/jobs"
+    [ ! -s "$import_in/jobs/crontab" ] || cp "$import_in/jobs/crontab" "$import_out/crontab"
 }
 # import_compare: what the other hosts have otherwise, for the list.
 import_compare() {
@@ -2681,6 +2731,8 @@ import_read() {
     if [ -n "$import_numbers" ]; then
         import_each
         import_compare
+        import_mail_servers
+        import_schedule
         for _n in $import_numbers; do
             eval "_host=\$ih_$_n _parts=\$ip_$_n _system=\$is_$_n"
             printf '%s\t%s\t%s\n' "$_host" "$_system" "$(import_part_names "$_parts")"
@@ -2739,6 +2791,10 @@ import_check() {
         MAIA_DB_PASSWORD) ok_secret_needed "$2" ;;
         MAIA_MAIL_DOMAIN | MAIA_MX_HOSTNAME | MAIA_ROUTING_DOMAIN) ok_fqdn "$2" ;;
         MAIA_SCAN_PROCESSES) ok_processes "$2" ;;
+        MAIA_DELIVER_HOST) ok_host "$2" ;;
+        MAIA_DELIVER_PORT) ok_port "$2" ;;
+        MAIA_MESSAGE_SIZE_LIMIT) ok_size "$2" ;;
+        MAIA_MX_RBLS) ok_rbls "$2" ;;
         MAIA_BASE_URL) ok_web "$2" ;;
         MAIA_AUTH_METHOD)
             case "$2" in internal | imap | pop3 | ldap | sql | external) return 0 ;; esac
@@ -4474,7 +4530,91 @@ done
 # --------------------------------------------------------------------------
 # An earlier installation (--import): your own files, the key, and the list
 # --------------------------------------------------------------------------
-import_key_status="" import_sa_dir=""
+import_key_status="" import_sa_dir="" import_domains=""
+# import_own TARGET NEW STARTER: NEW becomes the file TARGET of yours, unless
+# there is one already that is not STARTER, as the container puts it there:
+# then it goes beside, as .imported. _target is where it went.
+import_own() {
+    _target=$1
+    if [ -e "$_target" ] && ! cmp -s "$_target" "$3" && ! cmp -s "$_target" "$2"; then _target=$1.imported; fi
+    if ( umask 022; cp "$2" "$_target.new.$$" ) 2>/dev/null && mv -f "$_target.new.$$" "$_target"; then return 0; fi
+    rm -f "$_target.new.$$"
+    say "Could not write $_target"
+    return 1
+}
+# import_more_files: the schedule, the mail templates, and settings for Postfix
+import_more_files() {
+    if [ -s "$import_out/crontab" ]; then
+        if ! here cron; then
+            echo "  For the host that runs maia-cron: run maia-setup --import there too" >>"$import_out/jobs"
+        elif import_own "$maia_dir/cron/crontab" "$import_out/crontab" "$self_dir/opt-maia/cron/crontab"; then
+            case "$_target" in
+                *.imported) echo "  Written to $_target, beside your own crontab: copy over what you want" >>"$import_out/jobs" ;;
+                *) echo "  Written to $_target" >>"$import_out/jobs" ;;
+            esac
+        fi
+    fi
+    # The mail templates. One that nobody edited is an old version of Maia's
+    # own (setup/maia-templates.txt): the images bring the current one.
+    _dir=$import_dir _tpl=""
+    [ -z "$import_templates" ] || eval "_dir=\$id_$import_templates"
+    [ ! -d "$_dir/templates" ] || _dir=$_dir/templates
+    for _f in "$_dir"/*.tpl; do
+        [ -f "$_f" ] || continue
+        _name=${_f##*/}
+        _sum=$( { sha256sum <"$_f" || sha256 -q <"$_f"; } 2>/dev/null)
+        if grep -q -x -F -e "${_sum%% *} $_name" "$self_dir/setup/maia-templates.txt" 2>/dev/null; then
+            _tpl="$_tpl  $_name: Maia's own of an earlier version, not changed; the current one is used$nl"
+        elif ! grep -q " $_name\$" "$self_dir/setup/maia-templates.txt" 2>/dev/null; then
+            _tpl="$_tpl  $_name: left out, as Maia uses no template of that name$nl"
+        elif ! here web && ! here cron; then
+            _tpl="$_tpl  $_name: for the hosts with the web interface or maia-cron; run maia-setup --import there too$nl"
+        elif [ "$_name" = digest.tpl ] && ! { grep -q euid "$_f" && grep -q 'subject *| *html' "$_f"; }; then
+            # Its links would not work, or a subject could bring HTML along.
+            if ( umask 022; cp "$_f" "$maia_dir/templates/$_name.imported" ) 2>/dev/null; then
+                _tpl="$_tpl  $_name: changed by that site, but made from an older version, without what today's links need or without the guard against HTML in a subject. Maia's current one is used; yours is beside it, as $maia_dir/templates/$_name.imported, to take over what you want$nl"
+            fi
+        elif import_own "$maia_dir/templates/$_name" "$_f" /dev/null; then
+            case "$_target" in
+                *.imported) _tpl="$_tpl  $_name: changed by that site; beside your own one, as $_target$nl" ;;
+                *) _tpl="$_tpl  $_name: changed by that site, and used from now on: $_target$nl" ;;
+            esac
+        fi
+    done
+    [ -z "$_tpl" ] || printf 'Mail templates:\n%s' "$_tpl" >"$import_out/templates"
+    # Postfix: settings that maia-mx can have too, switched off, and their maps
+    _to=$maia_dir/mx/main.local.cf.imported
+    _how=0
+    for _n in $import_numbers; do
+        here mx || break
+        _out=$import_in/postfix-$_n
+        [ -s "$_out/settings" ] || continue
+        eval "_dir=\$id_$_n _host=\$ih_$_n"
+        [ "$_how" = 1 ] || {
+            echo "# From the Postfix of the old hosts (maia-setup --import, $_when)."
+            echo "# Nothing in this file is in use. To use one of these, copy it to"
+            echo "# main.local.cf, remove its #, and restart maia-mx."
+        } >"$_to"
+        _how=1
+        { echo; echo "# --- $_host"; cat "$_out/settings"; } >>"$_to"
+        [ -f "$_out/maps" ] && mkdir -p "$maia_dir/mx/imported/$_host" || continue
+        while IFS="$tab" read -r _path _name; do
+            ( umask 022; cp "$_dir/postfix/files$_path" "$maia_dir/mx/imported/$_host/$_name" ) || say "Could not write $maia_dir/mx/imported/$_host/$_name"
+        done <"$_out/maps"
+    done
+    [ "$_how" = 0 ] || chmod 644 "$_to"
+    # The domains, for Maia's database: without a route where the mail goes to
+    # MAIA_DELIVER_HOST anyway.
+    if [ -s "$import_out/domains" ] && [ -n "$import_keeps" ]; then
+        import_domains=$import_keeps/domains
+        ( umask 077
+          awk -F '\t' -v host="$(get MAIA_DELIVER_HOST)" -v port="$(get MAIA_DELIVER_PORT)" '
+              BEGIN { port = port == "" ? "25" : port; a = tolower("smtp:[" host "]:" port); b = tolower("smtp:" host ":" port)
+                      if (port == "25") { c = tolower("smtp:[" host "]"); d = tolower("smtp:" host) } }
+              { r = $2; l = tolower(r); if (r == "here" || l == a || l == b || (c != "" && (l == c || l == d))) r = ""; print $1 "\t" r }' \
+              "$import_out/domains" >"$import_domains" ) || import_domains=""
+    fi
+}
 import_write() {
     _when=$(date '+%Y-%m-%d')
     for _p in scan cron web; do
@@ -4569,21 +4709,16 @@ import_write() {
             say "Could not write $_to"
         fi
     done
+    import_more_files
     # What else is in the folder
     _also=""
-    _dir=$import_dir
-    [ -z "$import_numbers" ] || { _dir=""; [ -z "$import_templates" ] || _dir=$(import_kept "$import_templates"); }
-    if [ -n "$_dir" ] && { [ -d "$_dir/templates" ] || ls "$_dir"/*.tpl >/dev/null 2>&1; }; then
-        _also="Mail templates: not imported. Copy the ones that site changed into $maia_dir/templates (README, \"Your own files\")."
-        [ -z "$import_numbers" ] || _also="$_also They are in $_dir/templates."
-    fi
     _dir=$import_dir
     [ -z "$import_numbers" ] || { _dir=""; [ -z "$import_sa" ] || _dir=$(import_kept "$import_sa"); }
     if [ -n "$_dir" ] && [ -d "$_dir/spamassassin" ] && { here scan || here cron; }; then
         import_sa_dir=$_dir/spamassassin
-        _also="$_also${_also:+$nl}SpamAssassin's files: maia-sa-clean makes them ready (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
+        _also="SpamAssassin's files: maia-sa-clean makes them ready, which needs the images. maia-setup does it when it starts Maia, or by hand (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
     elif [ -n "$_dir" ] && [ -f "$_dir/local.cf" ] && { here scan || here cron; }; then
-        _also="$_also${_also:+$nl}local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (README, \"Files from an earlier installation\")."
+        _also="local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (README, \"Files from an earlier installation\")."
     fi
     [ -z "$import_keeps" ] || _also="$_also${_also:+$nl}The files of the old hosts are in $import_keeps, for root only. They hold passwords: delete that folder once the move is done."
     [ -n "$_also" ] && printf '%s\n' "$_also" >"$import_out/also"
@@ -5277,6 +5412,153 @@ With a backup of your own, the changes can go ahead. Without one, the database i
 }
 
 # --------------------------------------------------------------------------
+# What an old host's files need the images for (--import)
+# --------------------------------------------------------------------------
+# bring_spamassassin: maia-sa-clean makes the old SpamAssassin files ready; they
+# are put to use where there is nothing of yours yet.
+sa_result=""
+bring_spamassassin() {
+    here scan && [ -n "$import_sa_dir" ] || return 0
+    say ""
+    say "Making the old host's SpamAssassin files ready: maia-sa-clean, in maia-scan"
+    [ ! -d "$import_sa_dir/cleaned" ] || rm -rf "${import_sa_dir:?}/cleaned"
+    _said=$(compose_run -v "$import_sa_dir:/old" maia-scan maia-sa-clean /old 2>&1 </dev/null)
+    _status=$?
+    _to=$maia_dir/spamassassin _report=$import_sa_dir/cleaned/REPORT.txt
+    if [ ! -f "$_report" ]; then
+        printf '%s\n' "$_said" | tail -n 5 | sed 's/^/  /' >&2
+        say "  That did not work (above). The files are in $import_sa_dir."
+        sa_result=failed
+        return 0
+    fi
+    _files=$(ls "$import_sa_dir/cleaned" | grep -v '^REPORT.txt$')
+    if [ -z "$_files" ]; then
+        say "  None of them is still needed: $_report says why"
+        sa_result=none
+        return 0
+    fi
+    # Anything of yours there? The starter files hold only comments.
+    _own=""
+    for _f in "$_to"/*; do
+        [ -f "$_f" ] || continue
+        grep -v '^[[:space:]]*#' "$_f" 2>/dev/null | grep -q '[^[:space:]]' && _own="$_own${_own:+, }${_f##*/}"
+    done
+    _list=$(printf '%s' "$_files" | tr '\n' ' ' | sed 's/ /, /g')
+    _env=$(sed -n '/^For .env, from lines left out/,/^$/p' "$_report" | sed 1d | grep .)
+    _text="These are ready for the new filter: $_list.
+
+$([ "$_status" = 2 ] && echo "SpamAssassin still has complaints about them; the report says which. ")The report says what was changed or left out, and why:
+  $_report${_env:+
+
+It also names settings for .env, from lines that were left out:
+$_env}"
+    if [ -n "$_own" ]; then
+        say "  Ready: $_list. In $_to there are files of yours already ($_own), so nothing is copied there."
+        say "  Look at $_report, and copy what you want."
+        sa_result=beside
+        return 0
+    fi
+    if [ "$_status" = 2 ]; then _use=later; else _use=use; fi
+    if [ "$mode" != none ]; then
+        while :; do
+            _use=$(ui_menu "The old host's SpamAssassin files" "$_text" "$_use" \
+                use "Use them from the start" \
+                show "Show the report first" \
+                later "Not now: I look them over myself") || _use=later
+            [ "$_use" = show ] || break
+            ui_textbox "What was changed, and why" "$_report"
+            _use=use
+        done
+    else
+        [ -z "$_env" ] || { say "  It names settings for .env, from lines that were left out:"; printf '%s\n' "$_env" | sed 's/^ */    /' >&2; }
+    fi
+    if [ "$_use" = use ] && ( umask 022; cp -R "$import_sa_dir/cleaned/." "$_to/" ) 2>/dev/null; then
+        rm -f "$_to/REPORT.txt"
+        say "  In use: $_list, in $_to. What was changed: $_report"
+        sa_result=used
+    else
+        say "  Ready, and not in use: $import_sa_dir/cleaned. Copy what you want to $_to."
+        sa_result=later
+    fi
+}
+
+# bring_domains HOW: the old mail server's domains and routes, against those in
+# Maia's database. HOW: before (a database in use, before the start), after (a
+# new one, once the containers are up).
+domains_result=""
+domains_cmd="maia-db-check --domains -"
+bring_domains() {
+    [ -n "$import_domains" ] && [ -s "$import_domains" ] && { here cron || here scan; } || return 0
+    if here cron; then _with=maia-cron; else _with=maia-scan; fi
+    say ""
+    say "Comparing the old mail server's domains with Maia's: $domains_cmd, in $_with"
+    if [ "$1" = before ]; then
+        _found=$(compose_run "$_with" maia-db-check --domains - <"$import_domains" 2>/dev/null)
+    else
+        # shellcheck disable=SC2086
+        _found=$( cd "$dir" && $compose_cmd exec -T "$_with" maia-db-check --domains - <"$import_domains" 2>/dev/null )
+    fi
+    case "$_found" in *"same$tab"*) ;; *) say "  That did not work; the README says how to add domains."; domains_result=failed; return 0 ;; esac
+    _add=$(printf '%s\n' "$_found" | grep -c "^add$tab")
+    _route=$(printf '%s\n' "$_found" | grep -c "^route$tab")
+    _other=$(printf '%s\n' "$_found" | grep -c "^differs$tab")
+    if [ $((_add + _route)) = 0 ]; then
+        say "  Maia has them all$([ "$_other" = 0 ] || echo "; $_other go somewhere else than the old mail server sent them, which stays so")"
+        domains_result=same
+        return 0
+    fi
+    _deliver=$(get MAIA_DELIVER_HOST)
+    _lines=$(printf '%s\n' "$_found" | awk -F '\t' -v d="${_deliver:-the server that MAIA_DELIVER_HOST names}" '
+        $1 == "add" { print "  " $2 ": not in Maia; its mail goes to " ($3 != "" ? $3 : d) }
+        $1 == "route" { print "  " $2 ": sent to " ($3 != "" ? $3 : d) " there; in Maia " ($4 != "" ? "it says " $4 ", which maia-mx cannot use" : "it has no route, so it would go to " d) }
+        $1 == "differs" { print "  " $2 ": sent to " $3 " there; in Maia it goes to " $4 ", and that stays" }')
+    _go=add
+    if [ "$1" = before ]; then
+        [ "$mode" != none ] || _go=keep
+        [ "$want_db_domains" = ask ] || _go=$want_db_domains
+        if [ "$mode" != none ] && [ "$want_db_domains" = ask ]; then
+            _text="maia-mx takes mail for the domains in Maia's database, and hands each one's on by its Domain Transport there. Compared with the old mail server, Maia lacks $_add of its domains, and $_route have no route, or one that maia-mx cannot use:
+
+$(printf '%s\n' "$_lines" | head -n 6)$([ "$(printf '%s\n' "$_lines" | wc -l)" -le 6 ] || echo "$nl  ...")
+
+They can be added now. A route that works is not changed."
+            while :; do
+                _go=$(ui_menu "The old mail server's domains" "$_text" add \
+                    add "Add the domains, and set the missing routes" \
+                    show "Show them all first" \
+                    keep "Leave the database as it is") || _go=keep
+                [ "$_go" = show ] || break
+                _file=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+                printf '%s\n' "$_lines" >"$_file"
+                ui_textbox "The old mail server's domains" "$_file"
+                rm -f "$_file"
+            done
+        fi
+    fi
+    if [ "$_go" != add ]; then
+        printf '%s\n' "$_lines" | head -n 20 >&2
+        [ "$(printf '%s\n' "$_lines" | wc -l)" -le 20 ] || say "  ..."
+        say "  Left as it is. To add them: maia-setup --import with --db-domains add, or Admin, Domains in the web interface"
+        domains_result=keep
+        return 0
+    fi
+    if [ "$1" = before ]; then
+        compose_run "$_with" maia-db-check --domains - --write <"$import_domains" >/dev/null
+    else
+        # shellcheck disable=SC2086
+        ( cd "$dir" && $compose_cmd exec -T "$_with" maia-db-check --domains - --write <"$import_domains" >/dev/null )
+    fi
+    if [ $? = 0 ]; then
+        printf '%s\n' "$_lines" | head -n 20 >&2
+        say "  Added: $_add domains, and $_route routes"
+        domains_result=added
+    else
+        say "  Not all of them could be added (above). The web interface can: Admin, Domains."
+        domains_result=failed
+    fi
+}
+
+# --------------------------------------------------------------------------
 # Start, and what comes next
 # --------------------------------------------------------------------------
 # can_mail: --check --mail needs the mail server on this host, and one of the
@@ -5375,14 +5657,26 @@ if [ "$want_up" = yes ]; then
     if [ -n "$db_check_with" ]; then
         db_check
         _up="up -d"
+    elif here scan && [ -n "$import_sa_dir" ]; then
+        say ""
+        say "Building: $compose_cmd build"
+        # shellcheck disable=SC2086
+        ( cd "$dir" && $compose_cmd build ) || { say ""; say "$compose_cmd build did not finish. .env is written; look at the messages above."; exit 1; }
+        _up="up -d"
     else
         _up="up -d --build"
     fi
+    bring_spamassassin
+    [ -z "$db_check_with" ] || [ "$db_in_use" = 0 ] || bring_domains before
     say ""
     if [ "$_up" = "up -d" ]; then say "Starting: $compose_cmd $_up"; else say "Building and starting: $compose_cmd $_up"; fi
     # shellcheck disable=SC2086 # "docker compose" or "podman compose"
     if ( cd "$dir" && $compose_cmd $_up ); then
         started=1
+        if [ -n "$import_domains" ] && [ -z "$domains_result" ]; then
+            wait_up
+            bring_domains after
+        fi
         offer_check
     else
         say ""
@@ -5500,8 +5794,10 @@ fi
             differs) echo "     - mail it stored encrypted: its key could not be put in $maia_dir/keys (above);" ;;
             *) echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);" ;;
         esac
-        if [ -n "$import_sa_dir" ]; then
-            echo "     - its SpamAssassin files: maia-sa-clean makes them ready (above);"
+        if [ "$sa_result" = used ]; then
+            echo "     - its SpamAssassin files are in use here, made ready for this version;"
+        elif [ -n "$import_sa_dir" ]; then
+            echo "     - its SpamAssassin files: the next step;"
         else
             echo "     - its SpamAssassin files: maia-sa-clean makes them ready (README,"
             echo "       \"Files from an earlier installation\");"
@@ -5512,6 +5808,36 @@ fi
             echo "     $db_backup_dir"
         fi
         _n=$((_n + 1))
+    fi
+    if [ -n "$import_sa_dir" ] && here scan; then
+        case "$sa_result" in
+            used | none) ;;
+            later | beside)
+                echo "  $_n. The old host's SpamAssassin files are ready, and not in use yet. Look"
+                echo "     at REPORT.txt, copy the ones you want, and restart maia-scan:"
+                echo "     from $import_sa_dir/cleaned"
+                echo "     to $maia_dir/spamassassin"
+                _n=$((_n + 1)) ;;
+            *)
+                echo "  $_n. The old host's SpamAssassin files need a cleaning before the new filter"
+                echo "     can use them. Once the images are built:"
+                echo "     cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
+                echo "     Then look at $import_sa_dir/cleaned/REPORT.txt, and"
+                echo "     copy the ones you want to $maia_dir/spamassassin."
+                _n=$((_n + 1)) ;;
+        esac
+    fi
+    if [ -n "$import_domains" ] && [ -s "$import_domains" ] && { here cron || here scan; }; then
+        case "$domains_result" in
+            added | same) ;;
+            *)
+                echo "  $_n. maia-mx takes mail for the domains in Maia's database. Once Maia runs,"
+                echo "     add the ones the old mail server had, with where their mail goes"
+                echo "     (without --write, it only says what is missing):"
+                echo "     cd $dir && $compose_cmd exec -T maia-$(if here cron; then echo cron; else echo scan; fi) \\"
+                echo "         $domains_cmd --write <$import_domains"
+                _n=$((_n + 1)) ;;
+        esac
     fi
     if [ "$db_renamed" -gt 0 ]; then
         echo "  $_n. $db_renamed accounts are named by their full address now, and log in with it:"
