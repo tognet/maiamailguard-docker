@@ -9,6 +9,7 @@ screen's title has been drawn and then presses keys.
      the region and city lists, "yes" to building and starting, and to
      checking it all once the containers are up.
   2. A second run that keeps every answer, and "no" to building and starting.
+     2b. A run that changes a few on the screens, and goes back between them.
   3. Esc at the first question: nothing is written.
      3b. Joining a Maia that works, through the menus; 3c. then --sync on
      that host: the differences in a box to scroll, chosen one by one.
@@ -47,7 +48,7 @@ import sys
 import termios
 import time
 
-ENTER, TAB, ESC = "\r", "\t", "\x1b"
+ENTER, TAB, ESC, BACKSPACE = "\r", "\t", "\x1b", "\x7f"
 PROGRAM = os.environ.get("MENU_PROGRAM", "whiptail")
 OK = "[  OK  ]" if PROGRAM == "bsddialog" else "<Ok>"
 # The arrow keys as a terminal sends them. bsddialog (ncurses) puts an xterm
@@ -59,6 +60,9 @@ else:
 # A box of text to scroll: whiptail's arrow keys scroll it, and Tab reaches
 # its button; bsddialog's Enter leaves it.
 TEXT_DONE = ENTER if PROGRAM == "bsddialog" else TAB + ENTER
+# The button beside Ok: bsddialog's Tab goes from one button to the next,
+# whiptail's from the list to the first button and then on.
+BACK = TAB + ENTER if PROGRAM == "bsddialog" else TAB + TAB + ENTER
 failures = 0
 
 
@@ -208,30 +212,20 @@ def main():
         (OK, ENTER),                                    # the opening note
         ("How this host begins", ENTER),                    # a new Maia
         ("What runs on this host", ENTER),                  # everything
-        ("Name of this mail server", "mx.example.net" + ENTER),
-        ("Your mail domain", ENTER),
-        ("Where filtered mail goes", ENTER),
-        ("Port on that server", ENTER),
-        ("DNS resolvers for the blocklists", ENTER),
-        ("Memory ceiling for the mail filter", ENTER),
-        ("Messages filtered at the same time", ENTER),
-        ("Public name of the web interface", "mailcp.example.net" + ENTER),
-        ("The web interface on port 6141", ENTER),          # open, for a new installation
-        ("How people log in", ENTER),
-        ("IMAP server", ENTER),
-        ("Login name", ENTER),
-        ("Outgoing mail server", ENTER),
-        ("Encryption for outgoing mail", ENTER),
-        ("Port for outgoing mail", ENTER),
-        ("Login for outgoing mail", ENTER),
-        ("Sender of Maia", ENTER),
-        ("Choose from a list", "C" + ENTER),                # a letter jumps to the line
+        ("Mail server and filter", ENTER),                  # the cursor is on what is needed
+        ("The name your MX record points to", "mx.example.net" + ENTER),
+        ("Mail server and filter", ENTER),                  # the rest follows from it: Continue
+        ("Web interface and logins", UP * 9 + ENTER),       # Continue, though the name is missing
+        ("The host name people will open", "mailcp.example.net" + ENTER),
+        ("Web interface and logins", ENTER),
+        ("Outgoing mail and time zone", "T" + ENTER),       # a letter jumps to the line
+        ("Choose from a list", "C" + ENTER),
         ("Time zone: region", "E" + ENTER),                 # Europe
         ("Time zone: Europe", "B" + ENTER),                 # the first city with B
+        ("Outgoing mail and time zone", ENTER),
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
-        ("Check this Maia now?", ENTER),
-        ("Test messages", ENTER),                           # to the address offered
+        ("Check this Maia now?", ENTER),                    # with messages to the address offered
     ]
     os.environ["CONTAINERS_UP"] = "1"
     status, drawn, missing = drive(command, first, seconds=40)
@@ -288,24 +282,9 @@ def main():
         ("Maia Mailguard setup", ""),
         (OK, ENTER),
         ("What runs on this host", ENTER),
-        ("Name of this mail server", ENTER),
-        ("Your mail domain", ENTER),
-        ("Where filtered mail goes", ENTER),
-        ("Port on that server", ENTER),
-        ("DNS resolvers for the blocklists", ENTER),
-        ("Memory ceiling for the mail filter", ENTER),
-        ("Messages filtered at the same time", ENTER),
-        ("Public name of the web interface", ENTER),
-        ("The web interface on port 6141", ENTER),
-        ("How people log in", ENTER),
-        ("IMAP server", ENTER),
-        ("Login name", ENTER),
-        ("Outgoing mail server", ENTER),
-        ("Encryption for outgoing mail", ENTER),
-        ("Port for outgoing mail", ENTER),
-        ("Login for outgoing mail", ENTER),
-        ("Sender of Maia", ENTER),
-        (f"Keep {zone}", ENTER),
+        ("Mail server and filter", ENTER),
+        ("Web interface and logins", ENTER),
+        ("Outgoing mail and time zone", ENTER),
         ("Build the images and start Maia now?", TAB + ENTER),   # No
     ]
     status, drawn, missing = drive(command, again)
@@ -325,6 +304,53 @@ def main():
         ok("\"no\" at the last screen starts nothing")
     else:
         fail(f"after \"no\", docker compose up -d --build has been run {started(log)} times")
+
+    # --- 2b. changing answers on the screens ---------------------------------------
+    def host_like_first(name):
+        """A checkout whose .env has the first host's answers."""
+        path = os.path.join(work, name)
+        shutil.rmtree(path, ignore_errors=True)
+        os.makedirs(os.path.join(path, "opt"))
+        for file in ("compose.yaml", "compose.multihost.yaml"):
+            shutil.copy(os.path.join(root, file), path)
+        with open(os.path.join(path, "opt", ".env"), "w") as handle:
+            handle.write(open(env_file).read().replace(f"{host}/opt", f"{path}/opt"))
+        os.symlink(os.path.join(path, "opt", ".env"), os.path.join(path, ".env"))
+        return path
+
+    changing = host_like_first("menus-change")
+    status, drawn, missing = drive([setup, "--dir", changing, "--no-up"], again[:3] + [
+        ("Mail server and filter", ENTER),
+        ("Web interface and logins", ENTER),
+        ("Outgoing mail and time zone", "E" + ENTER),       # encryption
+        ("How Maia connects to mail.example.net", DOWN + ENTER),
+        ("TLS from the first byte", BACK),     # port 465 now; Back
+        ("Web interface and logins", "I" + ENTER),          # the IMAP server
+        ("The mail server that checks the logins", ESC),    # stays as it is
+        ("Web interface and logins", BACK),    # Back
+        ("Mail server and filter", DOWN * 6 + ENTER),       # the memory ceiling
+        ("The most memory", BACKSPACE * 6 + "3G" + ENTER),
+        ("Mail server and filter", ENTER),
+        ("Web interface and logins", ENTER),
+        ("TLS from the first byte", ENTER),                 # still as chosen
+        ("Write these answers?", ENTER),
+    ])
+    got = settings(os.path.join(changing, "opt", ".env"))
+    if missing:
+        fail(f"changing answers: the screen '{missing}' never came")
+        print(drawn[-3000:])
+    elif status == 0 and (got.get("MAIA_SMTP_SECURITY"), got.get("MAIA_SMTP_PORT")) == ("ssl", "465") \
+            and (got.get("MAIA_SCAN_MEMORY"), got.get("MAIA_SCAN_PROCESSES")) == ("3G", "5") and "(14 so far)" in drawn:
+        ok("a line that is chosen is asked and what follows from it changes along; Back leads to the screens before, and answers stay")
+    else:
+        fail(f"changing answers: status {status}, {[got.get(n) for n in ('MAIA_SMTP_SECURITY', 'MAIA_SMTP_PORT', 'MAIA_SCAN_MEMORY', 'MAIA_SCAN_PROCESSES')]}")
+        print(drawn[-3000:])
+    others = {name: value for name, value in settings(env_file).items()
+              if name not in ("MAIA_SMTP_SECURITY", "MAIA_SMTP_PORT", "MAIA_SCAN_MEMORY", "MAIA_SCAN_PROCESSES", "MAIA_DIR")}
+    if all(got.get(name) == value for name, value in others.items()):
+        ok("and every other answer stays as it was")
+    else:
+        fail(f"other answers changed: {[name for name, value in others.items() if got.get(name) != value]}")
 
     # --- 3. leaving ---------------------------------------------------------------
     fresh = os.path.join(work, "menus-left")
@@ -368,29 +394,24 @@ def main():
         (OK, ENTER),
         ("How this host begins", DOWN + DOWN + ENTER),      # join
         ("What runs on this host", ENTER),                  # one more MX: mail server and filter
-        ("Your database server", ENTER),
-        ("Database server", "db.example.net" + ENTER),
-        ("Database name", ENTER),
-        ("Database account", ENTER),
-        ("Database password", "dbpw" + ENTER),
+        ("The database", ENTER),                            # the server is needed
+        ("The name or address of the database server", "db.example.net" + ENTER),
+        ("The database", ENTER),                            # and then the password
+        ("The password of that account", "dbpw" + ENTER),
+        ("The database", ENTER),
         ("The passphrase", "not the passphrase" + ENTER),
         ("does not open", ENTER),                           # asked again
         ("The passphrase", "correct horse battery" + ENTER),
         ("What the other hosts share", ENTER),
-        ("Name of this mail server", "mx2.example.net" + ENTER),
-        ("Your mail domain", ENTER),                        # the one shared
-        ("Where filtered mail goes", ENTER),
-        ("Port on that server", ENTER),
-        ("DNS resolvers for the blocklists", ENTER),
-        ("Memory ceiling for the mail filter", ENTER),
-        ("Messages filtered at the same time", ENTER),
-        ("address for the other hosts", "192.0.2.2" + ENTER),
-        ("Who may connect", ENTER),
-        ("The mail filters", ENTER),                        # maia-scan, the one here
-        ("Keep Europe/Berlin", ENTER),                      # the time zone shared
+        ("Mail server and filter", ENTER),
+        ("The name your MX record points to", "mx2.example.net" + ENTER),
+        ("Mail server and filter", ENTER),                  # with the domain that is shared
+        ("Other hosts and time zone", ENTER),
+        ("Parts of Maia on other hosts reach this one", "192.0.2.2" + ENTER),
+        ("Other hosts and time zone", ENTER),               # who may connect, the filters, the zone shared
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
-        ("Check this Maia now?", TAB + ENTER),              # No
+        ("Check this Maia now?", ESC),                      # no
     ], seconds=30)
     del os.environ["SHARE_FIXTURE"]
     got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
@@ -545,7 +566,7 @@ def main():
         ("Write these answers?", ENTER),
         ("Prepare this host for Podman", ENTER),                # prepare it now
         ("Build the images and start Maia now?", ENTER),
-        ("Check this Maia now?", TAB + ENTER),              # No
+        ("Check this Maia now?", ESC),                      # no
     ])
     want = ["host-setup --show (without .env)", "host-setup (with .env)"]
     if missing:
@@ -588,12 +609,12 @@ def main():
     status, drawn, missing, calls = freebsd("menus-tall", {"HOST_STATE": "prepared", "DB_REPORT": report}, [
         ("Maia Mailguard setup", ""),
         (OK, ENTER),
-        ("Where released mail goes", ENTER),
+        ("Other hosts", ENTER),
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
         ("SpamAssassin's data (1 of 2)", ENTER),            # the rest of it
         ("SpamAssassin's data (2 of 2)", UP + ENTER),       # keep the names
-        ("Check this Maia now?", TAB + ENTER),              # No
+        ("Check this Maia now?", ESC),                      # no
     ], system="FreeBSD" if PROGRAM == "bsddialog" else "Linux", given=[
         "COMPOSE_PROFILES=cron,scan,web", "MAIA_DB_TYPE=pgsql", "MAIA_DB_HOST=db.example.com", "MAIA_DB_NAME=maia",
         "MAIA_DB_USER=maia", "MAIA_DB_PASSWORD=secret", "--database-in-use", "MAIA_MAIL_DOMAIN=example.com",
@@ -621,7 +642,7 @@ def main():
         ("Write these answers?", ENTER),
         ("Prepare this host for Docker", ENTER),                # prepare it now
         ("Build the images and start Maia now?", ENTER),
-        ("Check this Maia now?", TAB + ENTER),              # No
+        ("Check this Maia now?", ESC),                      # no
     ], system="Linux")
     if missing:
         fail(f"Linux: the screen '{missing}' never came")
