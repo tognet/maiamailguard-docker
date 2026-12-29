@@ -222,7 +222,7 @@ esac
 # --------------------------------------------------------------------------
 ck_dir=$(old MAIA_DIR)
 ck_dir=${ck_dir:-$default_dir}
-find "$ck_dir" -type f \( -name '*.from-earlier' -o -name '*.shared' \) 2>/dev/null | sort >"$ck_tmp/waiting"
+find "$ck_dir" -type f \( -name '*.imported' -o -name '*.from-earlier' -o -name '*.shared' \) 2>/dev/null | sort >"$ck_tmp/waiting"
 if [ -s "$ck_tmp/waiting" ]; then
     ck_head Files "Your files, in $ck_dir"
     ck_warn "settings wait beside your own files, to be merged: $(tr '\n' ' ' <"$ck_tmp/waiting" | sed 's/ $//')" \

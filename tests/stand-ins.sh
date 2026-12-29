@@ -45,6 +45,10 @@
 #                     goes to DOCKER_LOG as "register passphrase: ...")
 #   CRON_RUNNING=1    "docker compose ps -q maia-cron" and "docker compose
 #                     ps -q" find the containers running
+#   CONTAINERS_UP=1   the containers are there after a start, for "docker
+#                     compose ps -a -q maia-..." and "docker inspect": healthy,
+#                     but for maia-scan, which is still starting when it is
+#                     first looked at (by the calls in DOCKER_LOG)
 : "${stub:?the folder for the stand-ins}"
 mkdir -p "$stub"
 cat >"$stub/docker" <<'STUB'
@@ -163,6 +167,15 @@ case "$*" in
             "share settings=12" "share files=3"
         hosts | sed 's/^/share host_entry=/'
         exit 0 ;;
+    "compose ps -a -q maia-"*) [ "${CONTAINERS_UP:-0}" = 1 ] && echo "id-$5"; exit 0 ;;
+    "inspect -f {{.State.Status}} {{if .State.Health}}"*)
+        case "$*" in
+            *" id-maia-scan")
+                [ "$(grep -c 'State.Status}} {{if.* id-maia-scan ' "${DOCKER_LOG:-/dev/null}")" -gt 1 ] || { echo "running starting"; exit 0; } ;;
+        esac
+        echo "running healthy"
+        exit 0 ;;
+    "inspect -f {{.State.Status}} id-maia-"*) echo running; exit 0 ;;
     "compose ps -q maia-cron" | "compose ps -q") [ "${CRON_RUNNING:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
 esac
 exit 0

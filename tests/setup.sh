@@ -944,7 +944,7 @@ $(grep 'Left out of' "$host/out")"
     else
         fail "--up did not start the containers"; cat "$host/out"
     fi
-    if grep -q 'start the containers' "$host/out"; then fail "the next steps still say to start the containers"; else ok "and the next steps no longer mention starting"; fi
+    if grep -q 'Build the images and start' "$host/out"; then fail "the next steps still say to start the containers"; else ok "and the next steps no longer mention starting"; fi
     : >"$host/docker.log"
     setup --yes --dir "$host" >/dev/null 2>&1
     if grep -q 'compose up' "$host/docker.log"; then fail "--yes alone started the containers"; else ok "--yes alone starts nothing"; fi
@@ -976,6 +976,80 @@ $(grep 'Left out of' "$host/out")"
     else
         fail "Enter at the offer to start did not start the containers: $(tail -n 5 "$host/out")"
     fi
+    # What to do from then on, for someone new to containers.
+    if [ "$(sed -n '/^From now on:$/,/^$/p' "$host/out" | grep -c -x -F -e "      cd $host" -e '      ./maia-setup --check --mail=you@example.com' \
+                -e '      git pull' -e '      docker compose up -d --build')" = 6 ] \
+            && grep -q 'Give the containers a minute or two to start' "$host/out"; then
+        ok "the end says how to check it, after a minute and after every change, and how to upgrade"
+    else
+        fail "the closing text: $(sed -n '/^From now on:$/,$p' "$host/out")"
+    fi
+    setup --yes --no-up --database-in-use --print --dir "$host" >/dev/null 2>&1
+    host=$(new_host closing-web)
+    setup --yes --no-up --database-in-use --dir "$host" MAIA_DIR="$host/opt" COMPOSE_PROFILES=web MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWORD=x \
+        MAIA_AUTH_METHOD=internal MAIA_SMTP_HOST=mail.example.com >"$host/out" 2>&1
+    if grep -q -x -F '      ./maia-setup --check' "$host/out" && ! grep -q -e '--mail=' "$host/out"; then
+        ok "without the mail server here, the check is named without --mail"
+    else
+        fail "the closing text of a web interface alone: $(sed -n '/^From now on:$/,$p' "$host/out")"
+    fi
+
+    # After a start, it offers to wait for the containers and to check them.
+    host=$work/start
+    : >"$host/docker.log"
+    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "nobody" "you@example.com"; } \
+        | CONTAINERS_UP=1 DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    status=$?
+    if [ "$status" = 0 ] && grep -q '^Check this Maia now?' "$host/out" && grep -q "'nobody' is not an e-mail address" "$host/out" \
+            && grep -q '^  maia-web is ready$' "$host/out" && grep -q '^  maia-scan is ready$' "$host/out" \
+            && [ "$(grep -c 'State.Health.Status.* id-maia-scan ' "$host/docker.log")" -ge 2 ] \
+            && [ "$(grep -n '^  maia-scan is ready$' "$host/out" | cut -d: -f1)" -lt "$(grep -n '^==> Three messages to you@example.com' "$host/out" | cut -d: -f1)" ] \
+            && [ "$(grep -n '^==> Three messages to' "$host/out" | cut -d: -f1)" -lt "$(grep -n '^What comes next:' "$host/out" | cut -d: -f1)" ] \
+            && grep -q 'To check that all is well, as just now' "$host/out"; then
+        ok "after the start it waits until every container is ready, checks them with the test messages, and then says what comes next"
+    else
+        fail "the check after the start (status $status): $(sed -n '/^Check this Maia now/,$p' "$host/out" | head -n 60)"
+    fi
+    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n"; } \
+        | CONTAINERS_UP=1 DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
+    if grep -q '^Check this Maia now?' "$host/out" && ! grep -q '^==> ' "$host/out" && grep -q '^What comes next:' "$host/out"; then
+        ok "\"no\" goes straight on to what comes next"
+    else
+        fail "no check wanted: $(sed -n '/^Check this Maia now/,$p' "$host/out" | head -n 20)"
+    fi
+    CONTAINERS_UP=1 setup --yes --up --dir "$host" >"$host/out" 2>&1
+    if grep -q -e '^Check this Maia now?' -e '^==> ' "$host/out"; then fail "--yes --up checks unasked"; else ok "--yes --up neither asks nor waits"; fi
+
+    note "[${shell[*]}] --help"
+    help=$(setup --help 2>&1)
+    status=$?
+    if [ "$status" = 0 ] && [ "$(wc -l <<<"$help")" -le 45 ] && grep -q -F 'import the configuration of an earlier Maia' <<<"$help" \
+            && grep -q -F 'join this host to an existing Maia container' <<<"$help" && grep -q -F -e '--help TOPIC' <<<"$help"; then
+        ok "--help is short, and names --help TOPIC"
+    else
+        fail "--help (status $status, $(wc -l <<<"$help") lines): $help"
+    fi
+    missing=""
+    for topic in $(sed -n '/--help TOPIC$/,$p' <<<"$help" | sed 1d | awk '{ print $1 }'); do
+        setup --help "$topic" >"$work/topic" 2>&1 && [ -s "$work/topic" ] || missing="$missing $topic"
+        setup --help="$topic" 2>&1 | cmp -s - "$work/topic" || missing="$missing --help=$topic"
+    done
+    [ "$(setup --help --join)" = "$(setup --help join)" ] || missing="$missing --help --join"
+    for topic in $(sed -n 's/^= //p' "$root/setup/help.txt"); do
+        [ "$topic" = main ] || grep -q "^  $topic " <<<"$help" || missing="$missing $topic(not listed)"
+    done
+    if [ -z "$missing" ]; then ok "every topic it lists is there, and it lists every one"; else fail "topics:$missing"; fi
+    # Every option that maia-setup takes is explained somewhere.
+    setup --help all >"$work/help-all" 2>&1
+    missing=""
+    for option in $(sed -n '/^while \[ "\$#" -gt 0 \]/,/^done/p' "$root/maia-setup" | grep -o -e '^        --[a-z -|]*)' | grep -o -e '--[a-z-]*' | sort -u); do
+        case "$option" in --non-interactive | --help | --from) continue ;; esac
+        grep -q -e "$option\([^a-z-]\|\$\)" "$work/help-all" || missing="$missing $option"
+    done
+    if [ -z "$missing" ] && ! awk 'length > 79 { exit 1 }' "$work/help-all" ; then missing=" (lines over 79 columns)"; fi
+    if [ -z "$missing" ]; then ok "--help all explains every option, in lines of 79 columns at most"; else fail "--help all:$missing"; fi
+    refused "a topic that it does not have" "no topic 'nope'. It has: settings import join" --help nope
+    refused "--from, as --import was called" "--from is called --import now: ./maia-setup --import DIR" --from "$work"
 
     note "[${shell[*]}] a database in use, looked at before the start (maia-db-check)"
     # The stand-in for Docker prints DB_REPORT for "maia-db-check --report".
@@ -1014,10 +1088,11 @@ $(grep 'Left out of' "$host/out")"
     else
         fail "a database in use with nothing to say: $(calls); $(tail -n 5 "$host/out")"
     fi
-    if grep -q 'If this takes over from a Maia installed before' "$host/out" && grep -q 'stop its maiad and its cron jobs' "$host/out"; then
-        ok "the next steps say how to take over from an earlier installation"
+    if grep -q 'If this replaces an earlier Maia that used this database' "$host/out" && grep -q 'stop its maiad and its cron jobs' "$host/out" \
+            && grep -q '^Examining the database with maia-db-check, from the maia-cron container (read-only)$' "$host/out"; then
+        ok "the next steps say what is left to do when an earlier installation is replaced"
     else
-        fail "no steps for taking over from an earlier installation: $(tail -n 20 "$host/out")"
+        fail "no steps for replacing an earlier installation: $(grep Examining "$host/out"); $(sed -n '/What comes next/,$p' "$host/out" | head -n 20)"
     fi
 
     if DB_REPORT=$old_db dbsetup db-keep --yes --up --database-in-use \
@@ -1615,20 +1690,20 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "MAIA_URL_PATH without the web interface: $(grep '^MAIA_URL_PATH' "$host/opt/.env" 2>&1); $(tail -n 5 "$host/out")"
     fi
 
-    note "[${shell[*]}] --from: an earlier installation's files"
-    # tests/from-earlier-fixture.sh: Maia 1.0.4 from FreeBSD's package, with
+    note "[${shell[*]}] --import: an earlier installation's files"
+    # tests/import-fixture.sh: Maia 1.0.4 from FreeBSD's package, with
     # PostgreSQL elsewhere, IMAP logins, mail stored encrypted, and settings
     # of the site's own among Maia's defaults and the old host's paths.
     old=$work/old-1.0.4
-    [ -d "$old" ] || sh "$root/tests/from-earlier-fixture.sh" "$old" freebsd-1.0.4
+    [ -d "$old" ] || sh "$root/tests/import-fixture.sh" "$old" freebsd-1.0.4
     old_sum=$(cd "$old" && cat maiad.conf maia.conf config.php blowfish.key | cksum)
-    from() { local host=$1; shift; setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --from "$old" "$@"; }
+    from() { local host=$1; shift; setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --import "$old" "$@"; }
     host=$(new_host from)
     if from "$host" COMPOSE_PROFILES=mx,scan,web,cron MAIA_DELIVER_HOST=mail.example.net \
             MAIA_SMTP_HOST=mail.example.net >"$host/out" 2>&1; then
-        ok "maia-setup --from an installation of Maia 1.0.4"
+        ok "maia-setup --import an installation of Maia 1.0.4"
     else
-        fail "maia-setup --from"; tail -n 20 "$host/out"
+        fail "maia-setup --import"; tail -n 20 "$host/out"
     fi
     env=$host/opt/.env
     expect "the database's kind, from maia.conf" "$env" MAIA_DB_TYPE pgsql
@@ -1682,7 +1757,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "config.local.php:"; cat "$web_local"
     fi
-    list=$host/opt/from-earlier-installation.txt
+    list=$host/opt/import-report.txt
     if [ -f "$list" ] && [ "$(stat -c %a "$list")" = 600 ] && grep -q 'line 7 .*\$daemon_user .*the account maiad ran as' "$list" \
             && grep -q 'line 63 .*\$this_site_only .*the new maiad has no such setting' "$list" \
             && grep -q 'maiad ran as vscan' "$list" && grep -q 'Maia 1.0.4' "$list" \
@@ -1700,7 +1775,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
             && grep -q 'mail it stored encrypted: its key is in' "$host/out"; then
         ok "the list is shown at the end, and the next steps say the key is in place"
     else
-        fail "what --from shows:"; tail -n 40 "$host/out"
+        fail "what --import shows:"; tail -n 40 "$host/out"
     fi
     if [ "$(cd "$old" && cat maiad.conf maia.conf config.php blowfish.key | cksum)" = "$old_sum" ]; then
         ok "the old files are not changed"
@@ -1720,15 +1795,22 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         expect "the command line's database server, not the old files'" "$host/opt/.env" MAIA_DB_HOST db2.example.net
         expect "the old files' process count, not the current .env's" "$host/opt/.env" MAIA_SCAN_PROCESSES 6
         if [ "$(cat "$host/opt/scan/maiad.local.conf")" = '$sa_timeout = 30;' ] \
-                && grep -q '^\$MAXFILES = 3000;' "$host/opt/scan/maiad.local.conf.from-earlier" \
-                && grep -q 'maiad.local.conf.from-earlier (beside your own file' "$host/out" \
+                && grep -q '^\$MAXFILES = 3000;' "$host/opt/scan/maiad.local.conf.imported" \
+                && grep -q 'maiad.local.conf.imported (beside your own file' "$host/out" \
                 && grep -q 'MAIA_DB_HOST=sql1.example.net (maia.conf \$dsn): the command line gives MAIA_DB_HOST' "$host/out"; then
             ok "a maiad.local.conf with settings in it stays as it is; the old settings go beside it, and the list says so"
         else
             fail "your own file with settings:"; ls -l "$host/opt/scan"; tail -n 30 "$host/out"
         fi
+        cp "$host/opt/.env" "$host/before"
+        from "$host" MAIA_DB_HOST=db2.example.net >"$host/out" 2>&1
+        if cmp -s "$host/before" "$host/opt/.env" && [ "$(grep -c '^# From the earlier installation (maia-setup --import)' "$host/opt/.env")" = 1 ]; then
+            ok "importing the same once more changes nothing in .env"
+        else
+            fail "imported twice: $(diff "$host/before" "$host/opt/.env")"
+        fi
     else
-        fail "--from on a host set up before"; tail -n 20 "$host/out"
+        fail "--import on a host set up before"; tail -n 20 "$host/out"
     fi
 
     # Maia's own database: the old one's settings are not taken.
@@ -1740,16 +1822,16 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
             && grep -q "this host runs Maia's own database" "$host/out"; then
         ok "with Maia's own database on this host, the old database's settings are not taken, and the list says why"
     else
-        fail "--from with Maia's own database:"; grep '^MAIA_DB' "$host/opt/.env"; tail -n 30 "$host/out"
+        fail "--import with Maia's own database:"; grep '^MAIA_DB' "$host/opt/.env"; tail -n 30 "$host/out"
     fi
 
     # Maia 1.05 on Linux, taken over by a host with the web interface and the
     # scripts: the database was on the old host itself, the filter's
     # settings are for another host.
     old5=$work/old-1.05
-    [ -d "$old5" ] || sh "$root/tests/from-earlier-fixture.sh" "$old5" linux-1.05
+    [ -d "$old5" ] || sh "$root/tests/import-fixture.sh" "$old5" linux-1.05
     host=$(new_host from-1.05)
-    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --from "$old5" COMPOSE_PROFILES=web,cron \
+    if setup --yes --no-up --dir "$host" MAIA_DIR="$host/opt" --import "$old5" COMPOSE_PROFILES=web,cron \
             MAIA_DB_HOST=db.example.com MAIA_BASE_URL=https://maia.example.com/maia MAIA_SMTP_HOST=mail.example.com \
             MAIA_ADMIN_EMAIL=postmaster@example.com MAIA_INTERNAL_ADDRESS=10.0.0.2 >"$host/out" 2>&1; then
         expect "the database's kind, from the PDO string's file" "$host/opt/.env" MAIA_DB_TYPE mysql
@@ -1758,25 +1840,25 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         if grep -q 'MAIA_DB_HOST=localhost (maia.conf \$dsn): the old host itself' "$host/out" \
                 && grep -q "TZ=America/Los_Angeles (config.php date_default_timezone_set()): the example in Maia's config.php.dist" "$host/out" \
                 && grep -q '^\$bayes_min_spam_num = 100;' "$host/opt/web/config.local.php" \
-                && [ ! -e "$host/opt/scan" ] && grep -q 'For a host that runs the mail filter (maiad.local.conf): run maia-setup --from there too' "$host/out" \
+                && [ ! -e "$host/opt/scan" ] && grep -q 'For a host that runs the mail filter (maiad.local.conf): run maia-setup --import there too' "$host/out" \
                 && grep -q 'from maiad.conf: \$sa_mail_body_size_limit (line 12), \$sa_tag_level_deflt (line 14)' "$host/out"; then
             ok "an old database on localhost and the template's time zone are not taken; the filter's settings are listed for its own host"
         else
-            fail "--from Maia 1.05:"; tail -n 40 "$host/out"
+            fail "--import Maia 1.05:"; tail -n 40 "$host/out"
         fi
     else
-        fail "--from Maia 1.05"; tail -n 20 "$host/out"
+        fail "--import Maia 1.05"; tail -n 20 "$host/out"
     fi
 
     # Files that disagree: config.php decides how people log in, maia.conf the
     # database; the list says which file's value was taken.
     mix=$work/old-mix
     if [ ! -d "$mix" ]; then
-        sh "$root/tests/from-earlier-fixture.sh" "$mix" freebsd-1.0.4
+        sh "$root/tests/import-fixture.sh" "$mix" freebsd-1.0.4
         sed -i -e 's/\$auth_method = "imap";/$auth_method = "internal";/' -e 's/tcp(sql1\.example\.net:5432)/tcp(db2.example.net:5432)/' "$mix/config.php"
     fi
     host=$(new_host from-mix)
-    if setup --yes --print --dir "$host" MAIA_DIR="$host/opt" --from "$mix" COMPOSE_PROFILES=mx,scan,web,cron \
+    if setup --yes --print --dir "$host" MAIA_DIR="$host/opt" --import "$mix" COMPOSE_PROFILES=mx,scan,web,cron \
             MAIA_DELIVER_HOST=mail.example.net MAIA_SMTP_HOST=mail.example.net >"$host/out" 2>"$host/err" \
             && grep -q '^MAIA_AUTH_METHOD=internal$' "$host/out" && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$host/out" \
             && grep -q 'MAIA_AUTH_METHOD: maia.conf \$auth_method says imap; config.php \$auth_method was taken' "$host/err" \
@@ -1794,13 +1876,13 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
             && grep -q '^Taken as answers' "$host/err" && [ ! -e "$host/opt" ] && [ ! -e "$host/.env" ]; then
         ok "--print shows the .env, your own files' new settings and the list, and writes nothing"
     else
-        fail "--from with --print:"; cat "$host/out" "$host/err" | tail -n 30
+        fail "--import with --print:"; cat "$host/out" "$host/err" | tail -n 30
     fi
 
-    refused "--from a folder that does not exist" "there is no folder" --yes --dir "$(new_host from-none)" --from "$work/no-such-folder"
+    refused "--import a folder that does not exist" "there is no folder" --yes --dir "$(new_host from-none)" --import "$work/no-such-folder"
     mkdir -p "$work/from-empty"
-    refused "--from a folder without Maia's files" "has none of maiad.conf, amavisd.conf, maia.conf or config.php" \
-        --yes --dir "$(new_host from-empty)" --from "$work/from-empty"
+    refused "--import a folder without Maia's files" "has none of maiad.conf, amavisd.conf, maia.conf or config.php" \
+        --yes --dir "$(new_host from-empty)" --import "$work/from-empty"
 
     note "[${shell[*]}] --share and --join: hosts that share their settings"
     # What the stand-in for maia-share hands a host that joins (SHARE_FIXTURE):
@@ -1873,7 +1955,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "how it was fetched: $(cat "$host/log")"
     fi
     if grep -q 'For this host to work with the others (192.0.2.2)' "$host/out" && grep -q 'an MX record for mx2.example.net' "$host/out" \
-            && ! grep -q 'If this takes over from a Maia installed before' "$host/out" \
+            && ! grep -q 'If this replaces an earlier Maia' "$host/out" \
             && grep -q 'of the other hosts (cron1.example.net), those whose filter' <<<"$(tr -s ' \n' '  ' <"$host/out")"; then
         ok "the next steps say what the other hosts need of this one, by name"
     else
@@ -1923,7 +2005,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "--join with nothing shared: $(tail -n 4 <<<"$out")"
     fi
-    refused "--join and --from together" "two different ways" --yes --dir "$(new_host join-from)" --join --from "$work"
+    refused "--join and --import together" "two different ways" --yes --dir "$(new_host join-from)" --join --import "$work"
     # As plain text: the first question's third answer, and the passphrase
     # asked again after a wrong one.
     host=$(new_host join-plain)
@@ -1981,17 +2063,17 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     else
         fail "joining from a file as plain text:"; tail -n 30 "$host/out"
     fi
-    # Taking over: the first question's second answer asks for the old files.
-    host=$(new_host takeover-plain)
+    # The first question's second answer, an earlier Maia, asks for its files.
+    host=$(new_host import-plain)
     old=$work/old-1.0.4
-    [ -d "$old" ] || sh "$root/tests/from-earlier-fixture.sh" "$old" freebsd-1.0.4
+    [ -d "$old" ] || sh "$root/tests/import-fixture.sh" "$old" freebsd-1.0.4
     if printf '%s\n' 2 "$work/no-such-folder" "$old" "" | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; [ -n "$(cat "$host/out")" ] \
             && grep -q "The earlier installation's files" "$host/out" && grep -q 'There is no folder' "$host/out" \
             && grep -q "Read from $old" "$host/out" && grep -q 'Everything but the database' "$host/out" \
             && ! grep -q 'Everything, on this one host' "$host/out"; then
-        ok "as plain text: taking over asks for the earlier installation's files, reads them, and offers all but the database"
+        ok "as plain text: importing an earlier Maia asks for its files, reads them, and offers all but the database"
     else
-        fail "taking over as plain text:"; head -n 40 "$host/out"
+        fail "importing as plain text:"; head -n 40 "$host/out"
     fi
     # --sync, on the host that joined: what changed since, shown, then taken.
     host=$work/join
@@ -2336,7 +2418,7 @@ done
 
 # The reader of an earlier installation's files is awk: it has to read the
 # same under every awk maia-setup may meet. The one-true-awk is FreeBSD's.
-note "setup/from-earlier.awk, under every awk on this machine"
+note "setup/import.awk, under every awk on this machine"
 awks=()
 for candidate in gawk mawk "busybox awk" original-awk nawk; do
     read -r -a a <<<"$candidate"
@@ -2345,14 +2427,14 @@ for candidate in gawk mawk "busybox awk" original-awk nawk; do
     awks+=("$candidate")
 done
 for kind in freebsd-1.0.4 linux-1.05 syntax; do
-    sh "$root/tests/from-earlier-fixture.sh" "$work/awk-$kind" "$kind"
+    sh "$root/tests/import-fixture.sh" "$work/awk-$kind" "$kind"
     first=""
     for candidate in "${awks[@]}"; do
         read -r -a a <<<"$candidate"
         out=$work/awk-out-$kind-${a[0]}-${a[1]:-}
         mkdir -p "$out"
         # shellcheck disable=SC2046 # the files there: fixed names, without spaces
-        (cd "$work/awk-$kind" && LC_ALL=C "${a[@]}" -f "$root/setup/from-earlier.awk" -v out="$out" \
+        (cd "$work/awk-$kind" && LC_ALL=C "${a[@]}" -f "$root/setup/import.awk" -v out="$out" \
             -v defaults="$root/setup/maia-defaults.txt" $(ls maia.conf maiad.conf config.php 2>/dev/null)) >"$out.err" 2>&1
         if [ -s "$out.err" ]; then
             fail "$candidate, $kind: $(head -n 3 "$out.err" | tr '\n' '|')"

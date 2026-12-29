@@ -5,166 +5,11 @@
 # runs here and the few things that follow from it, writes .env, creates the
 # folder for your own files, and offers to start the containers.
 #
-# .env is kept with your own files, in /opt/maia, and .env beside compose.yaml,
-# where Docker Compose looks for it, is a link to it. A new checkout on a host
-# that was set up before finds the file there and offers your answers again.
-# An .env that is a plain file beside compose.yaml stays one unless you say
-# otherwise.
+# What it can do, and its options, are in setup/help.txt: ./maia-setup --help
+# prints them, and ./maia-setup --help TOPIC the details.
 #
-#   ./maia-setup                       ask, with menus: bsddialog on FreeBSD,
-#                                      whiptail on Linux when installed
-#   ./maia-setup --plain               ask as plain text
-#   ./maia-setup --yes NAME=value ...  ask nothing; answers on the command line
-#   ./maia-setup --check               look over the Maia on this host: what is
-#                                      right, what is not, and what helps
-#   ./maia-setup --check --mail=you@example.com
-#                                      and send that address a clean message, a
-#                                      sample of spam and one of a virus
-#
-# Every answer is a setting from .env.example and can be given as NAME=value;
-# a question whose answer is given is not asked. When .env exists already, it
-# supplies the defaults, settings you added to it yourself are kept, and the
-# old file stays beside the new one as a backup. The file holds the database
-# password: it is written for its owner only, and one that other accounts on
-# this host could read is closed, with a line saying so.
-#
-# --from DIR takes over from an earlier Maia installation, 1.0.4 or later:
-# DIR holds copies of its maiad.conf (amavisd.conf in Maia 1.0), maia.conf
-# and config.php, and the key of mail stored encrypted, if there is one.
-# They are read as text, never run (setup/from-earlier.awk). What they say
-# becomes the answers offered, ahead of the current .env; the command line
-# still comes first. Settings of the old files that these images have in
-# .env without asking are added to it. Settings the site changed from Maia's
-# own, for the parts that run here, go to your own files: scan/maiad.local.conf,
-# cron/maia.local.conf and web/config.local.php in MAIA_DIR, unless the file
-# already has settings of yours (then beside it, as .from-earlier). What was
-# taken, and what was left out and why, is shown at the end and kept in
-# MAIA_DIR/from-earlier-installation.txt.
-#
-# On a host with no Maia yet, it first asks how this one begins: a new Maia;
-# taking over from an earlier Maia (before 1.0.6) by connecting to its
-# database, with --from's files if you have them; or joining a Maia of these
-# containers that already works.
-#
-# Joining (--join) takes the settings and files that Maia's hosts share from
-# its database: the host that runs maia-cron publishes them there, encrypted
-# under a passphrase, once maia-setup --share has switched that on. Setup
-# asks which parts run here (never the maintenance scripts: one host runs
-# them), the database, and the passphrase; it fetches what is shared (with
-# maia-share, in the image of the filter, or of maia-cron) and offers it as
-# the answers. The files go into your own folder for the parts that run
-# here, and the passphrase is kept, for root only, in
-# MAIA_DIR/keys/maia-share.conf. The other hosts' addresses, from the list
-# of hosts that comes with it, are offered as MAIA_TRUSTED_HOSTS, and this
-# host goes into that list. --join --from-file FILE takes them from a file
-# that maia-setup --share --to FILE wrote, instead of the database.
-#
-# --share, on the host that runs maia-cron, switches sharing on: it asks for
-# a passphrase (one is made up unless you give your own), keeps it in
-# MAIA_DIR/keys/maia-share.conf, adds compose.share.yaml to COMPOSE_FILE, and
-# publishes; from then on maia-cron publishes what changed at its start and
-# each night. Where Maia's database runs on this host too, it asks for this
-# host's address for the others and publishes the database's port (3306)
-# there (compose.multihost.yaml), starting the containers again. Run again,
-# it sets a new passphrase. It ends with the list of hosts.
-#
-# --share --to FILE writes the same, sealed under the same passphrase, to
-# FILE instead, and changes nothing else: for a host that joins without the
-# database. Where sharing through the database is off, the passphrase is
-# not kept (one is made up unless you give your own).
-#
-# --sync, on a host that joined, fetches what is shared again and shows how
-# it differs from this host's settings and files; you take all of it, choose
-# one by one, or change nothing (--yes takes all of it; --print only shows).
-# What it replaces is kept in MAIA_DIR/backups/sync-DATE first, and the
-# containers concerned start again. A passphrase that no longer opens it is
-# asked for anew (--passphrase-file FILE). --sync --from-file FILE takes a
-# newer file of maia-setup --share --to instead.
-#
-# --check looks over the Maia on this host and changes nothing: .env, your
-# files in MAIA_DIR, the containers and their images, the database, the mail
-# server's settings and the way mail takes, the filter's settings and your
-# SpamAssassin files, the maintenance jobs, the web interface, and the room on
-# the disks. It says what is right, what is not, and what helps, and ends with
-# 0 when all is well, 1 with a warning, 2 with a problem, and 3 when there was
-# nothing to check (setup/check.sh). With --mail=ADDRESS, one of a domain that
-# Maia filters, three messages go through the mail server on this host, and it
-# says what became of each: a clean one, which arrives there, and the samples
-# of spam (GTUBE) and of a virus (EICAR), which belong in the quarantine.
-#
-# Run as root, it also offers to prepare the host, if that is not done yet:
-# on Linux Docker with its Compose plugin (linux/host-setup.sh), on FreeBSD
-# Podman (freebsd/host-setup.sh). It offers to do it, after .env is written;
-# to print the commands for this host and change nothing; or to skip it. On
-# FreeBSD, when pf runs or ipfw is loaded, printing the commands is offered
-# first. --yes alone never changes the host.
-#
-# With the database on another server, it asks whether Maia already uses
-# that database, as when an existing Maia moves into these containers or a
-# host is added to one. The answer changes what it says comes next: setting
-# up a new database and its administrator, or logging in as before. With
-# --yes, the database is taken to be in use, unless --database-new.
-#
-# A database Maia uses already is looked at before the containers start, on
-# a host that runs the filter or the maintenance scripts: once the images are
-# built, maia-db-check (in maia-cron, or else maia-scan) says whether its
-# layout is the current one, and which names SpamAssassin's Bayes data and
-# sender reputation are filed under there. It may then offer to upgrade the
-# layout, and either to use the names the data has (MAIA_BAYES_USER,
-# MAIA_TXREP_USER in .env) or to move the data to the name "maia"; a change
-# to the database comes after a backup of it, in MAIA_DIR/backups. These are
-# the only questions that come after something is done. --yes changes nothing
-# in the database unless --db-layout, --db-names or --db-accounts says so.
-#
-# Where the accounts are named by the part before the @ of their address, as an
-# older Maia did, it offers to name them by the full address, and to have logins
-# go by it (MAIA_ADDRESS_REWRITING_TYPE=4). It says first how many there are, who
-# logs in with another name afterwards, and which cannot be renamed. The old
-# names are kept in the database: maia-db-check --restore-accounts goes back.
-#
-# Options:
-#   --plain          plain text questions, no menus
-#   --yes            no questions: command line, current .env and defaults decide
-#   --up             build and start the containers afterwards without asking
-#   --no-up          do not offer to build and start them
-#   --host-setup     as root: prepare the host without asking
-#   --no-host-setup  do not offer to prepare the host, nor look at it
-#   MAIA_FREEBSD_RELEASE=15.1
-#                    on FreeBSD: the release the images are of, when not the
-#                    host's own (it is never newer than the host's)
-#   --database-in-use, --database-new
-#                    with the database on another server: whether Maia
-#                    already uses it, without asking
-#   --db-layout keep|upgrade
-#                    a database in use with an older layout: leave it, or
-#                    back it up and upgrade it, without asking (--yes: keep)
-#   --db-names keep|migrate
-#                    SpamAssassin's data in it under names other than these
-#                    containers': use those names, or back it up and move the
-#                    data to "maia", without asking (--yes: keep)
-#   --db-accounts keep|rename
-#                    accounts in it named by the part before the @: leave them,
-#                    or name them by their full address, without asking
-#                    (--yes: keep)
-#   --db-own-backup  where no backup can be made from here, go on with those
-#                    changes: you have one of your own
-#   --no-db-check    do not look at a database in use before starting
-#   --from DIR       an earlier installation's files (see above)
-#   --check          look over the Maia on this host (see above)
-#   --mail=ADDRESS   with --check: send that address the three messages
-#   --join           join a Maia of these containers that already works
-#   --share          on the host that runs maia-cron: share its settings with
-#                    the hosts that join (see above)
-#   --sync           on a host that joined: take what changed (see above)
-#   --to FILE        with --share: write what is shared to FILE instead
-#   --from-file FILE with --join or --sync: take what is shared from FILE
-#   --passphrase-file FILE
-#                    with --join, --share or --sync: the passphrase, from FILE,
-#                    without asking
-#   --print          show the .env that would be written, and write nothing
-#   --dir DIR        where compose.yaml is (default: beside this script)
-#
-# Nothing on this host is changed before the last question is answered.
+# Beside it in setup/: check.sh, for --check; import.awk and maia-defaults.txt,
+# for --import.
 set -u
 
 # FreeBSD runs Maia's images under Podman, through its Docker Compose API
@@ -296,6 +141,16 @@ ok_email() {
     problem="'$1' is not an e-mail address such as postmaster@example.com."
     return 1
 }
+# An address to send test messages to (--check --mail): it goes to a command.
+ok_test_address() {
+    case "$1" in
+        -* | *[!A-Za-z0-9._%+=@-]* | *@*@* | @* | *@ | *@.* | *@*..*) ;;
+        *@*.*) return 0 ;;
+    esac
+    problem="'$1' is not an e-mail address."
+    return 1
+}
+ok_test_address_or_empty() { [ -z "$1" ] || ok_test_address "$1"; }
 ok_url() {
     need "$1" || return 1
     case "$1" in
@@ -405,8 +260,8 @@ ok_tz() {
     fi
 }
 # Parts this host may not have, and why: set for a host that joins (no
-# database of its own, no maintenance scripts) or takes over from an earlier
-# Maia (its database).
+# database of its own, no maintenance scripts) or goes on with an earlier
+# Maia's database.
 parts_barred="" parts_barred_why=""
 # own_files: the Compose files of yours that are in use, by their paths: what
 # COMPOSE_FILE names besides those of this repository, and compose.override.yaml.
@@ -862,10 +717,25 @@ settle() {
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
 want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_own_backup=0 want_db_check=1
-from_dir="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
+import_dir="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
 cli_names=""
+# show_help [TOPIC]: a part of setup/help.txt.
+show_help() {
+    _help=$self_dir/setup/help.txt
+    [ -f "$_help" ] || die "--help: there is no $_help"
+    # --help --join means the same as --help join.
+    _topic=${1:-main}
+    _topic=${_topic#--}
+    case "$_topic" in
+        all) awk '/^#/ && !on { next } /^= / { if (on) printf "\n%s\n\n", "-----"; on = 1; next } { print }' "$_help" ;;
+        *)
+            grep -q -x -F -e "= $_topic" "$_help" \
+                || die "--help has no topic '$1'. It has: $(sed -n 's/^= //p' "$_help" | grep -v -x main | tr '\n' ' ')all"
+            awk -v topic="= $_topic" '/^= / { on = ($0 == topic); next } on' "$_help" ;;
+    esac
+}
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --plain) want_plain=1 ;;
@@ -894,11 +764,12 @@ while [ "$#" -gt 0 ]; do
         --db-own-backup) want_db_own_backup=1 ;;
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
-        --from)
-            [ "$#" -ge 2 ] || die "--from needs the folder with the earlier installation's files"
-            from_dir=$2
+        --import)
+            [ "$#" -ge 2 ] || die "--import needs the folder with the earlier installation's files"
+            import_dir=$2
             shift ;;
-        --from=*) from_dir=${1#--from=} ;;
+        --import=*) import_dir=${1#--import=} ;;
+        --from | --from=*) die "--from is called --import now: ./maia-setup --import DIR" ;;
         --check) want_check=1 want_yes=1 want_host=no ;;
         --mail)
             [ "$#" -ge 2 ] || die "--mail needs an address"
@@ -928,9 +799,8 @@ while [ "$#" -gt 0 ]; do
             dir=$2
             shift ;;
         --dir=*) dir=${1#--dir=} ;;
-        -h | --help)
-            sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'
-            exit 0 ;;
+        -h | --help) show_help "${2:-}"; exit 0 ;;
+        --help=*) show_help "${1#--help=}"; exit 0 ;;
         [A-Za-z_]*=*)
             _name=${1%%=*}
             case "$_name" in
@@ -946,28 +816,24 @@ done
 [ -d "$dir" ] || die "there is no folder $dir"
 dir=$(cd "$dir" && pwd)
 [ -f "$dir/compose.yaml" ] || die "there is no compose.yaml in $dir; run maia-setup from the folder that has it, or name the folder with --dir"
-if [ -n "$from_dir" ]; then
-    [ -d "$from_dir" ] || die "--from: there is no folder $from_dir"
-    from_dir=$(cd "$from_dir" && pwd)
+if [ -n "$import_dir" ]; then
+    [ -d "$import_dir" ] || die "--import: there is no folder $import_dir"
+    import_dir=$(cd "$import_dir" && pwd)
 fi
-[ "$want_join" = 1 ] && [ -n "$from_dir" ] && die "--join and --from go two different ways: joining takes its settings from the hosts that share them, --from from an earlier installation's files"
+[ "$want_join" = 1 ] && [ -n "$import_dir" ] && die "--join and --import go two different ways: joining takes its settings from the hosts that share them, --import from an earlier installation's files"
 if [ "$want_share" = 1 ]; then
-    [ "$want_join" = 1 ] || [ -n "$from_dir" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
+    [ "$want_join" = 1 ] || [ -n "$import_dir" ] && die "--share does only that: run it by itself, on the host that runs maia-cron"
     [ "$want_print" = 1 ] && die "--share writes the passphrase and publishes; it has no --print"
 fi
 if [ "$want_check" = 1 ]; then
-    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$from_dir$cli_names" ] || die "--check does only that: run it by itself, or with --mail or --dir"
+    [ "$want_join$want_share$want_sync$want_print" = 0000 ] && [ -z "$import_dir$cli_names" ] || die "--check does only that: run it by itself, or with --mail or --dir"
 fi
 if [ -n "$check_mail" ]; then
     [ "$want_check" = 1 ] || die "--mail goes with --check"
-    case "$check_mail" in
-        -* | *[!A-Za-z0-9._%+=@-]* | *@*@* | @* | *@ | *@.* | *@*..*) die "--mail: '$check_mail' is no address" ;;
-        *@*.*) ;;
-        *) die "--mail: '$check_mail' is no address" ;;
-    esac
+    ok_test_address "$check_mail" || die "--mail: '$check_mail' is no address"
 fi
 if [ "$want_sync" = 1 ]; then
-    [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$from_dir" ] && die "--sync does only that: run it by itself, on a host that joined"
+    [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$import_dir" ] && die "--sync does only that: run it by itself, on a host that joined"
 fi
 if [ -n "$share_to" ]; then
     [ "$want_share" = 1 ] || die "--to goes with --share: ./maia-setup --share --to FILE, on the host that runs maia-cron"
@@ -1418,10 +1284,10 @@ env_set() {
             END { if (!done) print line }' "$1" >"$1.new.$$"
     ) && mv -f "$1.new.$$" "$1"
 }
-# The temporary folders of --from and --join, gone at the end.
+# The temporary folders of --import and --join, gone at the end.
 join_out=""
 cleanup_all() {
-    if [ -n "${from_out:-}" ] && [ -d "$from_out" ]; then rm -rf "$from_out"; fi
+    if [ -n "${import_out:-}" ] && [ -d "$import_out" ]; then rm -rf "$import_out"; fi
     if [ -n "$join_out" ] && [ -d "$join_out" ]; then rm -rf "$join_out"; fi
     if [ -n "${join_in:-}" ] && [ -d "$join_in" ]; then rm -rf "$join_in"; fi
     if [ -n "${export_out:-}" ] && [ -d "$export_out" ]; then rm -rf "$export_out"; fi
@@ -1910,7 +1776,7 @@ In a firewall, let only your server subnets reach $_addr on $_ports_list. Docker
     [ "$_made" = 1 ] && _say_pass="the passphrase
       $_pass"
     [ "$_new_pass" = 0 ] && _say_pass="the passphrase in $share_conf"
-    _text="To add a host: on it, run ./maia-setup and choose \"Join a Maia of these containers that already works\" (or ./maia-setup --join). It asks for
+    _text="To add a host: on it, run ./maia-setup and choose \"Join this host to an existing Maia container deployment\" (or ./maia-setup --join). It asks for
   - the database: $_kind, at $_db; database ${_name:-maia}, account ${_user:-maia}, and that account's password (MAIA_DB_PASSWORD in this host's .env);
   - $_say_pass
 
@@ -2245,30 +2111,30 @@ $(cat "$_diff.settings")" yes; then
 # --------------------------------------------------------------------------
 # How this host begins
 # --------------------------------------------------------------------------
-# On a host with no Maia yet: a new one, taking over from an earlier Maia by
-# its database (with --from's files, if there are any), or joining a Maia of
-# these containers. --join chooses without asking; --from, --database-new,
+# On a host with no Maia yet: a new one; one that goes on with an earlier Maia's
+# database (and the settings of its files, --import, if there are any); or one
+# more for an existing deployment of these containers. --join chooses without asking; --import, --database-new,
 # --database-in-use, COMPOSE_PROFILES on the command line and --yes go on as
 # they always have.
 begin=""
 if [ "$want_join" = 1 ]; then
     begin="join"
-elif [ "$state" = new ] && [ -z "$from_dir" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
-    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can take over from an earlier Maia, using its database; or it can join a Maia of these containers that already works, as one more mail server, filter or web interface, with the settings that Maia shares, from its database or a file (maia-setup --share there)." new \
+elif [ "$state" = new ] && [ -z "$import_dir" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
+    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can import the settings of an earlier Maia and go on with its database, while the old host is left as it is; or it can join an existing Maia container deployment, as one more mail server, filter or web interface, with the settings that are shared there (maia-setup --share), from the database or a file." new \
         new "A new Maia" \
-        takeover "Take over from an earlier Maia (before 1.0.6), using its database" \
-        join "Join a Maia of these containers that already works") || leave
+        import "Import an earlier Maia (before 1.0.6) and use its database" \
+        join "Join this host to an existing Maia container deployment") || leave
 fi
 case "$begin" in
     new) [ "$want_db" = ask ] && want_db=new ;;
-    takeover)
+    import)
         [ "$want_db" = ask ] && want_db=in-use
-        if [ -z "$from_dir" ] && [ "$mode" != none ]; then
+        if [ -z "$import_dir" ] && [ "$mode" != none ]; then
             while :; do
                 _from=$(ui_input "The earlier installation's files" "If you have copies of the earlier installation's maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php, name the folder they are in: the questions then start from what they say, and the settings that site changed go into your own files. Leave it empty to answer the questions yourself." "" optional) || leave
                 [ -z "$_from" ] && break
                 if [ -d "$_from" ]; then
-                    from_dir=$(cd "$_from" && pwd)
+                    import_dir=$(cd "$_from" && pwd)
                     break
                 fi
                 ui_note "That folder cannot be used" "There is no folder $_from."
@@ -2283,46 +2149,46 @@ case "$begin" in
 esac
 
 # --------------------------------------------------------------------------
-# An earlier installation's files (--from)
+# An earlier installation's files (--import)
 # --------------------------------------------------------------------------
-# setup/from-earlier.awk reads them into a folder of its own, from_out: the
+# setup/import.awk reads them into a folder of its own, import_out: the
 # answers they give, the .env lines of yours they add, the settings for your
 # own files, and what it left out. The answers are offered once the parts
-# on this host are known (from_apply); the files are written with .env.
-from_out=""
-from_names=""
-from_cleanup() { if [ -n "$from_out" ] && [ -d "$from_out" ]; then rm -rf "$from_out"; fi; }
+# on this host are known (import_apply); the files are written with .env.
+import_out=""
+import_names=""
+import_cleanup() { if [ -n "$import_out" ] && [ -d "$import_out" ]; then rm -rf "$import_out"; fi; }
 # fget NAME, fwhere NAME: an answer from the old files, and where it was.
 fget() { eval "printf '%s' \"\${f_$1-}\""; }
 fwhere() { eval "printf '%s' \"\${fw_$1-}\""; }
-# from_note NAME VALUE WHERE WHY: a value of the old files that was not taken.
-from_note() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$from_out/keep"; }
-# from_has_settings FILE: whether FILE sets anything, beyond comments.
-from_has_settings() {
+# import_note NAME VALUE WHERE WHY: a value of the old files that was not taken.
+import_note() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$import_out/keep"; }
+# import_has_settings FILE: whether FILE sets anything, beyond comments.
+import_has_settings() {
     grep -v -E '^[[:space:]]*($|#|//|/?\*|<\?php|\?>)' "$1" 2>/dev/null | grep -q .
 }
 
-from_read() {
+import_read() {
     _files=""
     for _f in maia.conf maiad.conf amavisd.conf config.php; do
         # Maia 1.0 called maiad.conf amavisd.conf; one of them is enough.
-        [ "$_f" = amavisd.conf ] && [ -f "$from_dir/maiad.conf" ] && continue
-        [ -f "$from_dir/$_f" ] && _files="$_files $_f"
+        [ "$_f" = amavisd.conf ] && [ -f "$import_dir/maiad.conf" ] && continue
+        [ -f "$import_dir/$_f" ] && _files="$_files $_f"
     done
-    [ -n "$_files" ] || die "--from: $from_dir has none of maiad.conf, amavisd.conf, maia.conf or config.php"
+    [ -n "$_files" ] || die "--import: $import_dir has none of maiad.conf, amavisd.conf, maia.conf or config.php"
     for _f in $_files; do
-        [ -r "$from_dir/$_f" ] || die "--from: $from_dir/$_f cannot be read"
+        [ -r "$import_dir/$_f" ] || die "--import: $import_dir/$_f cannot be read"
     done
-    [ -f "$self_dir/setup/from-earlier.awk" ] || die "--from: $self_dir/setup/from-earlier.awk is missing from this checkout"
-    from_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-from.XXXXXX") || die "could not make a temporary folder"
+    [ -f "$self_dir/setup/import.awk" ] || die "--import: $self_dir/setup/import.awk is missing from this checkout"
+    import_out=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-from.XXXXXX") || die "could not make a temporary folder"
     trap cleanup_all EXIT
     trap 'exit 1' HUP INT TERM
     # shellcheck disable=SC2086 # the file names: fixed ones, without spaces
-    ( cd "$from_dir" && LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v out="$from_out" \
+    ( cd "$import_dir" && LC_ALL=C awk -f "$self_dir/setup/import.awk" -v out="$import_out" \
         -v defaults="$self_dir/setup/maia-defaults.txt" $_files ) \
-        || die "--from: the files in $from_dir could not be read"
+        || die "--import: the files in $import_dir could not be read"
     for _kind in answers extras; do
-        [ -f "$from_out/$_kind" ] || continue
+        [ -f "$import_out/$_kind" ] || continue
         # NAME<TAB>value<TAB>where
         while IFS= read -r _line || [ -n "$_line" ]; do
             _name=${_line%%"$tab"*}
@@ -2331,42 +2197,42 @@ from_read() {
             _where=${_rest##*"$tab"}
             eval "f_$_name=\$_value"
             eval "fw_$_name=\$_where"
-            from_names="$from_names $_name"
-        done <"$from_out/$_kind"
+            import_names="$import_names $_name"
+        done <"$import_out/$_kind"
     done
     # The encryption key: MAIA_KEY_FILE, when the key is in the folder too.
-    from_key=$(sed -n "s/^key_file$tab//p" "$from_out/facts" 2>/dev/null | head -n 1)
-    from_key_name=""
-    if [ -n "$from_key" ]; then
-        from_key_name=${from_key##*/}
-        if [ -f "$from_dir/$from_key_name" ]; then
+    import_key=$(sed -n "s/^key_file$tab//p" "$import_out/facts" 2>/dev/null | head -n 1)
+    import_key_name=""
+    if [ -n "$import_key" ]; then
+        import_key_name=${import_key##*/}
+        if [ -f "$import_dir/$import_key_name" ]; then
             # shellcheck disable=SC2034 # read through fget and fwhere
-            f_MAIA_KEY_FILE=/etc/maia/keys/$from_key_name
+            f_MAIA_KEY_FILE=/etc/maia/keys/$import_key_name
             # shellcheck disable=SC2034
-            fw_MAIA_KEY_FILE="$(sed -n "s/^key_where$tab//p" "$from_out/facts" | head -n 1), and $from_key_name in that folder"
-            from_names="$from_names MAIA_KEY_FILE"
+            fw_MAIA_KEY_FILE="$(sed -n "s/^key_where$tab//p" "$import_out/facts" | head -n 1), and $import_key_name in that folder"
+            import_names="$import_names MAIA_KEY_FILE"
         fi
     fi
-    _version=$(sed -n "s/^version${tab}[^${tab}]*${tab}//p" "$from_out/facts" 2>/dev/null | head -n 1)
+    _version=$(sed -n "s/^version${tab}[^${tab}]*${tab}//p" "$import_out/facts" 2>/dev/null | head -n 1)
     _read=$(printf '%s' "$_files" | sed -e 's/^ //' -e 's/ /, /g')
     _count=0
-    for _name in $from_names; do _count=$((_count + 1)); done
+    for _name in $import_names; do _count=$((_count + 1)); done
     _carried=0
-    [ -f "$from_out/carried" ] && _carried=$(wc -l <"$from_out/carried" | tr -d ' ')
+    [ -f "$import_out/carried" ] && _carried=$(wc -l <"$import_out/carried" | tr -d ' ')
     if [ "$mode" != none ]; then
-        ui_note "An earlier installation" "Read from $from_dir: $_read${_version:+ (Maia $_version)}.
+        ui_note "An earlier installation" "Read from $import_dir: $_read${_version:+ (Maia $_version)}.
 
 The questions start from what these files say: $_count settings, the database among them where they name one. The $_carried settings the site changed from Maia's own go into your own files, for the parts that run here.
 
 At the end, setup lists what it took and what it left out, and why. Nothing is written before the last question."
     else
-        say "maia-setup: reading the earlier installation in $from_dir: $_read${_version:+ (Maia $_version)}"
+        say "maia-setup: reading the earlier installation in $import_dir: $_read${_version:+ (Maia $_version)}"
     fi
 }
 
-# from_relevant NAME: whether a .env line of yours from the old files is of
+# import_relevant NAME: whether a .env line of yours from the old files is of
 # use to the parts on this host.
-from_relevant() {
+import_relevant() {
     case "$1" in
         MAIA_LOCAL_DOMAINS | MAIA_SA_LOCAL_TESTS_ONLY) here scan ;;
         MAIA_DEFAULT_LANGUAGE | MAIA_SESSION_TIMEOUT) here web ;;
@@ -2374,8 +2240,8 @@ from_relevant() {
         *) here scan || here web || here cron ;;
     esac
 }
-# from_check NAME VALUE: what the containers would accept, as for an answer.
-from_check() {
+# import_check NAME VALUE: what the containers would accept, as for an answer.
+import_check() {
     case "$1" in
         MAIA_DB_TYPE)
             case "$2" in mysql | pgsql) return 0 ;; esac
@@ -2412,59 +2278,62 @@ from_check() {
 # The answers, once the parts on this host are known: each becomes the value
 # offered (in place of the current .env's), unless the command line gives
 # one. The others are .env lines of yours, and replace any already there.
-from_apply() {
+import_apply() {
     _lines=""
-    for _name in $from_names; do
+    for _name in $import_names; do
         _value=$(fget "$_name")
         _where=$(fwhere "$_name")
         if is_managed "$_name"; then
             case "$_name" in
                 MAIA_DB_*)
                     if here database; then
-                        from_note "$_name" "$_value" "$_where" "this host runs Maia's own database"
+                        import_note "$_name" "$_value" "$_where" "this host runs Maia's own database"
                         continue
                     fi ;;
             esac
-        elif ! from_relevant "$_name"; then
-            from_note "$_name" "$_value" "$_where" "not of use to the parts on this host"
+        elif ! import_relevant "$_name"; then
+            import_note "$_name" "$_value" "$_where" "not of use to the parts on this host"
             continue
         fi
         if has_cli "$_name"; then
-            from_note "$_name" "$_value" "$_where" "the command line gives $_name"
+            import_note "$_name" "$_value" "$_where" "the command line gives $_name"
             continue
         fi
-        if ! from_check "$_name" "$_value"; then
-            from_note "$_name" "$_value" "$_where" "$problem"
+        if ! import_check "$_name" "$_value"; then
+            import_note "$_name" "$_value" "$_where" "$problem"
             continue
         fi
         if is_managed "$_name"; then
             eval "o_$_name=\$_value"
-            printf '%s\t%s\t%s\tanswer\n' "$_name" "$_value" "$_where" >>"$from_out/taken"
+            printf '%s\t%s\t%s\tanswer\n' "$_name" "$_value" "$_where" >>"$import_out/taken"
         else
             other_lines=$(printf '%s' "$other_lines" | grep -v "^$_name=")
             [ -n "$other_lines" ] && other_lines="$other_lines$nl"
             _lines="$_lines$(env_line "$_name" "$_value")$nl"
-            printf '%s\t%s\t%s\tenv\n' "$_name" "$_value" "$_where" >>"$from_out/taken"
+            printf '%s\t%s\t%s\tenv\n' "$_name" "$_value" "$_where" >>"$import_out/taken"
         fi
     done
     if [ -n "$_lines" ]; then
-        other_lines="$other_lines# From the earlier installation (maia-setup --from).$nl$_lines"
+        # (Not once more with each time that it is run.)
+        other_lines=$(printf '%s' "$other_lines" | grep -v '^# From the earlier installation (maia-setup --[a-z]*)\.$')
+        [ -n "$other_lines" ] && other_lines="$other_lines$nl"
+        other_lines="$other_lines# From the earlier installation (maia-setup --import).$nl$_lines"
     fi
 }
 
-# from_final: the values .env has now, for the list.
-from_final() {
-    : >"$from_out/final"
-    [ -f "$from_out/taken" ] || return 0
+# import_final: the values .env has now, for the list.
+import_final() {
+    : >"$import_out/final"
+    [ -f "$import_out/taken" ] || return 0
     while IFS= read -r _line || [ -n "$_line" ]; do
         _name=${_line%%"$tab"*}
         if is_managed "$_name"; then
-            printf '%s\t%s\n' "$_name" "$(get "$_name")" >>"$from_out/final"
+            printf '%s\t%s\n' "$_name" "$(get "$_name")" >>"$import_out/final"
         fi
-    done <"$from_out/taken"
+    done <"$import_out/taken"
 }
 
-[ -n "$from_dir" ] && from_read
+[ -n "$import_dir" ] && import_read
 
 # --------------------------------------------------------------------------
 # 1. What runs on this host
@@ -2492,10 +2361,10 @@ if has_cli COMPOSE_PROFILES; then
     put COMPOSE_PROFILES "$(sort_parts "$(cli COMPOSE_PROFILES)")"
 else
     # A host that joins: one more mail server and filter, unless .env says
-    # otherwise; one that takes over: all but Maia's own database.
+    # otherwise; one that uses an earlier Maia's database: all but Maia's own.
     case "$begin" in
         join) _current=mx,scan ;;
-        takeover) _current=mx,scan,web,cron ;;
+        import) _current=mx,scan,web,cron ;;
         *) _current=$all_parts ;;
     esac
     if has_old COMPOSE_PROFILES && ok_profiles "$(old COMPOSE_PROFILES)"; then
@@ -2524,7 +2393,7 @@ else
             mx,scan,web,cron) _layout=own ;;
             *) _layout=pick ;;
         esac
-        if [ "$begin" = takeover ]; then
+        if [ "$begin" = import ]; then
             _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts. Taking over, the earlier Maia's database stays on its server." "$_layout" \
                 own "Everything but the database" \
                 pick "Let me choose the parts (one host of several)") || leave
@@ -2573,7 +2442,7 @@ What you leave out has to run on another host; the database can also be a server
     fi
 fi
 
-[ -n "$from_dir" ] && from_apply
+[ -n "$import_dir" ] && import_apply
 
 # --------------------------------------------------------------------------
 # 2. Database
@@ -3621,19 +3490,19 @@ say_left_out() {
 if [ "$want_print" = 1 ]; then
     printf '%s\n' "$new_env"
     say_left_out
-    if [ -n "$from_dir" ]; then
+    if [ -n "$import_dir" ]; then
         for _p in scan cron web; do
-            [ -s "$from_out/$_p" ] && here "$_p" || continue
+            [ -s "$import_out/$_p" ] && here "$_p" || continue
             case "$_p" in
                 scan) _file=maiad.local.conf ;;
                 cron) _file=maia.local.conf ;;
                 web) _file=config.local.php ;;
             esac
             printf '\n# --- For %s ---\n' "$(get MAIA_DIR)/$_p/$_file"
-            cat "$from_out/$_p"
+            cat "$import_out/$_p"
         done
-        from_final
-        LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v mode=report -v out="$from_out" -v from="$from_dir" >&2
+        import_final
+        LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" -v from="$import_dir" >&2
     fi
     if [ "$begin" = join ]; then
         say "maia-setup: the files $join_host shares, which would go into $(get MAIA_DIR):"
@@ -3720,8 +3589,8 @@ summary() {
     fi
     echo "Time zone: $(get TZ)"
     echo "Your own files: $(get MAIA_DIR)"
-    if [ -n "$from_dir" ]; then
-        echo "From the earlier installation in $from_dir: what that site changed goes"
+    if [ -n "$import_dir" ]; then
+        echo "From the earlier installation in $import_dir: what that site changed goes"
         echo "into your own files, and the list of what was taken is kept beside them"
     fi
 }
@@ -4020,15 +3889,15 @@ for _f in $folders; do
 done
 
 # --------------------------------------------------------------------------
-# An earlier installation (--from): your own files, the key, and the list
+# An earlier installation (--import): your own files, the key, and the list
 # --------------------------------------------------------------------------
-from_key_status="" from_sa_dir=""
-from_write() {
+import_key_status="" import_sa_dir=""
+import_write() {
     _when=$(date '+%Y-%m-%d')
     for _p in scan cron web; do
-        [ -s "$from_out/$_p" ] || continue
+        [ -s "$import_out/$_p" ] || continue
         if ! here "$_p"; then
-            echo "$_p" >>"$from_out/elsewhere"
+            echo "$_p" >>"$import_out/elsewhere"
             continue
         fi
         case "$_p" in
@@ -4036,12 +3905,12 @@ from_write() {
             cron) _file=maia.local.conf _c='#' _from=maia.conf ;;
             web) _file=config.local.php _c='//' _from=config.php ;;
         esac
-        [ "$_p" = scan ] && [ ! -f "$from_dir/maiad.conf" ] && _from=amavisd.conf
+        [ "$_p" = scan ] && [ ! -f "$import_dir/maiad.conf" ] && _from=amavisd.conf
         # Your file, unless it has settings of yours already: then beside it.
         _target=$maia_dir/$_p/$_file
         _how=new
-        if [ -e "$_target" ] && from_has_settings "$_target"; then
-            _target=$_target.from-earlier
+        if [ -e "$_target" ] && import_has_settings "$_target"; then
+            _target=$_target.imported
             _how=beside
         elif [ -e "$_target" ]; then
             _how=added
@@ -4060,83 +3929,83 @@ from_write() {
                 elif [ "$_p" = web ]; then
                     echo "<?php"
                 fi
-                echo "$_c From the earlier installation's $_from (maia-setup --from, $_when):"
+                echo "$_c From the earlier installation's $_from (maia-setup --import, $_when):"
                 echo "$_c the settings that site changed from Maia's own. What was left out,"
-                echo "$_c and why: $maia_dir/from-earlier-installation.txt"
+                echo "$_c and why: $maia_dir/import-report.txt"
                 echo
-                cat "$from_out/$_p"
+                cat "$import_out/$_p"
             } >"$_new"
         ) && mv -f "$_new" "$_target"; then
-            printf '%s\t%s\t%s\n' "$_p" "$_target" "$_how" >>"$from_out/written"
+            printf '%s\t%s\t%s\n' "$_p" "$_target" "$_how" >>"$import_out/written"
         else
             rm -f "$_new"
             say "Could not write $_target"
         fi
     done
     # The key of the mail stored encrypted, beside the others' (MAIA_KEY_FILE)
-    if [ -n "$from_key_name" ] && { here scan || here web || here cron; }; then
-        _key=$maia_dir/keys/$from_key_name
-        if ! grep -q "^MAIA_KEY_FILE$tab" "$from_out/taken" 2>/dev/null; then
-            if [ -f "$from_dir/$from_key_name" ]; then
-                from_key_status=given
+    if [ -n "$import_key_name" ] && { here scan || here web || here cron; }; then
+        _key=$maia_dir/keys/$import_key_name
+        if ! grep -q "^MAIA_KEY_FILE$tab" "$import_out/taken" 2>/dev/null; then
+            if [ -f "$import_dir/$import_key_name" ]; then
+                import_key_status=given
             else
-                from_key_status=missing
+                import_key_status=missing
                 printf 'missing\tthe old files name %s, which is not in %s. Copy it to %s/keys/ and add MAIA_KEY_FILE=/etc/maia/keys/%s to .env (README, "Storing mail encrypted")\n' \
-                    "$from_key" "$from_dir" "$maia_dir" "$from_key_name" >"$from_out/key"
+                    "$import_key" "$import_dir" "$maia_dir" "$import_key_name" >"$import_out/key"
             fi
         elif [ -f "$_key" ]; then
-            if cmp -s "$_key" "$from_dir/$from_key_name"; then
-                from_key_status=same
-                printf 'same\t%s\n' "$_key" >"$from_out/key"
+            if cmp -s "$_key" "$import_dir/$import_key_name"; then
+                import_key_status=same
+                printf 'same\t%s\n' "$_key" >"$import_out/key"
             else
-                from_key_status=differs
-                printf 'differs\t%s\n' "$_key" >"$from_out/key"
+                import_key_status=differs
+                printf 'differs\t%s\n' "$_key" >"$import_out/key"
             fi
         elif mkdir -p "$maia_dir/keys" 2>/dev/null \
-                && ( umask 077; cp "$from_dir/$from_key_name" "$_key.new.$$" ) && mv -f "$_key.new.$$" "$_key"; then
-            from_key_status=copied
-            printf 'copied\t%s\n' "$_key" >"$from_out/key"
+                && ( umask 077; cp "$import_dir/$import_key_name" "$_key.new.$$" ) && mv -f "$_key.new.$$" "$_key"; then
+            import_key_status=copied
+            printf 'copied\t%s\n' "$_key" >"$import_out/key"
         else
             rm -f "$_key.new.$$"
-            from_key_status=differs
-            printf 'missing\tcould not copy %s to %s; copy it yourself\n' "$from_dir/$from_key_name" "$_key" >"$from_out/key"
+            import_key_status=differs
+            printf 'missing\tcould not copy %s to %s; copy it yourself\n' "$import_dir/$import_key_name" "$_key" >"$import_out/key"
         fi
     fi
     # What else is in the folder
     _also=""
-    if [ -d "$from_dir/templates" ] || ls "$from_dir"/*.tpl >/dev/null 2>&1; then
-        _also="Mail templates: not taken over. Copy the ones that site changed into $maia_dir/templates (README, \"Your own files\")."
+    if [ -d "$import_dir/templates" ] || ls "$import_dir"/*.tpl >/dev/null 2>&1; then
+        _also="Mail templates: not imported. Copy the ones that site changed into $maia_dir/templates (README, \"Your own files\")."
     fi
-    if [ -d "$from_dir/spamassassin" ] && { here scan || here cron; }; then
-        from_sa_dir=$from_dir/spamassassin
-        _also="$_also${_also:+$nl}SpamAssassin's files: maia-sa-clean makes them ready (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $from_sa_dir:/old maia-scan maia-sa-clean /old"
-    elif [ -f "$from_dir/local.cf" ] && { here scan || here cron; }; then
+    if [ -d "$import_dir/spamassassin" ] && { here scan || here cron; }; then
+        import_sa_dir=$import_dir/spamassassin
+        _also="$_also${_also:+$nl}SpamAssassin's files: maia-sa-clean makes them ready (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
+    elif [ -f "$import_dir/local.cf" ] && { here scan || here cron; }; then
         _also="$_also${_also:+$nl}local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (README, \"Files from an earlier installation\")."
     fi
-    [ -n "$_also" ] && printf '%s\n' "$_also" >"$from_out/also"
-    from_final
-    _list=$maia_dir/from-earlier-installation.txt
+    [ -n "$_also" ] && printf '%s\n' "$_also" >"$import_out/also"
+    import_final
+    _list=$maia_dir/import-report.txt
     if ( umask 077
-         { echo "Maia Mailguard: maia-setup --from, $_when"
+         { echo "Maia Mailguard: maia-setup --import, $_when"
            echo
-           LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v mode=report -v out="$from_out" \
-               -v from="$from_dir" -v full=1
+           LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" \
+               -v from="$import_dir" -v full=1
          } >"$_list.new.$$" ) && mv -f "$_list.new.$$" "$_list"; then
-        from_list=$_list
+        import_list=$_list
     else
         rm -f "$_list.new.$$"
-        from_list=""
+        import_list=""
     fi
     say ""
-    LC_ALL=C awk -f "$self_dir/setup/from-earlier.awk" -v mode=report -v out="$from_out" \
-        -v from="$from_dir" >&2
-    if [ -n "$from_list" ]; then
+    LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" \
+        -v from="$import_dir" >&2
+    if [ -n "$import_list" ]; then
         say ""
         say "This list, with every setting left out and the line it was on, is kept in"
-        say "$from_list"
+        say "$import_list"
     fi
 }
-[ -n "$from_dir" ] && from_write
+[ -n "$import_dir" ] && import_write
 
 # --------------------------------------------------------------------------
 # Joining: the shared files, for the parts that run here, and the passphrase
@@ -4330,7 +4199,7 @@ db_check() {
         exit 1
     fi
     say ""
-    say "Looking at the database: maia-db-check, in $db_check_with (it changes nothing)"
+    say "Examining the database with maia-db-check, from the $db_check_with container (read-only)"
     _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
     db_report=$(compose_run "$db_check_with" maia-db-check --report 2>"$_err")
     _status=$?
@@ -4806,6 +4675,80 @@ With a backup of your own, the changes can go ahead. Without one, the database i
 # --------------------------------------------------------------------------
 # Start, and what comes next
 # --------------------------------------------------------------------------
+# can_mail: --check --mail needs the mail server on this host, and one of the
+# parts that see what becomes of a message.
+can_mail() { here mx && { here scan || here cron; }; }
+mail_domain=$(get MAIA_MAIL_DOMAIN)
+mail_domain=${mail_domain:-example.com}
+
+# wait_up: until every part on this host is up, for ten minutes at most. The
+# containers' own health checks say when: the filter's first start takes a few
+# minutes, as it fetches the signatures and rules. Ctrl-C ends the waiting, not
+# maia-setup.
+wait_up() {
+    _wait_end=0 _seconds=0 _up=""
+    trap '_wait_end=1' INT
+    say ""
+    say "Waiting for the containers to be ready (Ctrl-C stops waiting):"
+    while [ "$_wait_end" = 0 ]; do
+        _not_yet=""
+        for _p in $parts; do
+            here "$_p" || continue
+            case " $_up " in *" $_p "*) continue ;; esac
+            # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+            _id=$(cd "$dir" && $compose_cmd ps -a -q "maia-$_p" 2>/dev/null </dev/null | head -n 1)
+            _is=""
+            [ -z "$_id" ] || _is=$($engine_cmd inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_id" 2>/dev/null)
+            case "$_is" in
+                "running healthy" | "running ") _up="$_up $_p"; say "  maia-$_p is ready" ;;
+                "" | exited* | dead*) _up="$_up $_p"; say "  maia-$_p does not run" ;;
+                *) _not_yet="$_not_yet${_not_yet:+, }maia-$_p" ;;
+            esac
+        done
+        [ -n "$_not_yet" ] && [ "$_wait_end" = 0 ] || break
+        if [ "$_seconds" -ge 600 ]; then
+            say "  not ready after ten minutes: $_not_yet"
+            break
+        fi
+        [ "$_seconds" = 0 ] || [ $((_seconds % 60)) != 0 ] || say "  still starting: $_not_yet"
+        sleep 5
+        _seconds=$((_seconds + 5))
+    done
+    trap 'exit 1' INT
+}
+
+# offer_check: after a start, "./maia-setup --check", once the containers are
+# up. Leaving a question means no: what comes next is still to be said.
+checked=0
+offer_check() {
+    [ "$mode" != none ] || return 0
+    ui_yesno "Check this Maia now?" "The containers are starting. Once they are ready, which takes a minute or two, and a few more for a first start, setup can look over all of it and say what is right, what is not, and what helps. It changes nothing.
+
+Wait for that, and check now?" yes || return 0
+    _to=""
+    if can_mail; then
+        # The sender of Maia's own mail is one of yours as a rule.
+        _default=$(get MAIA_ADMIN_EMAIL)
+        case "$_default" in ?*"@$mail_domain") ;; *) _default="" ;; esac
+        while :; do
+            _to=$(ui_input "Test messages" "The check can also send three messages through this mail server and follow them: a clean one, which arrives, and harmless samples of spam and of a virus, which belong in the quarantine.
+
+An address of yours in $mail_domain to send them to, or nothing to check without them." "$_default" optional) || { _to=""; break; }
+            _to=$(printf '%s' "$_to" | tr -d '[:space:]')
+            ok_test_address_or_empty "$_to" && break
+            ui_note "That answer cannot be used" "$problem"
+        done
+    fi
+    [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
+    wait_up
+    checked=1
+    say ""
+    # By itself, as it ends with a status of its own; Ctrl-C ends it alone.
+    trap : INT
+    sh "$self_dir/${0##*/}" --check --dir "$dir" ${_to:+"--mail=$_to"} >&2 || true
+    trap 'exit 1' INT
+}
+
 started=0
 if [ "$no_compose" = 1 ] && [ "$host_action" != root ]; then
     say "$compose_name was not found on this host, so nothing can be started from here."
@@ -4823,6 +4766,7 @@ if [ "$want_up" = yes ]; then
     # shellcheck disable=SC2086 # "docker compose" or "podman compose"
     if ( cd "$dir" && $compose_cmd $_up ); then
         started=1
+        offer_check
     else
         say ""
         say "$compose_cmd $_up did not finish. .env is written; look at the messages above, and at: $compose_cmd logs"
@@ -4925,9 +4869,8 @@ fi
             | fold -s -w 72 | sed -e 's/[[:space:]]*$//' -e 's/^/     /'
         _n=$((_n + 1))
     elif [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then
-        # Moving over from an earlier installation that used this database.
-        echo "  $_n. If this takes over from a Maia installed before, which used this"
-        echo "     database:"
+        # An earlier installation used this database.
+        echo "  $_n. If this replaces an earlier Maia that used this database:"
         echo "     - stop its maiad and its cron jobs once this host takes the mail:"
         echo "       with both, every digest and reminder goes out twice;"
         if [ -n "$db_moved_from" ]; then
@@ -4935,12 +4878,12 @@ fi
             echo "       reputation under $(printf '%s' "$db_moved_from" | sed 's/,/, /g'): stop it, or set it to maia"
             echo "       (bayes_sql_override_username, user_awl_sql_override_username);"
         fi
-        case "$from_key_status" in
+        case "$import_key_status" in
             copied | same | given) echo "     - mail it stored encrypted: its key is in $maia_dir/keys (MAIA_KEY_FILE);" ;;
             differs) echo "     - mail it stored encrypted: its key could not be put in $maia_dir/keys (above);" ;;
             *) echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);" ;;
         esac
-        if [ -n "$from_sa_dir" ]; then
+        if [ -n "$import_sa_dir" ]; then
             echo "     - its SpamAssassin files: maia-sa-clean makes them ready (above);"
         else
             echo "     - its SpamAssassin files: maia-sa-clean makes them ready (README,"
@@ -5080,6 +5023,30 @@ fi
         echo "     of the web interface, then close port $https_port by running this tool again."
         echo "     The README has both, in its second part."
     fi
+    # For someone who has not used containers before, too.
+    _check="./maia-setup --check"
+    if can_mail; then _check="$_check --mail=you@$mail_domain"; fi
+    echo
+    echo "From now on:"
+    if [ "$checked" = 0 ]; then
+        echo "  - Give the containers a minute or two to start, then check that all is"
+        echo "    well:"
+    else
+        echo "  - To check that all is well, as just now:"
+    fi
+    echo "      cd $dir"
+    echo "      $_check"
+    if can_mail; then
+        echo "    With an address of yours, it also sends a clean message and samples of"
+        echo "    spam and of a virus, and follows them."
+    fi
+    echo "  - Do the same after every change: of an answer (./maia-setup), or of a"
+    echo "    file in $maia_dir, once its containers have been restarted."
+    echo "  - To upgrade Maia:"
+    echo "      cd $dir"
+    echo "      git pull"
+    echo "      $compose_cmd up -d --build"
+    echo "      $_check"
     echo
     echo "Your own files (templates, extra settings) are in $maia_dir; the README"
     echo "says what each one is for."

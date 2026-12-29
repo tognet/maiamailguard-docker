@@ -1,5 +1,5 @@
 # setup/maia-defaults.txt: what Maia's own configuration templates say, for
-# maia-setup --from (setup/from-earlier.awk). Tab-separated.
+# maia-setup --import (setup/import.awk). Tab-separated.
 #
 # D  PART  SETTING  VALUE
 #    A value the setting has in one of Maia's templates: maiad.conf (part
@@ -17,9 +17,9 @@
 #    switched off.
 #
 # Made with:
-#   awk -f setup/from-earlier.awk -v mode=defaults role=maiad FILE ... role=web FILE ...
-#   awk -f setup/from-earlier.awk -v mode=maiad-vars maiad
-#   awk -f setup/from-earlier.awk -v mode=defaults -v with_knows=1 role=web config.php.dist
+#   awk -f setup/import.awk -v mode=defaults role=maiad FILE ... role=web FILE ...
+#   awk -f setup/import.awk -v mode=maiad-vars maiad
+#   awk -f setup/import.awk -v mode=defaults -v with_knows=1 role=web config.php.dist
 # tests/run.sh checks the K lines, and the D lines of the current templates,
 # against the images.
 D	maia	$address_rewriting_type	0

@@ -703,7 +703,7 @@ printf '%s\n' '2527 inet n - n - - smtpd' '  -o content_filter=' >>mx/master.loc
 printf '%s\n' '$autolearn_ham_threshold = -1;' '$autolearn_spam_treshold = 3;' '$base_url = "x";' >>cron/maia.local.conf
 grep -v expire-quarantine-cache cron/crontab >cron/new; echo '1 1 * * * maia-cron-run no-such-script.pl' >>cron/new; cat cron/new >cron/crontab; rm cron/new
 printf '%s\n' '$auth_method = "internal";' '$auth_ldap_srver = "x";' >>web/config.local.php
-echo 'x' >cron/maia.local.conf.from-earlier
+echo 'x' >cron/maia.local.conf.imported
 EDIT
 look
 saw "settings of yours that let mail past the filter, or anyone send through this host" \
@@ -740,7 +740,7 @@ cd /opt/maia
 cp -p kept/main.local.cf kept/master.local.cf mx/
 cp -p kept/maia.local.conf kept/crontab cron/
 cp -p kept/config.local.php kept/php.ini web/
-rm -r kept cron/maia.local.conf.from-earlier
+rm -r kept cron/maia.local.conf.imported
 EDIT
 
 if compose "$one" exec -T maia-cron maia-cron-run stats-snapshot.pl; then

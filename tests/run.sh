@@ -127,7 +127,7 @@ cleanup() {
         docker run --rm -v "$share_work:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$share_work" 2>/dev/null || true
     fi
-    # maia-setup --from's folder: the containers wrote in it as root.
+    # maia-setup --import's folder: the containers wrote in it as root.
     if [ -n "${from_work:-}" ]; then
         docker run --rm -v "$from_work:/own" "$PYTHON_IMAGE" sh -c 'rm -rf /own/*' >/dev/null 2>&1 || true
         rmdir "$from_work" 2>/dev/null || true
@@ -4671,9 +4671,9 @@ if [ "$kind" = maia-database ]; then
     docker rm -f -v "$clean_scan" >/dev/null 2>&1 || true
 fi
 
-# --- maia-setup --from: an earlier installation's settings, in these images --------
-# maia-setup --from reads an earlier installation's files on the host
-# (setup/from-earlier.awk, tests/setup.sh), and its choices rest on a table of
+# --- maia-setup --import: an earlier installation's settings, in these images --------
+# maia-setup --import reads an earlier installation's files on the host
+# (setup/import.awk, tests/setup.sh), and its choices rest on a table of
 # what Maia's templates ship with and of the settings maiad and the web
 # interface know (setup/maia-defaults.txt). Here: that table against the Maia
 # source these images are built from, and the settings it takes over from a
@@ -4681,10 +4681,10 @@ fi
 # them (maiad.conf runs under "use strict"), and the scripts and the web
 # interface read theirs.
 if [ "$kind" = maia-database ]; then
-    note "maia-setup --from: an earlier installation's settings, in these images"
+    note "maia-setup --import: an earlier installation's settings, in these images"
     from_work=$(mktemp -d)
     chmod 0777 "$from_work"
-    awk_from() { LC_ALL=C awk -f "$root/setup/from-earlier.awk" "$@"; }
+    awk_from() { LC_ALL=C awk -f "$root/setup/import.awk" "$@"; }
     docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/local/sbin/maiad >"$from_work/maiad"
     docker run --rm --entrypoint cat "$SCAN_IMAGE" /usr/share/maia/maiad.conf.tmpl >"$from_work/maiad.conf.tmpl"
     docker run --rm --entrypoint cat "$CRON_IMAGE" /usr/share/maia/maia.conf.tmpl >"$from_work/maia.conf.tmpl"
@@ -4710,7 +4710,7 @@ if [ "$kind" = maia-database ]; then
         skipped "setup/maia-defaults.txt does not match this Maia source: settings known $(head -n 6 <<<"$from_known_diff" | tr '\t\n' ' |'); template values missing $(head -n 4 <<<"$from_missing" | cut -c1-80 | tr '\t\n' ' |')"
     fi
 
-    sh "$root/tests/from-earlier-fixture.sh" "$from_work/old" freebsd-1.0.4
+    sh "$root/tests/import-fixture.sh" "$from_work/old" freebsd-1.0.4
     mkdir -p "$from_work/out" "$from_work/own/scan" "$from_work/own/cron" "$from_work/own/web"
     (cd "$from_work/old" && awk_from -v out="$from_work/out" -v defaults="$root/setup/maia-defaults.txt" maia.conf maiad.conf config.php)
     for part in scan:maiad.local.conf cron:maia.local.conf web:config.local.php; do
@@ -4724,12 +4724,12 @@ if [ "$kind" = maia-database ]; then
         from_conf=$(docker exec "$from_scan" cat /etc/maia/maiad.conf 2>/dev/null)
         if grep -q '^\$MAXFILES = 3000;' <<<"$from_conf" && grep -q "^\$sa_spam_subject_tag = '\[SPAM\] ';" <<<"$from_conf" \
                 && grep -q "this site's own list" <<<"$from_conf"; then
-            ok "a filter given the maiad.local.conf that --from writes for Maia 1.0.4's settings starts, with them in its maiad.conf"
+            ok "a filter given the maiad.local.conf that --import writes for Maia 1.0.4's settings starts, with them in its maiad.conf"
         else
-            fail "the filter with --from's maiad.local.conf: $(grep -e MAXFILES -e sa_spam_subject_tag <<<"$from_conf" | tr '\n' '|')"
+            fail "the filter with --import's maiad.local.conf: $(grep -e MAXFILES -e sa_spam_subject_tag <<<"$from_conf" | tr '\n' '|')"
         fi
     else
-        fail "a filter given the maiad.local.conf that --from writes did not come up"
+        fail "a filter given the maiad.local.conf that --import writes did not come up"
         docker logs "$from_scan" 2>&1 | tail -n 15
     fi
     docker rm -f -v "$from_scan" >/dev/null 2>&1 || true
@@ -4737,9 +4737,9 @@ if [ "$kind" = maia-database ]; then
     from_cron=$(cron_extra=(-v "$from_work/own/cron:/etc/maia/cron")
         cron perl -e 'do "/etc/maia/maia.conf" or die "maia.conf: $@ $!\n"; print "$workers $autolearn_ham_threshold $autolearn_spam_threshold $report_options\n"' 2>&1 | tail -n 1)
     if [ "$from_cron" = "4 -5 10 0" ]; then
-        ok "the scripts read the maia.local.conf that --from writes"
+        ok "the scripts read the maia.local.conf that --import writes"
     else
-        fail "maia.conf with --from's maia.local.conf: $from_cron"
+        fail "maia.conf with --import's maia.local.conf: $from_cron"
     fi
     cat >"$from_work/web-check.php" <<'PHP'
 <?php
@@ -4752,9 +4752,9 @@ PHP
         -v "$from_work/web-check.php:/tmp/web-check.php:ro" "$WEB_IMAGE" \
         -c 'php -l /etc/maia/web/config.local.php >/dev/null && php /tmp/web-check.php' 2>&1 | tail -n 1)
     if [ "$from_web" = /usr/local/share/fonts/site.ttf ]; then
-        ok "the web interface reads the config.local.php that --from writes"
+        ok "the web interface reads the config.local.php that --import writes"
     else
-        fail "config.php with --from's config.local.php: $from_web"
+        fail "config.php with --import's config.local.php: $from_web"
     fi
 fi
 

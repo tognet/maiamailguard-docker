@@ -1,8 +1,8 @@
 #!/bin/sh
-# tests/from-earlier-fixture.sh FOLDER KIND
+# tests/import-fixture.sh FOLDER KIND
 #
 # Writes the configuration files of an earlier Maia installation into FOLDER,
-# for the tests of maia-setup --from. They are made up for the tests, in the
+# for the tests of maia-setup --import. They are made up for the tests, in the
 # shapes real ones have:
 #
 #   freebsd-1.0.4  Maia 1.0.4 from FreeBSD's maia package: maiad.conf and
@@ -255,7 +255,7 @@ $auth_ldap_version = 3
 EOF
     ;;
 *)
-    echo "from-earlier-fixture.sh: no such kind: $kind" >&2
+    echo "import-fixture.sh: no such kind: $kind" >&2
     exit 2
     ;;
 esac

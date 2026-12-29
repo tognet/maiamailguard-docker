@@ -54,7 +54,7 @@ on:
       - 'tests/sa-channel-fixtures.sh'
       - 'tests/sa-names-seed.sh'
       - 'tests/sa-old-fixture.sh'
-      - 'tests/from-earlier-fixture.sh'
+      - 'tests/import-fixture.sh'
       - 'setup/**'
       - 'tests/seed-bayes.pl'
       - 'tests/templates-update.sh'

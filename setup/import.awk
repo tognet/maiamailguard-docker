@@ -1,11 +1,11 @@
-# setup/from-earlier.awk
+# setup/import.awk
 #
 # Reads the configuration files of an earlier Maia installation, for
-# maia-setup --from: maiad.conf (or amavisd.conf, as Maia 1.0 called it),
+# maia-setup --import: maiad.conf (or amavisd.conf, as Maia 1.0 called it),
 # maia.conf and the web interface's config.php, from Maia 1.0.x on. They are
 # read as text, statement by statement; nothing in them is run.
 #
-#   awk -f from-earlier.awk -v out=FOLDER -v defaults=maia-defaults.txt FILE...
+#   awk -f import.awk -v out=FOLDER -v defaults=maia-defaults.txt FILE...
 #
 # Each FILE's part comes from its name (maiad.conf, amavisd.conf, maia.conf,
 # config.php), or from role=maiad|maia|web given before it. Into FOLDER go:
@@ -28,12 +28,12 @@
 # Maia's own templates, of every version, and the settings each part of the
 # current version reads.
 #
-#   awk -f from-earlier.awk -v mode=defaults [-v with_knows=1] [role=R] FILE...
+#   awk -f import.awk -v mode=defaults [-v with_knows=1] [role=R] FILE...
 #
 # prints those lines for the templates given (D lines; with with_knows=1, K lines
 # for the web interface's settings too), and
 #
-#   awk -f from-earlier.awk -v mode=maiad-vars maiad
+#   awk -f import.awk -v mode=maiad-vars maiad
 #
 # the settings a maiad program declares (K lines).
 
@@ -1021,7 +1021,7 @@ function login_host(kind, host_env, port_env, plain, tls,    h, p, where) {
 #   key       copied|same|differs|missing<TAB>path
 #   also      what else is in the folder, one line each
 #
-#   awk -f from-earlier.awk -v mode=report -v out=FOLDER -v from=DIR [-v full=1]
+#   awk -f import.awk -v mode=report -v out=FOLDER -v from=DIR [-v full=1]
 #
 # full=1 lists every setting left out; without it, how many, by reason.
 # Passwords are never shown.
@@ -1140,7 +1140,7 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
         written_part[part] = 1
         print "  For a host that runs the " (part == "scan" ? "mail filter" : part == "cron" ? "maintenance scripts" : "web interface") \
             " (" (part == "scan" ? "maiad.local.conf" : part == "cron" ? "maia.local.conf" : "config.local.php") \
-            "): run maia-setup --from there too. They are:"
+            "): run maia-setup --import there too. They are:"
         carried_list(x, m, part)
     }
     # Settings for a file not written (maia-setup --print)
