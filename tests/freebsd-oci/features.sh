@@ -123,7 +123,7 @@ perl-base|Crypt::Blowfish|p5-Crypt-Blowfish
 perl-base|Encode::HanExtra|p5-Encode-HanExtra
 scan|MIME::Tools, Net::Server, Archive::Zip|p5-MIME-Tools p5-Net-Server p5-Archive-Zip
 scan|Convert::TNEF, Convert::UUlib, Unix::Syslog|p5-Convert-TNEF p5-Convert-UUlib p5-Unix-Syslog
-scan|Mail::SPF, Mail::DKIM, Net::CIDR::Lite|p5-Mail-SPF p5-Mail-DKIM p5-Net-CIDR-Lite
+scan|Mail::SPF, Mail::DKIM, Mail::DMARC, Net::CIDR::Lite|p5-Mail-SPF p5-Mail-DKIM p5-Mail-DMARC p5-Net-CIDR-Lite
 scan|Encode::Detect, LWP, LWP https, Net::DNS|p5-Encode-Detect p5-libwww p5-LWP-Protocol-https p5-Net-DNS
 scan|Razor|razor-agents
 scan|Pyzor|*pyzor*

@@ -14,6 +14,8 @@
 #                     starts with "*." stands for any name under it that has
 #                     no line of its own (as sa-update channels are asked
 #                     VERSION.CHANNEL and mirrors.CHANNEL).
+#   STUB_A            A records, one "NAME ADDRESS" per line, also for names
+#                     that have a TXT record
 use strict;
 use warnings;
 use IO::Socket::INET;
@@ -34,6 +36,8 @@ for my $line (split /\n/, $ENV{STUB_TXT} // '') {
     $txt{lc $1} = $2;
 }
 
+my %a = map { /^\s*(\S+)\s+(\S+)\s*$/ ? (lc $1, $2) : () } split /\n/, $ENV{STUB_A} // '';
+
 # txt_for NAME: the text of NAME's TXT record, or undef
 sub txt_for {
     my ($name) = @_;
@@ -52,6 +56,9 @@ sub reply {
     print "query $qname $qtype from $peerhost\n";
     my $name = lc $qname;
     my $text = txt_for($name);
+    if (defined $a{$name} && $qtype eq 'A') {
+        return ('NOERROR', [Net::DNS::RR->new("$qname 60 A $a{$name}")], [], [], { aa => 1 });
+    }
     if (defined $text) {
         return ('NOERROR', [Net::DNS::RR->new(name => $qname, ttl => 60, type => 'TXT', txtdata => $text)],
                 [], [], { aa => 1 }) if $qtype eq 'TXT';

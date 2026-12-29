@@ -38,8 +38,9 @@ care of by themselves.
 
 - **Many signals, one score.** SpamAssassin, proven over decades, weighs
   every message against its rules, Bayes, each sender's track record at
-  your site, DNS and URI blocklists, and the Razor and Pyzor networks, with
-  DCC as an option. Your own rules drop straight in.
+  your site, what the sender's domain says of its mail (SPF, DKIM, DMARC),
+  DNS and URI blocklists, and the Razor and Pyzor networks, with DCC as an
+  option. Your own rules drop straight in.
 - **Control at every level.** Each user sets their own spam thresholds and
   decides what happens to their mail: tag it, quarantine it or discard it.
   Allow/block lists work per user, per domain and site-wide.
@@ -420,6 +421,13 @@ is the one KAM publishes on
 <https://mcgrail.com/template/kam.cf_channel>, fingerprint
 `21D9 7142 272C 9066 FCAA 792B 4A15 6DA5 24C0 63D8`; the image's build
 checks that.
+
+KAM's rules score a failed DMARC check high: 7 points where the sender's
+domain wants such mail rejected, 4 where it wants it quarantined. A mailing
+list, or a server that forwards mail, can make good mail fail, so the images
+lower the two to 2.0 and 1.5. For other scores, put lines such as
+`score KAM_DMARC_REJECT 7.0` in `/opt/maia/spamassassin/local.cf` and restart
+`maia-scan`.
 
 If you copied `KAM.cf` into `/opt/maia/spamassassin` by hand before, take it
 out. Your files there are read after the channel's, so an old copy would

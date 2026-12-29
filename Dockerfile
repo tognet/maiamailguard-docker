@@ -649,10 +649,14 @@ COPY perl/maia-db-init perl/maia-db-check perl/maia-db-import perl/maia-share /u
 # SpamAssassin starts: SpamAssassin does not load it by itself.
 COPY perl/MaiaSAEncodings.pm /usr/local/lib/maia/MaiaSAEncodings.pm
 COPY perl/maia-encodings.pre /etc/spamassassin/maia-encodings.pre
+# KAM's rules, where their channel is on, score a failed DMARC check up to 7:
+# lowered to 2, as mailing lists and forwarded mail fail it too.
+COPY perl/kam_maia_scores.cf /etc/spamassassin/kam_maia_scores.cf
 
 RUN set -eux; \
     chmod 0644 /usr/local/lib/maia/MaiaDocker.pm /usr/local/lib/maia/MaiaMail.pm \
-               /usr/local/lib/maia/MaiaSAEncodings.pm /etc/spamassassin/maia-encodings.pre; \
+               /usr/local/lib/maia/MaiaSAEncodings.pm /etc/spamassassin/maia-encodings.pre \
+               /etc/spamassassin/kam_maia_scores.cf; \
     chmod 0755 /var/lib/maia/scripts/*.pl /usr/local/sbin/maia-write-conf /usr/local/bin/maia-db-init \
                /usr/local/bin/maia-db-check /usr/local/bin/maia-db-import /usr/local/bin/maia-share /usr/local/lib/maia/maia-apply-script-fixes; \
     # This image's one change to upstream's scripts (described in the script).
@@ -890,7 +894,9 @@ COPY --from=clamav /out/ /
 # What maiad needs beyond perl-base, following upstream's Debian 13 installer:
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
 #                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
-#                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#                  DKIM, DMARC, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#                  (its DMARC plugin is loaded without Mail::DMARC too, checks
+#                  nothing then, and does not say so)
 #   pyzor          the Pyzor client SpamAssassin runs for each message
 #   ClamAV         the libraries the clamav stage's build is linked to
 #   unpackers      for looking inside attachments
@@ -904,7 +910,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
         libmime-tools-perl libnet-server-perl libarchive-zip-perl \
         libconvert-tnef-perl libconvert-uulib-perl libunix-syslog-perl \
-        libmail-spf-perl libmail-dkim-perl libnet-cidr-lite-perl \
+        libmail-spf-perl libmail-dkim-perl libmail-dmarc-perl libnet-cidr-lite-perl \
         libencode-detect-perl libwww-perl razor pyzor \
         $(cat /usr/share/maia/clamav-runtime-packages) \
         file bzip2 cpio lzop cabextract \
@@ -941,6 +947,7 @@ RUN set -eux; \
     install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
     install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
     command -v pyzor; \
+    perl -MMail::DMARC::PurePerl -e 'print "Mail::DMARC ", Mail::DMARC::PurePerl->VERSION, "\n"'; \
     # sa-update verifies rule updates against SpamAssassin's signing key.
     sa-update --import /usr/share/spamassassin/sa-update-pubkey.txt; \
     gpgconf --homedir /etc/spamassassin/sa-update-keys --kill gpg-agent || true
