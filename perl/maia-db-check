@@ -40,7 +40,7 @@
 #       FILE (- for standard input) has a domain a line, with the route its mail
 #       took after a tab, written as Maia's Domain Transport is, or none. Says
 #       what differs, a line each: "add" a domain that Maia has not; "route",
-#       one that has no Transport, or one that maia-mx can not use; "differs",
+#       one that has no Transport, or one that maia-mx cannot use; "differs",
 #       one that has another. With --write it adds the first (maiadbtool.pl
 #       --add-domain) and sets the second; a Transport that can be used is
 #       never changed.
@@ -340,7 +340,7 @@ sub report {
         my $option = layout_option('check');
         if (!defined $option) {
             $r{layout} = 'unknown';
-            @layout_lines = ("This Maia source's maiadbtool.pl can not check the layout.");
+            @layout_lines = ("This Maia source's maiadbtool.pl cannot check the layout.");
         } else {
             my ($status, $text) = run_maiadbtool($option);
             @layout_lines = grep { /\S/ } split /\n/, $text;
@@ -433,7 +433,7 @@ sub report {
     print "  and $accounts account(s) with Bayes data of their own (maia-user-N)\n" if $accounts;
     print "Sender reputation, by name (senders): " . $names->($txrep, sub { $txrep->{$_[0]} }) . "\n";
     if (defined $limit) {
-        my $line = "Largest message maiad takes: " . size_text($limit) . " (Message size limit, System Configuration)";
+        my $line = "Largest message maiad takes: " . size_text($limit) . " (\"Mail size limit\" in System Configuration)";
         if (defined $packet) {
             $line .= $limit > $packet
                 ? "; but the server's max_allowed_packet is " . size_text($packet)
@@ -543,7 +543,7 @@ sub check_lines {
             if ($bytes == $limit) {
                 $line->('ok', 'the largest message is ' . size_text($limit) . ', for the mail server and maiad alike');
             } else {
-                $line->('warn', 'the mail server takes messages of up to ' . size_text($bytes) . ' (MAIA_MESSAGE_SIZE_LIMIT), and maiad up to ' . size_text($limit) . ' (Message size limit, in System Configuration): '
+                $line->('warn', 'the mail server takes messages of up to ' . size_text($bytes) . ' (MAIA_MESSAGE_SIZE_LIMIT), and maiad up to ' . size_text($limit) . ' ("Mail size limit" in System Configuration): '
                     . ($bytes > $limit ? 'those in between are bounced, or passed on unscanned' : 'the mail server refuses what maiad would take'));
                 $line->('do', 'make the two agree: ./maia-setup offers it');
             }
@@ -643,7 +643,7 @@ sub display_path {
 # --- the layout upgrade ------------------------------------------------------------
 sub upgrade_layout {
     my $option = layout_option('upgrade');
-    die "maia-db-check: this Maia source's maiadbtool.pl can not upgrade the layout\n" unless $option;
+    die "maia-db-check: this Maia source's maiadbtool.pl cannot upgrade the layout\n" unless $option;
     say_log("maiadbtool.pl $option");
     my $status = system('maia-as-maia', $maiadbtool, $option);
     return $status == 0 ? 0 : 1;
@@ -657,7 +657,7 @@ sub rename_accounts {
     open(my $fh, '<', $maiadbtool) or die "maia-db-check: $maiadbtool: $!\n";
     my $text = do { local $/; <$fh> };
     close($fh);
-    die "maia-db-check: this Maia source's maiadbtool.pl can not rename the accounts\n" unless $text =~ /\Q$option\E/;
+    die "maia-db-check: this Maia source's maiadbtool.pl cannot rename the accounts\n" unless $text =~ /\Q$option\E/;
     say_log("maiadbtool.pl --$option");
     return system('maia-as-maia', $maiadbtool, "--$option") == 0 ? 0 : 1;
 }

@@ -16,7 +16,7 @@
 # password. It is only read from.
 #
 # The new one is these containers' (MAIA_DB_TYPE and the like); it may be of the
-# other kind. Rows are copied, not a dump loaded: today's clients can not make
+# other kind. Rows are copied, not a dump loaded: today's clients cannot make
 # one of a server that old, and what they load would have the old layout. The
 # current layout is that of Maia 1.0.2a (schema version 9) and later with a few
 # columns more, and with mail and addresses as bytes where they were text;
@@ -374,7 +374,7 @@ sub walk {
             my @columns = map { s/[` ]//g; $_ } split /,/, (my $list = $2);
             while (1) {
                 $go_on->();
-                $line =~ /\G\(/gc or die "$self->{file}: a row of $name can not be read\n";
+                $line =~ /\G\(/gc or die "$self->{file}: a row of $name cannot be read\n";
                 my @row;
                 while (1) {
                     if ($line =~ /\GNULL/gc) { push @row, undef; }
@@ -396,10 +396,10 @@ sub walk {
                         push @row, $s;
                     }
                     elsif ($line =~ /\G([-+0-9.eE]+)/gc) { push @row, $1; }
-                    else { die "$self->{file}: a value of $name can not be read\n"; }
+                    else { die "$self->{file}: a value of $name cannot be read\n"; }
                     next if $line =~ /\G,/gc;
                     last if $line =~ /\G\)/gc;
-                    die "$self->{file}: a row of $name can not be read\n";
+                    die "$self->{file}: a row of $name cannot be read\n";
                 }
                 $count->($name, \@columns, \@row);
                 last unless $line =~ /\G,/gc;
@@ -657,7 +657,7 @@ sub copy_all {
         push @short, "$table ($now of $had)" if $table ne 'maia_sa_rules' && $now != $had;
     }
     die "not every row arrived: @short\n" if @short;
-    die "the old database has no accounts, not even the default one: it can not be a Maia that worked\n" unless $copied{maia_users};
+    die "the old database has no accounts, not even the default one: it cannot be a Maia that worked\n" unless $copied{maia_users};
     $dbh->commit;
     return @tables;
 }
