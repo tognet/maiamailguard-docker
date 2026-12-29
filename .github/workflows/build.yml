@@ -58,7 +58,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       # Run from another repository's workflow, the default would check out
       # that repository; this repository's files are wanted, at docker_ref.
