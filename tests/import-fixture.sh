@@ -13,6 +13,8 @@
 #   linux-1.05     Maia 1.05 installed on Linux: the templates' layout, the
 #                  database on the same host (localhost), internal logins,
 #                  config.php with the PDO string
+#   debian-1.0.2   Maia 1.0.2 of about 2008 on one Debian host: amavisd.conf,
+#                  MySQL on the same host, a password with quotes in it
 #   syntax         what the reader must get right in Perl and PHP
 set -eu
 dir=${1:?folder}
@@ -202,6 +204,49 @@ EOF
     $sa_per_user_bayes = true;
     $bayes_min_spam_num = 100;
 EOF
+    ;;
+debian-1.0.2)
+    # Everything on one host of about 2008, by the instructions of that time.
+    cat >"$dir/amavisd.conf" <<'EOF'
+use strict;
+# amavisd.conf for Maia Mailguard 1.0.2
+$MYHOME = '/var/amavisd';
+$mydomain = 'example.org';
+$myhostname = 'mail.example.org';
+$daemon_user  = 'amavis';
+$daemon_group = 'amavis';
+$max_servers = 4;
+$inet_socket_port = 10024;
+$forward_method = 'smtp:127.0.0.1:10025';
+@lookup_sql_dsn = ( ['DBI:mysql:maia:localhost', 'amavis', 'it\'s "old"'] );
+$X_HEADER_LINE = "Maia Mailguard 1.0.2";
+$key_file = "$MYHOME/blowfish.key";
+$sa_kill_level_deflt = 7.5;
+1;
+EOF
+    cat >"$dir/maia.conf" <<'EOF'
+# maia.conf for Maia Mailguard 1.0.2
+$dsn = "DBI:mysql:maia:localhost";
+$username = "amavis";
+$password = "it's \"old\"";
+$script_dir = "/var/amavisd/maia/scripts";
+$template_dir = "/var/amavisd/maia/templates/";
+$base_url = "http://mail.example.org/maia/";
+$key_file = "/var/amavisd/blowfish.key";
+1;
+EOF
+    cat >"$dir/config.php" <<'EOF'
+<?php
+    // Maia Mailguard 1.0.2
+    $default_display_language = "en";
+    $maia_sql_dsn = "mysql://amavis:it%27s%20%22old%22@localhost/maia";
+    $address_rewriting_type = 0;
+    $auth_method = "imap";
+    $auth_imap_host = "mail.example.org";
+    $auth_imap_port = 143;
+?>
+EOF
+    printf 'not a real key either\n' >"$dir/blowfish.key"
     ;;
 syntax)
     # What the reader has to get right: strings and comments holding ; and #,

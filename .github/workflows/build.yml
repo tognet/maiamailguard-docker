@@ -12,7 +12,7 @@ name: build
 # whose tests to use.
 on:
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml', '.github/workflows/old-hosts.yml', 'tests/old-hosts.sh']
   workflow_dispatch:
     inputs:
       maia_ref:
@@ -58,7 +58,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       # Run from another repository's workflow, the default would check out
       # that repository; this repository's files are wanted, at docker_ref.
@@ -109,6 +109,11 @@ jobs:
             command -v $a >/dev/null || sudo apt-get install -y --no-install-recommends $a
           done
           tests/setup.sh
+
+      # The exporter for old hosts, and the import of its files. (On old Debian
+      # releases themselves: old-hosts.yml.)
+      - name: Test maia-export
+        run: tests/export.sh
 
       - name: Build maia-database
         id: database
@@ -206,6 +211,11 @@ jobs:
       # A MariaDB server and a PostgreSQL server that Maia did not set up
       # itself, as when you bring your own. Each runs even if an earlier test
       # failed, so one run shows every result.
+      # Old databases of both kinds, copied into maia-database and into a
+      # PostgreSQL (maia-setup --import-db).
+      - name: Test maia-db-import
+        run: tests/db-import.sh
+
       - name: Test with a separate MariaDB server
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh mariadb

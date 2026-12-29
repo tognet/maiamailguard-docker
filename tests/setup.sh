@@ -1879,7 +1879,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
         fail "--import with --print:"; cat "$host/out" "$host/err" | tail -n 30
     fi
 
-    refused "--import a folder that does not exist" "there is no folder" --yes --dir "$(new_host from-none)" --import "$work/no-such-folder"
+    refused "--import a folder that does not exist" "there is no file or folder" --yes --dir "$(new_host from-none)" --import "$work/no-such-folder"
     mkdir -p "$work/from-empty"
     refused "--import a folder without Maia's files" "has none of maiad.conf, amavisd.conf, maia.conf or config.php" \
         --yes --dir "$(new_host from-empty)" --import "$work/from-empty"
@@ -2068,7 +2068,7 @@ host-setup (with .env)" ] && grep -q '^Prepare this host for Docker$' "$host/out
     old=$work/old-1.0.4
     [ -d "$old" ] || sh "$root/tests/import-fixture.sh" "$old" freebsd-1.0.4
     if printf '%s\n' 2 "$work/no-such-folder" "$old" "" | setup --no-up --dir "$host" MAIA_DIR="$host/opt" >"$host/out" 2>&1; [ -n "$(cat "$host/out")" ] \
-            && grep -q "The earlier installation's files" "$host/out" && grep -q 'There is no folder' "$host/out" \
+            && grep -q "The earlier installation's files" "$host/out" && grep -q 'There is no file or folder' "$host/out" \
             && grep -q "Read from $old" "$host/out" && grep -q 'Everything but the database' "$host/out" \
             && ! grep -q 'Everything, on this one host' "$host/out"; then
         ok "as plain text: importing an earlier Maia asks for its files, reads them, and offers all but the database"

@@ -1,6 +1,6 @@
 name: daily
 
-# Everything build.yml and freebsd.yml test, on main: Linux and FreeBSD, each
+# Everything build.yml, freebsd.yml and old-hosts.yml test, on main: Linux and FreeBSD, each
 # with all three kinds of database. Pull requests run less of it on FreeBSD,
 # and a merge into main runs nothing, so this is what finds a problem with one
 # kind of database on FreeBSD, and two pull requests that fail only together.
@@ -72,9 +72,16 @@ jobs:
     with:
       docker_ref: ${{ github.sha }}
 
-  # Runs only when both passed.
+  old-hosts:
+    needs: which
+    if: ${{ needs.which.outputs.passed != 'true' || inputs.force }}
+    uses: ./.github/workflows/old-hosts.yml
+    with:
+      docker_ref: ${{ github.sha }}
+
+  # Runs only when all passed.
   remember:
-    needs: [which, linux, freebsd]
+    needs: [which, linux, freebsd, old-hosts]
     runs-on: ubuntu-latest
     steps:
       - run: mkdir .daily-passed && echo "$GITHUB_SHA" > .daily-passed/commit

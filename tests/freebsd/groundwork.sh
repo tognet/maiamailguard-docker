@@ -131,6 +131,36 @@ else
     show <"$work/from.err"
     fail "maia-setup --import with FreeBSD's sh and awk"
 fi
+# maia-export with this system's sh and tools, on an old FreeBSD host laid out
+# in a folder (tests/export.sh has the whole of it, on Linux), and its file
+# brought in.
+sh "$root/tests/old-host.sh" "$work/old-host" freebsd-mxscan
+mkdir -p "$work/old-bin" "$work/export-check"
+cat >"$work/old-bin/postconf" <<'X'
+#!/bin/sh
+main=$MAIA_EXPORT_ROOT/usr/local/etc/postfix/main.cf
+case "$1 ${2:-}" in
+    "-h config_directory") echo /usr/local/etc/postfix ;;
+    "-h "*) sed -n "s/^$2 = //p" "$main" ;;
+    "-n ") cat "$main" ;;
+esac
+X
+chmod +x "$work/old-bin/postconf"
+cp "$root/compose.yaml" "$root/compose.multihost.yaml" "$work/export-check/"
+if ( cd "$work/export-check" && PATH="$work/old-bin:$PATH" MAIA_EXPORT_HOST=mx2.example.net MAIA_EXPORT_ROOT="$work/old-host" \
+        MAIA_EXPORT_PS="$work/old-host/ps" "$root/maia-export" --yes ) >"$work/export.out" 2>&1 \
+        && grep -q '^That is: scan, mx\.$' "$work/export.out" && grep -q 'sasl_passwd: smtp_sasl_password_maps' "$work/export.out" \
+        && MAIA_SETUP_DEFAULT_DIR="$work/export-check/default" "$root/maia-setup" --yes --no-up --no-host-setup \
+            --dir "$work/export-check" MAIA_DIR="$work/export-check/opt" COMPOSE_PROFILES=mx,scan \
+            MAIA_INTERNAL_ADDRESS=10.0.0.2 MAIA_BASE_URL=https://maia.example.net/ --import "$work"/export-check/maia-export-*.tar.gz >>"$work/export.out" 2>&1 \
+        && grep -q '^MAIA_DB_HOST=sql1.example.net$' "$work/export-check/opt/.env" \
+        && [ -f "$work/export-check/opt/import/mx2.example.net/postfix/files/usr/local/etc/postfix/transport" ] \
+        && [ -f "$work/export-check/opt/keys/blowfish.key" ]; then
+    ok "maia-export packs an old host's part of Maia, and maia-setup --import takes it, with FreeBSD's sh and tools"
+else
+    show <"$work/export.out"
+    fail "maia-export and --import of its file with FreeBSD's sh and tools"
+fi
 # What .env holds of yours stays, read with this system's sh and awk as well
 # (tests/setup.sh has the whole of it, on Linux).
 mkdir -p "$work/keeps/opt"

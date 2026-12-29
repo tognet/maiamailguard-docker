@@ -4794,6 +4794,14 @@ if [ "$kind" = maia-database ]; then
     else
         fail "Maia's list of the templates it has shipped (upgrade/shipped-checksums.txt) lacks current ones: ${template_new:-$template_list}"
     fi
+    # maia-setup --import tells by its own copy of that list which templates
+    # of an old host the site had changed.
+    template_missing=$(sed '/^--$/,$d' <<<"$template_list" | grep -v -x -F -f <(grep -v '^#' "$root/setup/maia-templates.txt")) || true
+    if [ -z "$template_missing" ]; then
+        ok "setup/maia-templates.txt has every template that Maia has shipped"
+    else
+        skipped "setup/maia-templates.txt does not match this Maia source; it lacks: $(tr '\n' '|' <<<"$template_missing")"
+    fi
 
     own_work=$(mktemp -d)
     mkdir "$own_work/mx" "$own_work/cron"
@@ -5221,6 +5229,31 @@ SQL
         fi
     fi
     sql <<<"DELETE FROM users WHERE id BETWEEN 9000 AND 9003; DELETE FROM maia_users WHERE id BETWEEN 9000 AND 9003;"
+
+    # The domains of an old mail server, and where it sent their mail
+    # (maia-setup --import): one that Maia has not, one whose Transport is a
+    # host name by itself, as old databases have them, and one with a route of
+    # its own, which stays.
+    sql <<<"INSERT INTO maia_domains (domain, transport) VALUES ('@dom-bare.example', 'mail.dom-bare.example'), ('@dom-own.example', 'smtp:[10.0.0.21]');"
+    domains_work=$(mktemp -d)
+    printf '%s\t%s\n' dom-new.example 'smtp:[mail.dom-new.example]:2525' DOM-bare.example 'smtp:[10.0.0.9]' dom-own.example 'smtp:[10.0.0.20]' \
+        dom-plain.example '' >"$domains_work/list"
+    domains_before=$(cron maia-db-check --domains - <"$domains_work/list" 2>/dev/null) || true
+    domains_none=$(sql <<<"SELECT COUNT(*) FROM maia_domains WHERE domain LIKE '@dom-%';" | tr -d ' ')
+    domains_rc=0
+    cron maia-db-check --domains - --write <"$domains_work/list" >/dev/null 2>"$domains_work/list.err" || domains_rc=$?
+    domains_after=$(cron maia-db-check --domains - <"$domains_work/list" 2>/dev/null) || true
+    domains_now=$(sql <<<"SELECT domain, transport FROM maia_domains WHERE domain LIKE '@dom-%' ORDER BY domain;" | tr -s '\t |' ' ' | tr '\n' '|')
+    if [ "$domains_none" = 2 ] && [ "$(tr '\t\n' ' |' <<<"$domains_before")" = 'add dom-new.example smtp:[mail.dom-new.example]:2525|route dom-bare.example smtp:[10.0.0.9] mail.dom-bare.example|differs dom-own.example smtp:[10.0.0.20] smtp:[10.0.0.21]|add dom-plain.example |same 0|' ] \
+            && [ "$domains_rc" = 0 ] && [ "$(tr '\t\n' ' |' <<<"$domains_after")" = 'differs dom-own.example smtp:[10.0.0.20] smtp:[10.0.0.21]|same 3|' ] \
+            && [ "$domains_now" = '@dom-bare.example smtp:[10.0.0.9]|@dom-new.example smtp:[mail.dom-new.example]:2525|@dom-own.example smtp:[10.0.0.21]|@dom-plain.example :|' ]; then
+        ok "maia-db-check --domains says which of an old mail server's domains and routes Maia lacks, and adds them; a route that works stays"
+    else
+        fail "--domains: before $(tr '\t\n' ' |' <<<"$domains_before"); --write: status $domains_rc, $(tail -n 3 "$domains_work/list.err"); after $(tr '\t\n' ' |' <<<"$domains_after"); in the database $domains_now"
+    fi
+    for domain in dom-new dom-bare dom-own dom-plain; do
+        sql <<<"DELETE FROM maia_domains WHERE domain = '@$domain.example'; DELETE FROM maia_users WHERE user_name = '@$domain.example'; DELETE FROM users WHERE email = '@$domain.example'; DELETE FROM policy WHERE policy_name = '@$domain.example';"
+    done
 
     # The backup, into a folder of the host's.
     names_backup=$(mktemp -d)

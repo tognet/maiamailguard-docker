@@ -451,6 +451,17 @@ under, and on request backs the database up, upgrades the layout
 filter's image has it too, for a host without this container. See
 [Moving an existing Maia in](README.md#moving-an-existing-maia-in).
 
+**An old database, copied into a new one.** `maia-db-import`, in the same two
+images, reads an old Maia's database of either kind, from its server or from a
+dump, and writes its rows into the one these containers use, for
+`maia-setup --import-db`. It does not go by way of the old layout: the current
+one is the old one with a few columns more, and with mail and addresses as
+bytes where they were text, so each value is converted as it passes, by the
+same rules as `maiadbtool.pl --upgrade-layout`. That is also why it works from
+MySQL to PostgreSQL and back, and from servers that today's dump programs
+refuse. See
+[An old database, copied into a new one](README.md#an-old-database-copied-into-a-new-one).
+
 ## Looking it over: maia-setup --check
 
 `./maia-setup --check` says what is right and what is not on a host, and
