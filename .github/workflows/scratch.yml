@@ -1,0 +1,16 @@
+name: scratch
+on:
+  push:
+    branches: [scratch-old-hosts]
+concurrency:
+  group: scratch
+  cancel-in-progress: true
+jobs:
+  db-import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build --target maia-database -t maia-database:ci .
+      - run: docker build --target maia-cron -t maia-cron:ci .
+      - run: tests/db-import.sh

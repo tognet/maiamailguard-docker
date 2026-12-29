@@ -55,6 +55,7 @@ in_cron() {
     [ "$to" = new ] || type=pgsql
     docker run --rm -i --network "$net" -e MAIA_DB_TYPE="$type" -e MAIA_DB_HOST="$net-$to" -e MAIA_DB_PASSWORD=pw -e MAIA_DB_NAME=maia -e MAIA_DB_USER=maia \
         -e MAIA_MAIL_DOMAIN=example.org -e MAIA_ADMIN_EMAIL=new@example.org -e MAIA_BASE_URL=https://maia.example.org -e MAIA_REINJECT_HOST=maia-mx \
+        -e MAIA_SMTP_HOST=smtp.example.org \
         -v "$root/tests:/tests:ro" -v "$work:/work:ro" "$@"
 }
 old_password="it's \"old\""
