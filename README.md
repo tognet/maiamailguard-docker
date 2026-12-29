@@ -10,8 +10,8 @@ that carries fixes on their way into it; see
 
 **Status: work in progress.** The five images build from this repository and
 pass its tests, on Linux with Docker and on FreeBSD with Podman
-([On FreeBSD](#on-freebsd)); nothing is published to a registry yet, and the
-mail server and filter have not yet carried real mail.
+([On FreeBSD](#on-freebsd)). On Linux they filter a site's real mail. Nothing
+is published to a registry yet.
 
 ```
                  port 25              LMTP, port 10024
@@ -473,6 +473,13 @@ what changed; without `--build` the old images would keep running. `.env` and
 your files in `/opt/maia` stay as they are. Run `./maia-setup` again only to
 change an answer.
 
+Give the containers a minute or two, and then see that all is well, with an
+address of yours for the test messages:
+
+```sh
+./maia-setup --check --mail=you@example.com
+```
+
 **Security updates.** The images are built from Debian's packages, and
 `git pull` brings no new ones. Rebuild from scratch now and then, once a
 month for example, to pick up Debian's security updates:
@@ -818,8 +825,8 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
 with nothing but the standard tools every Linux has.
 
 - **What it asks.** On a host with no Maia yet, first how it begins: a new
-  Maia; taking over from an earlier Maia (before 1.0.6) by using its
-  database; or joining a Maia of these containers that already works (see
+  Maia; importing an earlier Maia (before 1.0.6) and using its database; or
+  joining this host to an existing Maia container deployment (see
   [Adding a host](#adding-a-host)). Then what runs on this host: everything,
   or everything but the database beside a database server you already have,
   or a choice of parts for one host of several. Then only what that layout
@@ -854,10 +861,10 @@ with nothing but the standard tools every Linux has.
   root, it also offers to prepare the host: Docker on Linux (see
   [Docker on Linux](#docker-on-linux)), Podman on FreeBSD (see
   [On FreeBSD](#on-freebsd)).
-- **From an earlier installation.** `--from DIR` reads the old installation's
+- **An earlier installation's configuration.** `--import DIR` reads its
   `maiad.conf`, `maia.conf` and `config.php` (copies of them, in `DIR`), and
   offers what they say as the answers; the settings the site changed go to
-  your own files. See
+  your own files. Nothing is done to the old installation. See
   [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs
   `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
@@ -873,6 +880,20 @@ with nothing but the standard tools every Linux has.
   see [Your own files](#your-own-files). The file holds the database
   password, so it is written for its owner only. If the tool finds one that
   other accounts on the host can read, it closes it and says so.
+
+- **A check at the end.** After it has started the containers, it offers to
+  wait until they are ready and to look everything over:
+
+  ```sh
+  ./maia-setup --check --mail=you@example.com
+  ```
+
+  Run that again after every change of the configuration and after every
+  upgrade, once the containers have had a minute to start. It changes
+  nothing. With `--mail` it sends three messages through the mail server and
+  follows them: a clean one, and samples of spam and of a virus.
+- **Help.** `./maia-setup --help` has the commands on one screen, and
+  `./maia-setup --help TOPIC` the details of one of them.
 
 **Without the tool:** copy `.env.example` to `.env`, edit it, and start. Docker
 Compose does nothing, not even build, before `.env` exists.
@@ -1641,8 +1662,8 @@ database, from a file (see [Through a file](#through-a-file) below).
   It is kept beside what is shared, under the same passphrase. A new
   passphrase keeps it.
 
-**On the new host,** run `./maia-setup` and choose "Join a Maia of these
-containers that already works", or `./maia-setup --join`:
+**On the new host,** run `./maia-setup` and choose "Join this host to an
+existing Maia container deployment", or `./maia-setup --join`:
 
 - **What runs there:** a mail server and filter (the default), a filter, a
   mail server, a web interface, or a choice of these. Never the database or
@@ -1773,9 +1794,9 @@ changed later under System Configuration in the web interface.
 
 #### The settings of an earlier installation
 
-`maia-setup --from DIR` takes them over from the configuration files of an
+`maia-setup --import DIR` reads them from the configuration files of an
 earlier Maia, from 1.0.4 on. Copy these from the old host into one folder
-on this one:
+on this one; nothing is done to the old host itself:
 
 - `maiad.conf` (Maia 1.0 called it `amavisd.conf`), from the host that ran
   the filter;
@@ -1787,7 +1808,7 @@ on this one:
 Whatever of these the folder has is enough; then:
 
 ```sh
-./maia-setup --from /root/old-maia
+./maia-setup --import /root/old-maia
 ```
 
 The files are read as text, on this host, before anything else; nothing in
@@ -1812,7 +1833,7 @@ them is run, and they are not changed.
   `cron/maia.local.conf` and `web/config.local.php`, after the comments of
   the starter file, as the old file had it. A file of yours that already sets
   something is not changed: the old settings go beside it, as
-  `maiad.local.conf.from-earlier` and the like, to copy over by hand.
+  `maiad.local.conf.imported` and the like, to copy over by hand.
 - **Left out,** each with its reason: values that are Maia's own, in any
   version's templates (`setup/maia-defaults.txt` lists them), so that the
   new version's defaults apply; what the images set themselves (the old
@@ -1823,14 +1844,14 @@ them is run, and they are not changed.
   setting, such as an `if`, or a `read_hash()` of a file on the old host.
 
 At the end it shows what it took, from which file, and what it left out,
-and keeps the list, line by line, as `/opt/maia/from-earlier-installation.txt`.
+and keeps the list, line by line, as `/opt/maia/import-report.txt`.
 Passwords are in neither. `--print` shows the `.env` and the settings for
 your files that it would write, and the list, and writes nothing.
 
 Run it on each new host with the same folder: each takes what its parts
 need, and the list names the settings meant for the others. The mail
-templates are not taken over (copy the ones the site changed into
-`/opt/maia/templates`), nor SpamAssassin's files: `maia-sa-clean` does those
+templates are not imported (copy the ones the site changed into
+`/opt/maia/templates`), nor are SpamAssassin's files: `maia-sa-clean` does those
 (see [Files from an earlier installation](#files-from-an-earlier-installation)).
 With a database in use, what is in it is looked at as described next.
 
@@ -1874,9 +1895,9 @@ unless `--db-layout upgrade`, `--db-names migrate` or `--db-accounts rename`
 says so;
 `--db-own-backup` goes on where no backup can be made from here, and
 `--no-db-check` skips the check. The next steps it prints then say how to
-take over from the old installation: stop its `maiad` and its cron jobs once
+replace the old installation: stop its `maiad` and its cron jobs once
 this host takes the mail, give `MAIA_KEY_FILE` the key of mail it stored
-encrypted (`--from` does, when the key is in its folder), and bring its
+encrypted (`--import` does, when the key is in its folder), and bring its
 SpamAssassin files over with `maia-sa-clean` (see
 [Files from an earlier installation](#files-from-an-earlier-installation)).
 
@@ -2656,9 +2677,9 @@ stand-in for `host-setup.sh`, it also checks the offer to prepare the host,
 Docker on Linux and Podman on FreeBSD: when it is asked and with which
 choice first, what each choice does and in which order, and that `--yes`
 alone, `--no-host-setup` and a run that is not root's leave the host alone.
-For `--from`, it reads made-up configuration files of a Maia 1.0.4 from
+For `--import`, it reads made-up configuration files of a Maia 1.0.4 from
 FreeBSD's package and of a Maia 1.05 on Linux
-(`tests/from-earlier-fixture.sh`): the answers, the `.env` lines, your own
+(`tests/import-fixture.sh`): the answers, the `.env` lines, your own
 files and the key, what the command line, a current `.env`, a file of yours
 with settings and Maia's own database change, and that no password is shown.
 The reader is run under every awk on the machine (gawk, mawk, BusyBox's,
@@ -2729,7 +2750,7 @@ Podman, Compose, the health checks and a start at boot. It also checks that
 `maia-setup` writes the machine's release, and the start-up warning: none for
 an image of the machine's release or an older one, and, on a 15.1 machine, one
 for a newer one; and
-that `maia-setup --from` reads an earlier installation's files with FreeBSD's
+that `maia-setup --import` reads an earlier installation's files with FreeBSD's
 own `sh` and `awk`. `menus.sh` runs
 `tests/setup-menus.py` with `bsddialog`, and the plain-text questions
 through a pipe, with what they propose from the machine. Then each image is built from

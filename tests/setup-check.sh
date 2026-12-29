@@ -149,10 +149,10 @@ for candidate in "${@:-dash}"; do
     printf '%s\n' "warn a thing that wants a look, and is told of in a line that is longer than the screen is wide, so that it is folded" \
         "do docker compose restart maia-mx" "bad a thing that does not work" "note neither" "a line of another kind" >"$FAKE/maia-mx/lines-mx-check"
     touch "$FAKE/maia-cron/missing"
-    printf 'x\n' >"$host/opt/cron/maia.local.conf.from-earlier"
+    printf 'x\n' >"$host/opt/cron/maia.local.conf.imported"
     check 2 "the lines of a container's check: shown and counted; an image without one is said to be older" \
         'warning a thing that wants a look' '-> docker compose restart maia-mx' 'problem a thing that does not work' '-- neither' '!another kind' \
-        'the image of maia-cron is older than this check' 'maia.local.conf.from-earlier' 'Mail server: a thing that does not work' '1 problem, 2 warnings'
+        'the image of maia-cron is older than this check' 'maia.local.conf.imported' 'Mail server: a thing that does not work' '1 problem, 2 warnings'
     # (A path may be longer: it is never broken.)
     if awk 'length > 80 && NF > 2' "$host/out" | grep -q .; then fail "lines wider than 80: $(awk 'length > 80' "$host/out")"; else ok "no line is wider than 80"; fi
 

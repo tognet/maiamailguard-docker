@@ -6,7 +6,8 @@ the tool runs on a pseudo-terminal, and for each screen this waits until the
 screen's title has been drawn and then presses keys.
 
   1. A first setup of everything on one host, with the time zone picked from
-     the region and city lists, and "yes" to building and starting.
+     the region and city lists, "yes" to building and starting, and to
+     checking it all once the containers are up.
   2. A second run that keeps every answer, and "no" to building and starting.
   3. Esc at the first question: nothing is written.
      3b. Joining a Maia that works, through the menus; 3c. then --sync on
@@ -229,8 +230,12 @@ def main():
         ("Time zone: Europe", "B" + ENTER),                 # the first city with B
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
+        ("Check this Maia now?", ENTER),
+        ("Test messages", ENTER),                           # to the address offered
     ]
-    status, drawn, missing = drive(command, first)
+    os.environ["CONTAINERS_UP"] = "1"
+    status, drawn, missing = drive(command, first, seconds=40)
+    del os.environ["CONTAINERS_UP"]
     if missing:
         fail(f"first setup: the screen '{missing}' never came")
         print(drawn[-1500:])
@@ -270,6 +275,12 @@ def main():
         ok("after the menus, the next steps are on an ordinary screen")
     else:
         fail("the next steps were not shown after the menus")
+    if "Three messages to postmaster@example.net" in drawn and "maia-scan is ready" in drawn \
+            and drawn.index("maia-scan is ready") < drawn.index("Three messages to") < drawn.index("What comes next:"):
+        ok("Enter after the start waits for the containers and checks them, with test messages to the address offered")
+    else:
+        fail("the check after the start")
+        print(drawn[-3000:])
 
     # --- 2. again, keeping everything --------------------------------------------
     before = open(env_file).read() if os.path.exists(env_file) else ""
@@ -379,6 +390,7 @@ def main():
         ("Keep Europe/Berlin", ENTER),                      # the time zone shared
         ("Write these answers?", ENTER),
         ("Build the images and start Maia now?", ENTER),
+        ("Check this Maia now?", TAB + ENTER),              # No
     ], seconds=30)
     del os.environ["SHARE_FIXTURE"]
     got = settings(os.path.join(joined, "opt", ".env")) if os.path.exists(os.path.join(joined, "opt", ".env")) else {}
@@ -533,6 +545,7 @@ def main():
         ("Write these answers?", ENTER),
         ("Prepare this host for Podman", ENTER),                # prepare it now
         ("Build the images and start Maia now?", ENTER),
+        ("Check this Maia now?", TAB + ENTER),              # No
     ])
     want = ["host-setup --show (without .env)", "host-setup (with .env)"]
     if missing:
@@ -580,6 +593,7 @@ def main():
         ("Build the images and start Maia now?", ENTER),
         ("SpamAssassin's data (1 of 2)", ENTER),            # the rest of it
         ("SpamAssassin's data (2 of 2)", UP + ENTER),       # keep the names
+        ("Check this Maia now?", TAB + ENTER),              # No
     ], system="FreeBSD" if PROGRAM == "bsddialog" else "Linux", given=[
         "COMPOSE_PROFILES=cron,scan,web", "MAIA_DB_TYPE=pgsql", "MAIA_DB_HOST=db.example.com", "MAIA_DB_NAME=maia",
         "MAIA_DB_USER=maia", "MAIA_DB_PASSWORD=secret", "--database-in-use", "MAIA_MAIL_DOMAIN=example.com",
@@ -607,6 +621,7 @@ def main():
         ("Write these answers?", ENTER),
         ("Prepare this host for Docker", ENTER),                # prepare it now
         ("Build the images and start Maia now?", ENTER),
+        ("Check this Maia now?", TAB + ENTER),              # No
     ], system="Linux")
     if missing:
         fail(f"Linux: the screen '{missing}' never came")
