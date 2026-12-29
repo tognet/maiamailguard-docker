@@ -512,6 +512,7 @@ if [ -n "$db_client" ]; then
             db_put charset "$(db_ask "SHOW VARIABLES LIKE 'character_set_database'" | cut -f 2)"
             # A password as MySQL 4.0 kept it has 16 characters: today's clients refuse it.
             hash=$(db_ask "SHOW GRANTS" | sed -n "s/.*IDENTIFIED BY PASSWORD '\([^']*\)'.*/\1/p" | head -n 1)
+            # (MySQL 5.5's last versions do not show it.)
             case "$hash" in "" | "*"*) ;; *) [ "${#hash}" != 16 ] || db_put old_password yes ;; esac
             db_put skip_networking "$(db_ask "SHOW VARIABLES LIKE 'skip_networking'" | cut -f 2)"
         else

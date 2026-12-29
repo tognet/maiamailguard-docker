@@ -150,7 +150,9 @@ for db in mysql pgsql; do
         fail "the database's facts:"; grep -v '^password' $in/database; cat /tmp/said
     fi
     if [ $db = mysql ]; then
-        if [ "$(value old_password database)" = yes ] && grep "in the form of MySQL 4.0" $in/database-access.txt >/dev/null; then ok "a password hash of MySQL 4.0's kind is noticed"; else fail "the old password hash"; grep -v '^password' $in/database; fi
+        if [ $release = wheezy ]; then
+            [ "$(value old_password database)" != yes ] || ok "a password hash of MySQL 4.0's kind is noticed (MySQL 5.5 does not say as a rule)"
+        elif [ "$(value old_password database)" = yes ] && grep "in the form of MySQL 4.0" $in/database-access.txt >/dev/null; then ok "a password hash of MySQL 4.0's kind is noticed"; else fail "the old password hash"; grep -v '^password' $in/database; fi
         gzip -dc $in/database.sql.gz >/tmp/dump
         # (a text as it is, or in hexadecimal as well)
         if grep -i '0x00FF10800A27225C' /tmp/dump >/dev/null && { grep "caf$(printf '\303\251')" /tmp/dump || grep -i 0x636166C3A9 /tmp/dump; } >/dev/null; then
