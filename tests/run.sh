@@ -1989,6 +1989,18 @@ if [ "$scan_up" = 1 ]; then
     else
         fail "SpamAssassin in the filter does not load Pyzor and Razor: $(grep -i -e pyzor -e razor <<<"$plugins" | head -n 4 | tr '\n' '|')"
     fi
+    # And it checks mail against the DMARC policy of the domain it says it is
+    # from: tests/dmarc-check.sh, inside the filter.
+    docker exec "$scan" mkdir -p /tmp/dmarc-check
+    docker exec -i "$scan" sh -c 'cat >/tmp/dmarc-check/dns-stub.pl' <"$root/tests/dns-stub.pl"
+    docker exec -i "$scan" sh -c 'cat >/tmp/dmarc-check/check.sh' <"$root/tests/dmarc-check.sh"
+    dmarc_said=$(docker exec "$scan" sh /tmp/dmarc-check/check.sh 2>&1 || true)
+    if [ "$dmarc_said" = $'example.com DMARC_REJECT\nexample.net DMARC_QUAR\nexample.edu DMARC_NONE\nexample.org DMARC_PASS' ]; then
+        ok "SpamAssassin in the filter tells mail that fails its domain's DMARC policy from mail that passes"
+    else
+        fail "SpamAssassin in the filter does not check DMARC: $(tr '\n' '|' <<<"$dmarc_said") $(docker exec "$scan" sh -c 'head -n 12 /tmp/dmarc-check/dmarc.log; tail -n 3 /tmp/dmarc-check/scan.err' 2>&1 | tr '\n' '|')"
+    fi
+    docker exec "$scan" rm -rf /tmp/dmarc-check
     # Its Message size limit row, with MySQL and MariaDB: maiad's limit
     # against the server's max_allowed_packet (64M in both test servers).
     if [ "$db_type" = mysql ] && docker exec "$scan" grep -q 'Message size limit' /var/lib/maia/scripts/configtest.pl; then

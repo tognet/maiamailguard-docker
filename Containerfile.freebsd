@@ -944,7 +944,7 @@ ARG MAIA_CLAMAV_RAR
 # What maiad needs beyond perl-base, as in the Dockerfile:
 #   Perl modules   MIME::Tools, Net::Server, Archive::Zip, Convert::TNEF,
 #                  Convert::UUlib, Unix::Syslog; for SpamAssassin's tests: SPF,
-#                  DKIM, Razor, Net::CIDR::Lite, Encode::Detect, LWP
+#                  DKIM, DMARC, Razor, Net::CIDR::Lite, Encode::Detect, LWP
 #   pyzor          the Pyzor client SpamAssassin runs for each message
 #   ClamAV         clamd and freshclam
 #   unpackers      for looking inside attachments (file, bzip2, cpio and pax
@@ -959,7 +959,7 @@ RUN set -eux; \
     [ -n "$pyzor" ]; \
     pkg install -y \
         p5-MIME-Tools p5-Net-Server p5-Archive-Zip p5-Convert-TNEF p5-Convert-UUlib \
-        p5-Unix-Syslog p5-Mail-SPF p5-Mail-DKIM p5-Net-CIDR-Lite p5-Encode-Detect \
+        p5-Unix-Syslog p5-Mail-SPF p5-Mail-DKIM p5-Mail-DMARC p5-Net-CIDR-Lite p5-Encode-Detect \
         p5-libwww razor-agents "$pyzor" \
         clamav lzop cabextract gnupg curl; \
     for optional in p5-LWP-Protocol-https arc arj nomarch lha rpm2cpio 7-zip; do \
@@ -985,6 +985,7 @@ RUN set -eux; \
     install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp; \
     install -d -o maia -g maia -m 0755 /var/lib/maia/.razor /var/lib/maia/.pyzor; \
     command -v pyzor; \
+    perl -MMail::DMARC::PurePerl -e 'print "Mail::DMARC ", Mail::DMARC::PurePerl->VERSION, "\n"'; \
     # SpamAssassin's rule updates are in /var/lib/spamassassin, where
     # /var/db/spamassassin leads (perl-base), so that the same volume serves
     # both systems. The rules fetched when perl-base was built start it off.
