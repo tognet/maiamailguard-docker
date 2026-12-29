@@ -222,16 +222,16 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   The build stops if a download has another checksum. The images keep the file
   they were built from in `/usr/share/doc/spamassassin`.
 - **Fixes that the release does not have yet.** The same file can name a patch
-  beside it: changes of SpamAssassin's own, made since the release, and of
-  Maia's. The build adds it, and stops if it does not fit. For 4.0.3 it has
-  twelve and one of Maia's, listed at its top, for Bayes and TxRep in a
-  database: records of a sender counted wrong, points taken from the record of
-  the wrong relay when mail is corrected from spam to ham (SpamAssassin's bug
-  8691), learned words lost, deadlocks in PostgreSQL between a scan and
+  beside it: changes of SpamAssassin's own, made since the release. The build
+  adds it, and stops if it does not fit. For 4.0.3 it has fourteen, listed at
+  its top, for Bayes and TxRep in a database: records of a sender counted
+  wrong, points taken from the record of the wrong relay when mail is
+  corrected from spam to ham, learned words lost, the links of HTML mail not
+  learned right after a scan, deadlocks in PostgreSQL between a scan and
   learning, and a lock left behind by a scan that ran into its time limit. On
   FreeBSD the patch goes into the package's modules, while the package is that
   same release and does not have the fixes itself. The version says that they
-  are there: `4.0.3-maia20261228` is 4.0.3 with the fixes of that date, in
+  are there: `4.0.3-maia20261229` is 4.0.3 with the fixes of that date, in
   `spamassassin -V` and in the `X-Spam-Checker-Version` header. SpamAssassin's
   own number, which rules and `sa-update` go by, is 4.0.3's.
 - **TxRep's settings.** `auto_welcomelist_distinguish_signed 0` and

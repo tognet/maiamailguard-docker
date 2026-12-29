@@ -28,14 +28,14 @@ ARCHIVE=https://archive.apache.org/dist/spamassassin/source/%s
 # Why, in a few words, for the installer's question
 REASON=fixes 60 security issues that every earlier release has
 
-# Fixes that this release does not have yet, SpamAssassin's own and one of
-# Maia's, added to it before it is built: a patch in this file's folder
-# (patch -p1), whose first lines say what is in it and where it is from; how
-# many of them are SpamAssassin's own; what they are for, in a few words; and
-# the tag that the patch gives the version (4.0.3-maia20261228): the date of
-# this set of fixes, a new one whenever the patch changes, which has a host
-# with an older one build it again. No lines where the release needs none.
+# Fixes that this release does not have yet, SpamAssassin's own, added to it
+# before it is built: a patch in this file's folder (patch -p1), whose first
+# lines say what is in it and where it is from; how many of them there are;
+# what they are for, in a few words; and the tag that the patch gives the
+# version (4.0.3-maia20261229): the date of this set of fixes, a new one
+# whenever the patch changes, which has a host with an older one build it
+# again. No lines where the release needs none.
 PATCH=spamassassin-4.0.3-fixes.patch
-PATCH_TAG=maia20261228
-PATCH_FIXES=12
+PATCH_TAG=maia20261229
+PATCH_FIXES=14
 PATCH_REASON=bugs that every release so far has: in the database, it can miscount what it knows of a sender (TxRep), lose words it has learned (Bayes), and leave a lock that stops the rest

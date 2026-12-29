@@ -199,6 +199,11 @@ def main():
     os.environ["DOCKER_LOG"] = log
     # Never this machine's real /opt/maia.
     os.environ.setdefault("MAIA_SETUP_DEFAULT_DIR", os.path.join(work, "default-folder"))
+    # Nor its DNS resolvers: how many it has, and of what kind, changes what the
+    # questions say, and a longer text can take a screen more.
+    os.environ["MAIA_SETUP_RESOLV_CONF"] = os.path.join(work, "resolv.conf")
+    with open(os.environ["MAIA_SETUP_RESOLV_CONF"], "w") as handle:
+        handle.write("nameserver 192.0.2.53\n")
     if PROGRAM == "bsddialog":
         if not os.environ.get("HOST_SETUP_STANDIN"):
             fail("MENU_PROGRAM=bsddialog needs HOST_SETUP_STANDIN")
