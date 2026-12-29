@@ -31,7 +31,8 @@ trap 'rm -rf "$work"' EXIT
 # Stopped by the workflow's time limit (SIGTERM): clean up all the same.
 trap 'exit 143' INT TERM
 
-pkg install -y python3 >/dev/null 2>&1 || true
+# (Perl for maia-export, which every old host of Maia's has.)
+pkg install -y python3 perl5 >/dev/null 2>&1 || true
 stub=$work/stub
 # shellcheck source=../stand-ins.sh
 . "$root/tests/stand-ins.sh"

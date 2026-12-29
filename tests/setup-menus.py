@@ -12,7 +12,7 @@ screen's title has been drawn and then presses keys.
      2b. A run that changes a few on the screens, and goes back between them.
   3. Esc at the first question: nothing is written.
      3a. Importing two old hosts from maia-export's files: they differ, and
-     the second is chosen.
+     the second is chosen. Then --import-db, with another server typed in.
      3b. Joining a Maia that works, through the menus; 3c. then --sync on
      that host: the differences in a box to scroll, chosen one by one.
   4. An .env that is a plain file in the checkout, readable by everyone: "yes"
@@ -383,6 +383,10 @@ def main():
         subprocess.run([os.path.join(root, "maia-export"), "--yes", "--out", os.path.join(imported, "files")], check=True,
                        stdout=subprocess.DEVNULL, env=dict(os.environ, MAIA_EXPORT_ROOT=old, MAIA_EXPORT_HOST=name,
                                                            MAIA_EXPORT_PS=os.path.join(old, "ps")))
+    # What maia-db-check finds of the domains, from the stand-in
+    os.environ["DB_DOMAINS"] = os.path.join(imported, "domains")
+    with open(os.environ["DB_DOMAINS"], "w") as handle:
+        handle.write("add\texample.net\tsmtp:[mail.example.net]\nroute\texample.org\tsmtp:[10.0.0.9]\tmail.example.org\n")
     status, drawn, missing = drive([setup, "--dir", imported, f"MAIA_DIR={imported}/opt"], [
         ("Maia Mailguard setup", ""),
         (OK, ENTER),
@@ -398,8 +402,14 @@ def main():
         ("Web interface and logins", ENTER),
         ("Outgoing mail and time zone", ENTER),
         ("Write these answers?", ENTER),
-        ("Build the images and start Maia now?", TAB + ENTER),
+        ("Build the images and start Maia now?", ENTER),
+        ("The old host's SpamAssassin files", ENTER),       # use them
+        ("The old mail server's domains", DOWN + ENTER),    # show them first
+        ("sent to smtp:[10.0.0.9] there", TEXT_DONE),
+        ("The old mail server's domains", ENTER),           # add them
+        ("Check this Maia now?", ESC),
     ], seconds=30)
+    del os.environ["DB_DOMAINS"]
     got = settings(os.path.join(imported, "opt", ".env")) if os.path.exists(os.path.join(imported, "opt", ".env")) else {}
     if missing:
         fail(f"importing: the screen '{missing}' never came")
@@ -407,11 +417,35 @@ def main():
     elif status == 0 and got.get("MAIA_MX_HOSTNAME") == "mx2.example.net" and got.get("MAIA_DB_HOST") == "sql1.example.net" \
             and got.get("MAIA_BASE_URL") == "http://mail.example.org/maia" \
             and os.path.exists(os.path.join(imported, "opt", "import", "mail.example.org", "amavisd.conf")) \
-            and "The old hosts differ" in drawn:
-        ok("importing two old hosts through the menus: the one chosen counts, and what the other has otherwise is listed")
+            and "The old hosts differ" in drawn and "Added: 1 domains, and 1 routes" in drawn \
+            and os.path.exists(os.path.join(imported, "opt", "spamassassin", "local.cf")):
+        ok("importing two old hosts through the menus: the one chosen counts, what the other has otherwise is listed, "
+           "SpamAssassin's files are made ready, and the domains added")
     else:
         fail(f"importing through the menus: status {status}, .env {got}")
         print(drawn[-1500:])
+
+    # Then --import-db there: the old database, as the old host's file says it,
+    # with another server typed in, and the copy.
+    log_before = open(log).read() if os.path.exists(log) else ""
+    status, drawn, missing = drive([setup, "--import-db", "--dir", imported], [
+        ("The old database", DOWN + DOWN + ENTER),          # the server
+        ("Its name or address", BACKSPACE * 30 + "10.2.2.2" + ENTER),
+        ("The old database", ENTER),
+        ("Copy the old database?", ENTER),
+        ("Check this Maia now?", ESC),
+    ], seconds=30)
+    asked = open(log).read()[len(log_before):] if os.path.exists(log) else ""
+    if missing:
+        fail(f"--import-db: the screen '{missing}' never came")
+        print(drawn[-1500:])
+    elif status == 0 and "old database: host\t10.2.2.2" in asked and "maia-db-import --copy" in asked \
+            and asked.index("compose stop") < asked.index("maia-db-import --copy") < asked.index("maia-db-check --report") < asked.index("compose up -d (") \
+            and "The old Maia, whose database was copied" in drawn:
+        ok("--import-db through the menus: the old server as the file says it, another one typed in, the copy, and the start")
+    else:
+        fail(f"--import-db through the menus: status {status}")
+        print(asked[-1500:], drawn[-1500:])
 
     # --- 3b. joining a Maia that works -------------------------------------------
     # What the stand-in for maia-share hands over: a setting asked about, one

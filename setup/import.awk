@@ -1171,6 +1171,9 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
         print "  For " (part == "scan" ? "maiad.local.conf" : part == "cron" ? "maia.local.conf" : "config.local.php") ":"
         carried_list(x, m, part)
     }
+    as_is("jobs")
+    as_is("templates")
+    as_is("postfix")
     if (daemon_user != "" && daemon_user != "maia") {
         printf "\nSpamAssassin's data:\n"
         print "  maiad ran as " daemon_user ", and SpamAssassin filed its Bayes data and sender"
@@ -1210,6 +1213,17 @@ function report(    n, i, f, a, line, m, final, k, part, file, ln, nm, why, cnt,
     n = rl("also", a)
     if (n) printf "\nAlso there:\n"
     for (i = 1; i <= n; i++) print "  " a[i]
+}
+# as_is NAME: a part of the list that is written already. A line that begins
+# with "+" is for the whole list only, one with "-" for the short one only.
+function as_is(name,    a, n, i, c) {
+    n = rl(name, a)
+    if (n) print ""
+    for (i = 1; i <= n; i++) {
+        c = substr(a[i], 1, 1)
+        if (c == "+" || c == "-") { if ((c == "+") == (full ? 1 : 0)) print substr(a[i], 2) }
+        else print a[i]
+    }
 }
 function carried_list(x, m, part,    i, f, line, file) {
     line = ""; file = ""

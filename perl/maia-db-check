@@ -35,6 +35,16 @@
 #       where both hold the same token or sender, their counts are added.
 #       An account's own Bayes data (maia-user-N) is never touched.
 #
+#   maia-db-check --domains FILE [--write]
+#       Compares the domains that an old mail server took mail for with Maia's:
+#       FILE (- for standard input) has a domain a line, with the route its mail
+#       took after a tab, written as Maia's Domain Transport is, or none. Says
+#       what differs, a line each: "add" a domain that Maia has not; "route",
+#       one that has no Transport, or one that maia-mx can not use; "differs",
+#       one that has another. With --write it adds the first (maiadbtool.pl
+#       --add-domain) and sets the second; a Transport that can be used is
+#       never changed.
+#
 # Run in the maia-cron or maia-scan container, which have the database
 # settings:
 #   docker compose run --rm --no-deps maia-cron maia-db-check
@@ -42,8 +52,8 @@
 # Exit status: 0 done (for the report: the database could be read); 1 failed,
 # nothing changed; 3 the database could not be reached.
 #
-# Nothing but --backup, --upgrade-layout, --migrate-names and the two for the
-# accounts writes anything, and those only to what they name. While the first
+# Nothing but --backup, --upgrade-layout, --migrate-names, the two for the
+# accounts and --write writes anything, and those only to what they name. While the first
 # three run, nothing else may write to the database: stop maiad and Maia's
 # scripts on every host first. The accounts can be renamed meanwhile.
 use strict;
@@ -64,11 +74,12 @@ my $account_re = qr/^maia-user-[0-9]+\z/;
 my %opt = (to => 'maia');
 GetOptionsFromArray(\@ARGV, \%opt,
     'report', 'check', 'backup=s', 'upgrade-layout', 'migrate-names=s', 'to=s',
-    'rename-accounts', 'restore-accounts', 'help|h')
+    'rename-accounts', 'restore-accounts', 'domains=s', 'write', 'help|h')
     or usage(1);
 usage(0) if $opt{help};
 usage(1) if @ARGV;
-my $actions = grep { defined $opt{$_} } qw(backup upgrade-layout migrate-names rename-accounts restore-accounts);
+my $actions = grep { defined $opt{$_} } qw(backup upgrade-layout migrate-names rename-accounts restore-accounts domains);
+usage(1) if $opt{write} && !defined $opt{domains};
 usage(1) if $actions > 1 || ($actions && ($opt{report} || $opt{check})) || ($opt{report} && $opt{check});
 
 sub usage {
@@ -77,7 +88,8 @@ sub usage {
              . "       maia-db-check --backup DIR\n"
              . "       maia-db-check --upgrade-layout\n"
              . "       maia-db-check --migrate-names NAME[,NAME...] [--to maia]\n"
-             . "       maia-db-check --rename-accounts | --restore-accounts\n";
+             . "       maia-db-check --rename-accounts | --restore-accounts\n"
+             . "       maia-db-check --domains FILE [--write]\n";
     if ($status) { print STDERR $text; } else { print $text; }
     exit $status;
 }
@@ -650,6 +662,81 @@ sub rename_accounts {
     return system('maia-as-maia', $maiadbtool, "--$option") == 0 ? 0 : 1;
 }
 
+# --- the domains and routes of an old mail server ---------------------------------
+# The delivery services that maia-mx has (maia-mx-transports asks its Postfix).
+my $service = qr/^(?:smtp|relay|lmtp|error|discard|retry|local|virtual)?:/;
+# The same route, written in two ways: relay:[host] and smtp:[host]:25
+sub plain_route {
+    my ($r) = @_;
+    $r = lc $r;
+    $r =~ s/^(?:relay)?:/smtp:/;
+    $r =~ s/:25\z//;
+    return $r;
+}
+sub domains {
+    my ($file, $write) = @_;
+    my $fh = \*STDIN;
+    if ($file ne '-') { open($fh, '<', $file) or die "maia-db-check: $file: $!\n"; }
+    my (@wanted, %seen);
+    while (my $line = <$fh>) {
+        $line =~ s/\r?\n\z//;
+        next if $line =~ /^\s*(?:#|\z)/;
+        my ($domain, $route) = split /\t/, $line;
+        ($domain, $route) = (lc $domain, defined $route ? $route : '');
+        if ($domain !~ /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+\z/ || length($domain) > 250) {
+            say_log("not a domain name, left out: $domain");
+            next;
+        }
+        if ($route ne '' && ($route !~ $service || $route !~ /^[ -~]{1,250}\z/)) {
+            say_log("not a route that maia-mx can use, left out: $route ($domain)");
+            $route = '';
+        }
+        push @wanted, [$domain, $route] unless $seen{$domain}++;
+    }
+    my %has;
+    for my $row (@{ $dbh->selectall_arrayref("SELECT domain, transport FROM maia_domains WHERE domain <> '\@.'") }) {
+        my ($domain, $transport) = @$row;
+        $has{ lc $domain } = [$domain, defined $transport && $transport ne ':' ? $transport : ''];
+    }
+    my (@add, @route, $same, $status);
+    $same = 0;
+    for my $w (@wanted) {
+        my ($domain, $route) = @$w;
+        my $row = $has{"\@$domain"};
+        if (!$row) {
+            push @add, $domain;
+            push @route, ["\@$domain", $route] if $route ne '';
+            print "add\t$domain\t$route\n";
+        } elsif ($row->[1] ne '' && $row->[1] !~ $service) {
+            # (":" is Maia's way to say: the usual way)
+            push @route, [$row->[0], $route ne '' ? $route : ':'];
+            print "route\t$domain\t$route\t$row->[1]\n";
+        } elsif ($route eq '' || plain_route($row->[1]) eq plain_route($route)) {
+            $same++;
+        } elsif ($row->[1] eq '') {
+            push @route, [$row->[0], $route];
+            print "route\t$domain\t$route\t$row->[1]\n";
+        } else {
+            print "differs\t$domain\t$route\t$row->[1]\n";
+        }
+    }
+    print "same\t$same\n";
+    return 0 unless $write;
+    while (my @some = splice @add, 0, 50) {
+        my ($failed, $text) = run_maiadbtool('--add-domain', join(',', @some));
+        next unless $failed;
+        say_log("maiadbtool.pl --add-domain: " . one_line($text));
+        $status = 1;
+    }
+    for my $r (@route) {
+        my $n = $dbh->do('UPDATE maia_domains SET transport = ? WHERE domain = ?', undef, $r->[1], $r->[0]);
+        next if count($n) > 0;
+        say_log("no Transport could be set for $r->[0]: Maia has no such domain");
+        $status = 1;
+    }
+    return $status ? 1 : 0;
+}
+
 # --- moving the data to one name --------------------------------------------------
 # The statements that differ: PostgreSQL's UPDATE ... FROM and DELETE ... USING
 # are MySQL's UPDATE ... JOIN and DELETE ... JOIN.
@@ -824,6 +911,7 @@ my $status = eval {
   : $opt{'rename-accounts'}         ? rename_accounts('migrate-account-names')
   : $opt{'restore-accounts'}        ? rename_accounts('restore-account-names')
   : defined $opt{'migrate-names'}   ? migrate_names($opt{'migrate-names'}, $opt{to})
+  : defined $opt{domains}           ? domains($opt{domains}, $opt{write})
   :                                   report();
 };
 if (!defined $status) {

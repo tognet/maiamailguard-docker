@@ -14,6 +14,8 @@ Starting from what you have:
   ./maia-setup --import FILE... import the configuration of an earlier Maia,
                                 from the files that ./maia-export writes on
                                 the old hosts, or from a folder
+  ./maia-setup --import-db      then: copy what the old Maia's database holds
+                                into the one of these containers
   ./maia-setup --join           join this host to an existing Maia container
                                 deployment
 
@@ -106,6 +108,19 @@ They are read as text; nothing in them is run.
     scan/maiad.local.conf, cron/maia.local.conf and web/config.local.php in
     /opt/maia, for the parts that run here. A file that has settings of yours
     already is left alone, and the old ones go beside it, as .imported.
+  - The mail server: Postfix's own files are not copied, as maia-mx writes
+    current ones. Taken from the old ones: the server's name, where mail goes,
+    the size limit, the blocklists that still exist. Settings that maia-mx can
+    have too go to mx/main.local.cf.imported, switched off. The list says what
+    became of the rest.
+  - Domains: maia-mx has them, and where each one's mail goes, from Maia's
+    database, not from Postfix's maps. Setup compares the old ones with it, and
+    offers to add what is missing.
+  - The maintenance scripts: reminders go out when they did, and reminders and
+    digests only if the old host sent them. The upkeep has its own times.
+  - Mail templates that the site had changed are used on.
+  - SpamAssassin's files are made ready by maia-sa-clean once the images are
+    built, and used if there are none of yours yet.
   - A list of what was taken, and of what was left out and why, is shown at
     the end and kept as /opt/maia/import-report.txt.
   - What maia-export packed is kept, unpacked, in /opt/maia/import, for root
@@ -113,8 +128,28 @@ They are read as text; nothing in them is run.
 
 With --print, all of it is shown and nothing is written.
 
-The old database is not part of this: name it in the answers to go on using
-it (./maia-setup --help database).
+The old database is not part of this. Either name it in the answers, and Maia
+goes on using it (./maia-setup --help database), or have a new one here and
+copy the old one into it, once this Maia runs:
+
+  ./maia-setup --import-db
+
+copies the accounts, addresses, domains, filter settings, lists, statistics,
+the mail in quarantine and what SpamAssassin has learned. The old server can be
+MySQL 5.0 or PostgreSQL 8.1 or later, and is only read from; how to reach it
+comes from maia-export's file, which also says what that server needs to let
+this host in. From a dump in the file it works without the server. This host's
+containers are stopped meanwhile, but for the database.
+
+What the old Maia does after the copy is not in it. So copy when this host is
+about to take over, or do it again then: a second run takes the place of the
+first, after a backup.
+
+  --replace                    with --yes: this database has accounts or mail
+                               already, which go
+  MAIA_OLD_DB_HOST=...         another way to reach the old one than the file
+                               says; also _TYPE (mysql, pgsql), _PORT, _NAME,
+                               _USER and _PASSWORD
 = join
 Join: join this host to an existing Maia container deployment
 
@@ -230,6 +265,9 @@ These are the only questions that come after something was done.
                                or move the data to "maia"
   --db-accounts keep|rename    leave accounts named by the part before the @,
                                or name them by their full address
+  --db-domains keep|add        with --import: leave Maia's domains as they are,
+                               or add those of the old mail server that are
+                               missing, and the routes of their mail
   --db-own-backup              where no backup can be made from here, go on:
                                you have one of your own
   --no-db-check                do not examine it before the start

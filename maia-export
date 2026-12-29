@@ -363,6 +363,8 @@ if [ -n "$db_type" ]; then
     fi
 elif [ -n "$db_server" ]; then
     why_database="a database server runs here ($db_server), but no file of Maia's here names a database"
+elif [ -n "$maia_conf$scan_conf$web_dir" ] && ! command -v perl >/dev/null 2>&1; then
+    why_database="there is no Perl here to read the files with that name it"
 else
     why_database="no file here names it"
 fi

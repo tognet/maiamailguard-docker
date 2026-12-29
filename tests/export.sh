@@ -17,19 +17,6 @@ trap 'rm -rf "$work"' EXIT
 stub=$work/stub
 # shellcheck source=stand-ins.sh
 . "$root/tests/stand-ins.sh"
-# Postfix's postconf, for the main.cf of the folder that stands for a host
-cat >"$stub/postconf" <<'X'
-#!/bin/sh
-main=$(ls "$MAIA_EXPORT_ROOT"/usr/local/etc/postfix/main.cf "$MAIA_EXPORT_ROOT"/etc/postfix/main.cf 2>/dev/null | head -n 1)
-[ -n "$main" ] || exit 1
-case "$1 ${2:-}" in
-    "-h config_directory") printf '%s\n' "${main#"$MAIA_EXPORT_ROOT"}" | sed 's,/main.cf$,,' ;;
-    "-h mail_version") echo 2.7.1 ;;
-    "-h "*) sed -n "s/^$2 = //p" "$main" ;;
-    "-n ") cat "$main" ;;
-esac
-X
-chmod +x "$stub/postconf"
 export PATH="$stub:$PATH" MAIA_SETUP_HOST_MEMORY_MB=8192 MAIA_SETUP_HOST_SETUP=$stub/host-setup MAIA_SETUP_UID=1000
 unset MAIA_EXPORT_ROOT MAIA_EXPORT_PS MAIA_EXPORT_HOST
 
@@ -242,6 +229,193 @@ checks() {
     new_host printed
     if import printed --import "$files" --print && [ ! -e "$work/printed/opt" ]; then ok "with --print nothing is written"; else fail "--print:"; tail "$work/printed/out"; fi
 
+    note "[${shell[*]}] what --import makes of Postfix, the schedule, templates and SpamAssassin's files"
+    local host=$work/three
+    if grep -q '^MAIA_MX_HOSTNAME=mail.example.org$' "$host/opt/.env" && grep -q '^MAIA_DELIVER_HOST=10.0.0.9$' "$host/opt/.env" \
+            && grep -q 'MAIA_DELIVER_HOST=10.0.0.9 .*transport_maps' "$host/out" && grep -q '    example.com  *smtp:\[10.0.0.20\]:2525' "$host/out"; then
+        ok "Postfix: the name, and where the domain's mail goes, are offered; the domains and routes of both hosts are listed"
+    else
+        fail "what was taken from Postfix:"; grep '^MAIA_MX\|^MAIA_DEL' "$host/opt/.env"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$host/out"
+    fi
+    if [ "$(cat "$host/opt/import/domains")" = $'example.org\t\nexample.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525' ] \
+            && grep -q 'maia-db-check --domains - --write <.*/opt/import/domains' "$host/out"; then
+        ok "the domains are written down for Maia's database, without a route where MAIA_DELIVER_HOST is it, and the next steps say how"
+    else
+        fail "the domains for the database:"; cat "$host/opt/import/domains"; sed -n '/^What comes next/,$p' "$host/out"
+    fi
+    if grep -q '^#   check_recipient_access regexp:/etc/maia/mx/imported/mx2.example.net/recipients.pcre$' "$host/opt/mx/main.local.cf.imported" \
+            && [ -f "$host/opt/mx/imported/mx2.example.net/recipients.pcre" ] && [ ! -e "$host/opt/mx/main.local.cf" ] \
+            && ! grep -v '^#' "$host/opt/mx/main.local.cf.imported" | grep -q .; then
+        ok "Postfix's own rules go beside main.local.cf, switched off, with their maps"
+    else
+        fail "main.local.cf.imported:"; cat "$host/opt/mx/main.local.cf.imported"
+    fi
+    if grep -q '^#30 8 \* \* tue,fri .*send-quarantine-reminders.pl' "$host/opt/cron/crontab" && grep -q '^#\*/5 .*send-quarantine-digests.pl' "$host/opt/cron/crontab" \
+            && [ "$(grep -c '^[0-9*].*maia-cron-run' "$host/opt/cron/crontab")" = 4 ] && grep -q 'switched off there, so maia-cron sends none' "$host/out"; then
+        ok "reminders and digests that the old host did not send are switched off; the upkeep stays"
+    else
+        fail "the schedule:"; grep -v '^# [A-Z]' "$host/opt/cron/crontab"
+    fi
+    if [ -f "$host/opt/templates/reminder.tpl" ] && [ -f "$host/opt/templates/digest.tpl.imported" ] && [ ! -e "$host/opt/templates/digest.tpl" ] \
+            && grep -q 'digest.tpl: changed by that site, but made from an older version' "$host/out"; then
+        ok "mail templates the site changed are used on; a digest without the links of today is not"
+    else
+        fail "the templates:"; ls "$host/opt/templates"; sed -n '/^Mail templates/,/^$/p' "$host/out"
+    fi
+    # The reminders' time of its own, an untouched template of Maia's, and one
+    # of yours that is there already
+    rm -rf "$work/webcron"
+    cp -R "$work/debian-webcron" "$work/webcron"
+    printf '45 8 * * 1 maia /var/lib/maia/scripts/send-quarantine-reminders.pl\n@hourly maia /var/lib/maia/scripts/send-quarantine-digests.pl\n' >>"$work/webcron/etc/cron.d/maia"
+    printf 'mine\n' >"$work/webcron/var/lib/maia/templates/newuser.tpl"
+    printf 'other\n' >"$work/webcron/var/lib/maia/templates/welcome.tpl"
+    rm -rf "${files:?}.webcron"
+    mv "$files" "$files.kept" && mkdir "$files"
+    export_from webcron web9.example.com --yes || cat "$work/said"
+    new_host again
+    mkdir -p "$work/again/opt/templates" "$work/again/opt/cron"
+    printf 'mine already\n' >"$work/again/opt/templates/newuser.tpl"
+    sed 's/^22 5/23 6/' "$root/opt-maia/cron/crontab" >"$work/again/opt/cron/crontab"
+    if import again --import "$files" COMPOSE_PROFILES=web,cron MAIA_BASE_URL=https://maia.example.com/ MAIA_REINJECT_HOST=mx.example.com MAIA_SMTP_HOST=mail.example.com MAIA_ADMIN_EMAIL=postmaster@example.com \
+            && grep -q '^45 8 \* \* 1  maia-cron-run send-quarantine-reminders.pl' "$work/again/opt/cron/crontab.imported" \
+            && grep -q '^\*/5 .*send-quarantine-digests.pl' "$work/again/opt/cron/crontab.imported" && grep -q '^23 6' "$work/again/opt/cron/crontab" \
+            && [ "$(cat "$work/again/opt/templates/newuser.tpl")" = "mine already" ] && [ "$(cat "$work/again/opt/templates/newuser.tpl.imported")" = mine ] \
+            && grep -q 'welcome.tpl: left out, as Maia uses no template of that name' "$work/again/out"; then
+        ok "the reminders' time is the old host's; a crontab and a template of yours stay, with the old ones beside them"
+    else
+        fail "files of yours that are there already:"; tail -n 60 "$work/again/out"; ls -R "$work/again/opt/cron" "$work/again/opt/templates"
+    fi
+    mv "$files" "$files.webcron" && mv "$files.kept" "$files"
+
+    # With the start: the images are built, SpamAssassin's files made ready,
+    # the containers started, and then the domains added to a new database.
+    printf 'add\texample.net\tsmtp:[mail.example.net]\nroute\texample.org\t\tmail.example.org\ndiffers\texample.com\tsmtp:[10.0.0.20]:2525\tsmtp:[10.0.0.21]\n' >"$work/found"
+    calls() { grep -o -e 'compose build' -e 'compose up -d' -e 'maia-sa-clean /old' -e 'maia-db-check --[a-z]*.*(in' "$1" | sed 's/ (in$//' | tr '\n' '|'; }
+    # up HOST ARGS...: an import that starts Maia
+    up() {
+        local name=$1
+        shift
+        DOCKER_LOG="$work/$name/log" CONTAINERS_UP=1 DB_DOMAINS="$work/found" "${shell[@]}" "$root/maia-setup" --yes --up --dir "$work/$name" \
+            MAIA_DIR="$work/$name/opt" --import "$files" "$@" >"$work/$name/out" 2>&1 </dev/null
+    }
+    new_host up-new
+    if up up-new && [ "$(calls "$work/up-new/log")" = 'compose build|maia-sa-clean /old|compose up -d|maia-db-check --domains -|maia-db-check --domains - --write|' ] \
+            && grep -q '^domain: example.net	smtp:\[mail.example.net\]$' "$work/up-new/log" && grep -q 'bayes_sql_dsn' "$work/up-new/opt/spamassassin/local.cf" \
+            && [ ! -e "$work/up-new/opt/spamassassin/REPORT.txt" ] && grep -q '  Added: 1 domains, and 1 routes' "$work/up-new/out" \
+            && grep -q '    MAIA_BAYES_USER=vscan' "$work/up-new/out" && ! grep -q 'maia-db-check --domains' <(sed -n '/^What comes next/,$p' "$work/up-new/out"); then
+        ok "with the start: SpamAssassin's files are made ready and used, and a new database gets the domains and routes"
+    else
+        fail "--import --up with a new database:"; calls "$work/up-new/log"; tail -n 60 "$work/up-new/out"
+    fi
+    new_host up-used
+    if up up-used --database-in-use COMPOSE_PROFILES=mx,scan,web,cron \
+            && [ "$(calls "$work/up-used/log")" = 'compose build|maia-db-check --report|maia-sa-clean /old|maia-db-check --domains -|compose up -d|' ] \
+            && grep -q 'example.org: sent to 10.0.0.9 there; in Maia it says mail.example.org, which maia-mx cannot use' "$work/up-used/out" \
+            && grep -q 'Left as it is. To add them: .*--db-domains add' "$work/up-used/out"; then
+        ok "a database in use is compared before the start, and with --yes not changed"
+    else
+        fail "--import --up with a database in use:"; calls "$work/up-used/log"; tail -n 60 "$work/up-used/out"
+    fi
+    new_host up-add
+    mkdir -p "$work/up-add/opt/spamassassin"
+    printf 'score MINE 1\n' >"$work/up-add/opt/spamassassin/local.cf"
+    if up up-add --database-in-use --db-domains add COMPOSE_PROFILES=mx,scan,web,cron \
+            && [ "$(calls "$work/up-add/log")" = 'compose build|maia-db-check --report|maia-sa-clean /old|maia-db-check --domains -|maia-db-check --domains - --write|compose up -d|' ] \
+            && [ "$(cat "$work/up-add/opt/spamassassin/local.cf")" = 'score MINE 1' ] && grep -q 'files of yours already (local.cf), so nothing is copied' "$work/up-add/out"; then
+        ok "--db-domains add adds them; SpamAssassin files of yours stay as they are"
+    else
+        fail "--db-domains add:"; calls "$work/up-add/log"; tail -n 60 "$work/up-add/out"
+    fi
+    new_host up-broken
+    if SA_CLEAN=fails up up-broken && grep -q 'That did not work (above)' "$work/up-broken/out" && grep -q "SpamAssassin files need a cleaning before the new filter" "$work/up-broken/out"; then
+        ok "a cleaning that fails is said, and the start goes on"
+    else
+        fail "maia-sa-clean that fails:"; tail -n 60 "$work/up-broken/out"
+    fi
+    if ! "${shell[@]}" "$root/maia-setup" --db-domains rename >"$work/said" 2>&1 && said "takes keep or add"; then ok "--db-domains takes keep or add"; else fail "--db-domains:"; cat "$work/said"; fi
+
+    note "[${shell[*]}] maia-setup --import-db: the old database into this one"
+    # import_db HOST ARGS...: on a host that an import set up, with stand-ins
+    import_db() {
+        local name=$1
+        shift
+        : >"$work/$name/log"
+        DOCKER_LOG="$work/$name/log" CONTAINERS_UP=1 "${shell[@]}" "$root/maia-setup" --import-db --dir "$work/$name" "$@" >"$work/$name/out" 2>&1
+    }
+    db_calls() { grep -o -e 'compose build[ a-z-]*(in' -e 'compose up -d[ a-z-]*(in' -e 'compose stop[ a-z-]*(in' -e 'maia-db-import .*(in' -e 'maia-db-check .*(in' "$1" | sed -e 's/ *(in$//' -e 's/^compose //' | tr '\n' '|'; }
+    new_host filled
+    if import filled --import "$files"/maia-export-mail* "$files"/maia-export-mx2* && grep -q './maia-setup --import-db$' "$work/filled/out"; then
+        ok "after an import with a database here, the next steps name --import-db"
+    else
+        fail "the next steps of an import:"; sed -n '/^What comes next/,$p' "$work/filled/out"
+    fi
+    if import_db filled --yes </dev/null \
+            && [ "$(db_calls "$work/filled/log")" = 'build maia-cron|up -d maia-database|maia-db-import --report|stop maia-mx maia-scan maia-web maia-cron|maia-db-import --copy|build|maia-db-check --report|maia-db-check --domains -|up -d|' ] \
+            && [ "$(sed -n 's/^old database: //p' "$work/filled/log" | head -n 6 | tr '\t\n' '=|')" = "type=mysql|host=mail.example.org|port=|name=maia|user=amavis|password=it's \"old\"|" ] \
+            && grep -q 'the old one: 56 accounts, 4 domains and 1234 messages, 420 MB, from MySQL 5.0.51a' "$work/filled/out" && ! grep -q "it's \"old\"" "$work/filled/out" \
+            && grep -q 'The old Maia, whose database was copied' "$work/filled/out" && grep -q 'Log in as before' "$work/filled/out" && grep -q 'its key is in place' "$work/filled/out"; then
+        ok "it is reached as the old host's file says, copied while this host's containers stand still, looked at as one in use, and Maia started"
+    else
+        fail "--import-db --yes:"; db_calls "$work/filled/log"; grep 'old database' "$work/filled/log" | head -n 6; cat "$work/filled/out"
+    fi
+    if grep -q '^MAIA_DB_PASSWORD=' "$work/filled/opt/.env" && ! grep -q OLD_DB "$work/filled/opt/.env"; then ok "how to reach the old one is not kept in .env"; else fail ".env after --import-db:"; grep _DB_ "$work/filled/opt/.env"; fi
+    printf '%s\n' "report source=maia@old:3306/maia" "report source_version=MySQL 5.1.73" "report source_mb=1" "report source_mails=1" "report source_accounts=1" "report source_domains=1" \
+        "report target_mails=7" "report target_accounts=2" "report status=ok" >"$work/used"
+    if ! OLD_DB_REPORT="$work/used" import_db filled --yes </dev/null && grep -q 'has accounts or mail of its own already, which would go: --replace' "$work/filled/out" \
+            && ! grep -q -e '--copy' -e 'compose stop' "$work/filled/log"; then
+        ok "a database with accounts of its own is not replaced without --replace"
+    else
+        fail "--import-db over a database in use:"; cat "$work/filled/out"
+    fi
+    if OLD_DB_REPORT="$work/used" import_db filled --yes --replace MAIA_OLD_DB_HOST=10.1.1.1 MAIA_OLD_DB_TYPE=pgsql </dev/null && grep -q 'maia-db-check --backup /backup' "$work/filled/log" \
+            && grep -q 'maia-db-import --copy --replace' "$work/filled/log" && grep -q '^old database: host	10.1.1.1$' "$work/filled/log" && grep -q '^old database: type	pgsql$' "$work/filled/log"; then
+        ok "with --replace it is backed up first; the command line can name another way to the old one"
+    else
+        fail "--import-db --replace:"; cat "$work/filled/log" "$work/filled/out"
+    fi
+    if ! OLD_DB_COPY=1 import_db filled --yes </dev/null && grep -q 'The old database was not copied (above); this one is as it was. Start the containers again' "$work/filled/out" && ! grep -q 'up -d (in' "$work/filled/log"; then
+        ok "a copy that stops is said, with how to go back"
+    else
+        fail "a copy that fails:"; cat "$work/filled/out"
+    fi
+    printf '%s\n' "report source=amavis@mail.example.org:3306/maia" "report status=unreachable" "report error=the old database does not answer: Can't connect" >"$work/gone"
+    if ! OLD_DB_REPORT="$work/gone" import_db filled --yes </dev/null && grep -q "Can't connect" "$work/filled/out" && grep -q 'GRANT SELECT ON maia' "$work/filled/out" && grep -q 'nothing was changed' "$work/filled/out"; then
+        ok "a server that does not answer is said, with what maia-export wrote about letting this host in"
+    else
+        fail "a server that does not answer:"; cat "$work/filled/out"
+    fi
+    # As plain text: another server, Enter for the rest, and the copy
+    if printf '%s\n' "" db.example.org "" "" "" "" "" | import_db filled --plain && grep -q '^old database: host	db.example.org$' "$work/filled/log" && grep -q -e '--copy' "$work/filled/log" && grep -q 'Copy the old database?' "$work/filled/out"; then
+        ok "as plain text: each answer is offered, and the copy is asked about"
+    else
+        fail "--import-db as plain text:"; cat "$work/filled/out"; cat "$work/filled/log"
+    fi
+    # With a dump in the file
+    new_host dumped
+    rm -rf "$work/dump-file"
+    mkdir -p "$work/dump-file"
+    tar -xzf "$files"/maia-export-mail* -C "$work/dump-file"
+    echo "a dump" | gzip >"$work/dump-file/maia-export-mail.example.org/database.sql.gz"
+    ( cd "$work/dump-file" && tar -czf ../dumped/with-dump.tar.gz maia-export-mail.example.org )
+    if import dumped --import "$work/dumped/with-dump.tar.gz" && [ ! -e "$work/dumped/opt/import/mail.example.org/database.sql.gz" ] && import_db dumped --yes </dev/null \
+            && grep -q -- '-v [^ ]*/mail.example.org/database.sql.gz:/old-database.sql.gz:ro maia-cron maia-db-import --copy --dump /old-database.sql.gz' "$work/dumped/log" \
+            && [ ! -e "$work/dumped/opt/import/mail.example.org/database.sql.gz" ]; then
+        ok "a dump in the old host's file is read from there, and not left unpacked"
+    else
+        fail "--import-db from a dump:"; cat "$work/dumped/log" "$work/dumped/out"
+    fi
+    refused() {
+        local what=$1 text=$2
+        shift 2
+        if ! "${shell[@]}" "$root/maia-setup" "$@" >"$work/said" 2>&1 </dev/null && said "$text"; then ok "$what"; else fail "$what:"; cat "$work/said"; fi
+    }
+    new_host never
+    refused "--import-db on a host that is not set up" "this host is not set up yet" --import-db --yes --dir "$work/never"
+    refused "--import-db and --import in one run" "--import-db comes after --import" --import-db --import "$files" --yes
+    refused "--import-db with an answer of .env's" "changes no answers: MAIA_MX_HOSTNAME" --import-db --yes MAIA_MX_HOSTNAME=mx.example.com
+    refused "MAIA_OLD_DB_HOST without --import-db" "goes with --import-db" --yes MAIA_OLD_DB_HOST=x
+    refused "--replace without --import-db" "--replace goes with --import-db" --replace --yes
+
     # What is no file of maia-export's. (A fresh folder for each: tar's own
     # protections are not relied on.)
     local bad=$work/bad case_
@@ -273,6 +447,86 @@ checks() {
 
 mkdir -p "$work/tmp"
 export TMPDIR=$work/tmp
+
+# --- setup/import-postfix.awk on a mail server with everything odd in it,
+# under every awk of this machine
+note "setup/import-postfix.awk and import-cron.awk, under every awk on this machine"
+pf=$work/postfix
+mkdir -p "$pf/files/etc/postfix"
+cat >"$pf/postconf-n" <<'X'
+always_bcc = archive@example.org
+canonical_maps = hash:/etc/postfix/canonical
+config_directory = /etc/postfix
+default_destination_concurrency_limit = 10
+header_checks = pcre:$config_directory/header_checks
+message_size_limit = 0
+mydestination = $myhostname, localhost.$mydomain, localhost, lists.example.org
+mydomain = example.org
+myhostname = MX.$mydomain
+mynetworks = 127.0.0.0/8, 10.0.0.0/24
+relay_domains = $mydestination, hash:/etc/postfix/relay_domains, .branch.example.org,
+    mysql:/etc/postfix/domains.cf
+relayhost = [smart.example.net]:587
+smtpd_client_restrictions = permit_mynetworks, check_client_access cidr:/etc/postfix/allowed, reject_rbl_client dnsbl.njabl.org, reject_rbl_client sbl-xbl.spamhaus.org, reject_rbl_client bl.spamcop.net
+smtpd_recipient_restrictions = permit_sasl_authenticated, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_sender dsn.rfc-ignorant.org, check_policy_service inet:127.0.0.1:10023
+smtpd_sasl_auth_enable = yes
+smtpd_tls_cert_file = /etc/ssl/mx.pem
+smtpd_tls_key_file = /etc/ssl/mx.key
+transport_maps = hash:/etc/postfix/transport
+virtual_alias_maps = hash:/etc/postfix/virtual
+X
+cat >"$pf/master.cf" <<'X'
+# a comment
+smtp      inet  n       -       -       -       -       smtpd
+submission inet n       -       -       -       -       smtpd
+  -o smtpd_sasl_auth_enable=yes
+smtp      unix  -       -       -       -       -       smtp
+dovecot   unix  -       n       n       -       -       pipe
+  flags=DRhu user=vmail argv=/usr/lib/dovecot/deliver
+fast      unix  -       -       n       -       4       smtp
+127.0.0.1:10025 inet n  -       n       -       -       smtpd
+X
+{ printf 'example.org x\nEXAMPLE.com x\nother.example.net x\nshop.example.org x\nlocal.example.edu x\n'; for i in $(seq 1 12); do echo "d$i.example.edu x"; done; } >"$pf/files/etc/postfix/relay_domains"
+printf 'example.org\tsmtp:[mail.example.org]:2525\n.example.org fast:[branch.example.org]\nexample.com :mail.example.com\nboss@example.org smtp:[x.example.org]\nlists.example.org dovecot:\nlocal.example.edu smtp:[127.0.0.1]:26\n' >"$pf/files/etc/postfix/transport"
+printf 'info@example.org jane@example.org\nvanity.example\tanything\n' >"$pf/files/etc/postfix/virtual"
+for f in canonical header_checks allowed; do echo "x y" >"$pf/files/etc/postfix/$f"; done
+printf 'on\t/etc/crontab\t45 8 * * 1 maia /x/send-quarantine-reminders.pl\non\t/etc/cron.daily/m\t/x/expire_quarantine_cache.pl\n' >"$work/jobs"
+first=""
+for a in gawk mawk "busybox awk" original-awk awk; do
+    command -v "${a%% *}" >/dev/null 2>&1 || continue
+    [ "$a" != "busybox awk" ] || busybox awk 'BEGIN { exit 0 }' 2>/dev/null || continue
+    out=$(mktemp -d "$work/awk.XXXXXX")
+    read -r -a run <<<"$a"
+    "${run[@]}" -f "$root/setup/import-postfix.awk" -v base="$pf" -v out="$out" -v host=mx.example.org -v main_domain="" </dev/null
+    mkdir "$out/jobs"
+    "${run[@]}" -f "$root/setup/import-cron.awk" -v base="$root/opt-maia/cron/crontab" -v out="$out/jobs" -v host=h "$work/jobs"
+    if [ -z "$first" ]; then first=$out first_awk=$a; continue; fi
+    if diff -r "$first" "$out" >/dev/null; then ok "$a reads them as $first_awk does"; else fail "$a reads them differently: $(diff -r "$first" "$out" | head -n 6)"; fi
+done
+if [ "$(cut -f 1,2 "$first/answers" | tr '\t\n' '=|')" = 'MAIA_MX_HOSTNAME=mx.example.org|MAIA_MAIL_DOMAIN=example.org|MAIA_DELIVER_HOST=mail.example.org|MAIA_DELIVER_PORT=2525|MAIA_MX_RBLS=zen.spamhaus.org bl.spamcop.net|' ]; then
+    ok "the answers: the name, the first domain and its server and port, the blocklists that are still there; no size limit from 0"
+else
+    fail "the answers: $(cat "$first/answers")"
+fi
+if [ "$(head -n 7 "$first/domains" | cut -f 1,2 | tr '\t\n' ' |')" = 'lists.example.org here|example.org smtp:[mail.example.org]:2525|example.com smtp:mail.example.com|other.example.net smtp:[smart.example.net]:587|shop.example.org smtp:[branch.example.org]|local.example.edu here|d1.example.edu smtp:[smart.example.net]:587|' ] \
+        && grep -q '^vanity.example		' "$first/domains"; then
+    ok "the domains and routes: from maps, a pattern for a branch, a transport of the site's own, the relay host, and what stayed on that host"
+else
+    fail "the domains: $(cat "$first/domains")"
+fi
+missing=""
+for text in 'dnsbl.njabl.org: left out. It is closed' 'sbl-xbl.spamhaus.org is part of' 'Whole branches of names (.branch.example.org)' 'single addresses (boss@example.org)' \
+        'mynetworks: 10.0.0.0/24 could send' 'Logins for sending mail (submission)' 'greylisting, by its name or port' 'copy /etc/ssl/mx.pem and /etc/ssl/mx.key' \
+        'relay_domains = mysql:/etc/postfix/domains.cf' 'always_bcc, check_client_access' '+    default_destination_concurrency_limit = 10' '... and 7 more'; do
+    tr '\n' ' ' <"$first/text" | tr -s ' ' | grep -q -F -- "$(printf '%s' "$text" | tr -s ' ')" || missing="$missing|$text"
+done
+if [ -z "$missing" ]; then ok "the list says what became of the rest"; else fail "the list lacks: $missing"; cat "$first/text"; fi
+if grep -q '^#virtual_alias_maps = texthash:$config_directory/maia-virtual, texthash:/etc/maia/mx/imported/mx.example.org/virtual$' "$first/settings" \
+        && grep -q '^#header_checks = regexp:/etc/maia/mx/imported/mx.example.org/header_checks$' "$first/settings" && grep -q '^45 8 \* \* 1  maia-cron-run' "$first/jobs/crontab"; then
+    ok "settings for main.local.cf, and the reminders' time"
+else
+    fail "settings for main.local.cf:"; cat "$first/settings"
+fi
 if [ "$#" -gt 0 ]; then
     for one in "$@"; do read -r -a shell <<<"$one"; checks; done
 else

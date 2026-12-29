@@ -211,6 +211,11 @@ jobs:
       # A MariaDB server and a PostgreSQL server that Maia did not set up
       # itself, as when you bring your own. Each runs even if an earlier test
       # failed, so one run shows every result.
+      # Old databases of both kinds, copied into maia-database and into a
+      # PostgreSQL (maia-setup --import-db).
+      - name: Test maia-db-import
+        run: tests/db-import.sh
+
       - name: Test with a separate MariaDB server
         if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.mx.outcome == 'success' && steps.web.outcome == 'success' && steps.cron.outcome == 'success' && steps.scan.outcome == 'success' }}
         run: tests/run.sh mariadb

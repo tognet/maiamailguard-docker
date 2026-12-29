@@ -81,6 +81,37 @@ case "$*" in
     "compose run "*"maia-db-check --upgrade-layout") exit "${DB_UPGRADE_STATUS:-0}" ;;
     "compose run "*"maia-db-check --migrate-names "*) exit "${DB_MIGRATE_STATUS:-0}" ;;
     "compose run "*"maia-db-check --rename-accounts") exit "${DB_RENAME_STATUS:-0}" ;;
+    # The old mail server's domains: DB_DOMAINS, a file, is what it finds (else
+    # that Maia has them all); what it is given goes to DOCKER_LOG.
+    "compose run "*"maia-db-check --domains -"* | "compose exec "*"maia-db-check --domains -"*)
+        sed 's/^/domain: /' >>"${DOCKER_LOG:-/dev/null}"
+        if [ -n "${DB_DOMAINS:-}" ]; then cat "$DB_DOMAINS"; fi
+        printf 'same\t0\n'
+        exit 0 ;;
+    # The old database, copied: OLD_DB_REPORT, a file, is what "--report" says
+    # (else that all is well, and the new one empty); OLD_DB_COPY the exit status
+    # of "--copy". How to reach it goes to DOCKER_LOG, its password too.
+    "compose run "*"maia-db-import "*)
+        case "$*" in *--dump*) ;; *) sed 's/^/old database: /' >>"${DOCKER_LOG:-/dev/null}" ;; esac
+        case "$*" in
+            *--report*)
+                if [ -n "${OLD_DB_REPORT:-}" ]; then cat "$OLD_DB_REPORT"; else
+                    printf '%s\n' "report source=amavis@mail.example.org:3306/maia" "report source_version=MySQL 5.0.51a" "report source_schema=9" "report source_mb=420" \
+                        "report source_mails=1234" "report source_accounts=56" "report source_domains=4" "report target_mails=0" "report target_accounts=0" "report status=ok"
+                fi ;;
+            *) echo "Copied from the stand-in"; exit "${OLD_DB_COPY:-0}" ;;
+        esac
+        exit 0 ;;
+    "compose build "*) exit "${DOCKER_BUILD:-0}" ;;
+    "compose stop "* | "compose up -d maia-database") exit 0 ;;
+    # SpamAssassin's old files: SA_CLEAN is its exit status; "fails" when it
+    # writes nothing.
+    "compose run "*"maia-scan maia-sa-clean /old")
+        [ "${SA_CLEAN:-0}" != fails ] || { echo "maia-sa-clean: it broke (stand-in)"; exit 1; }
+        for a in "$@"; do case "$a" in *:/old) old=${a%:/old} ;; esac; done
+        mkdir -p "$old/cleaned" && cp "$old"/*.cf "$old/cleaned/"
+        printf '%s\n' "maia-sa-clean (stand-in)" "" "For .env, from lines left out (see the README):" "  MAIA_BAYES_USER=vscan   (from local.cf)" "" "The rest" >"$old/cleaned/REPORT.txt"
+        exit "${SA_CLEAN:-0}" ;;
     "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
     "run "*"--entrypoint maia-share "*" fetch "*)
         out="" in="" prev=""
@@ -248,3 +279,19 @@ case "${HOST_STATE:-fresh}" in
 esac
 STUB
 chmod +x "$stub/podman" "$stub/pfctl" "$stub/kldstat" "$stub/host-setup"
+
+# Postfix's postconf, for the main.cf of an old host laid out in a folder
+# (tests/old-host.sh), where maia-export looks at one (MAIA_EXPORT_ROOT).
+cat >"$stub/postconf" <<'X'
+#!/bin/sh
+[ -n "${MAIA_EXPORT_ROOT:-}" ] || exit 1
+main=$(ls "$MAIA_EXPORT_ROOT"/usr/local/etc/postfix/main.cf "$MAIA_EXPORT_ROOT"/etc/postfix/main.cf 2>/dev/null | head -n 1)
+[ -n "$main" ] || exit 1
+case "$1 ${2:-}" in
+    "-h config_directory") printf '%s\n' "${main#"$MAIA_EXPORT_ROOT"}" | sed 's,/main.cf$,,' ;;
+    "-h mail_version") echo 2.7.1 ;;
+    "-h "*) sed -n "s/^$2 = //p" "$main" ;;
+    "-n ") cat "$main" ;;
+esac
+X
+chmod +x "$stub/postconf"
