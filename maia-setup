@@ -2488,7 +2488,13 @@ import_unpack() {
         die "--import: $1 is not a file of maia-export's (it holds something else)"
     fi
     case "$_names" in */database.sql.gz*) _dump=1 ;; esac
-    mkdir "$import_in/$2" && tar -xzf "$1" -o -C "$import_in/$2" --exclude '*/database.sql.gz' || die "--import: $1 could not be unpacked"
+    # (By their names, as not every tar has --exclude.)
+    mkdir "$import_in/$2" && (
+        IFS=$nl
+        set -f
+        # shellcheck disable=SC2046 # a name on each line
+        tar -xzf "$1" -o -C "$import_in/$2" $(printf '%s\n' "$_names" | grep -v -e '/$' -e '/database\.sql\.gz$')
+    ) || die "--import: $1 could not be unpacked"
     _folder=$import_in/$2/$(printf '%s\n' "$_names" | head -n 1 | sed 's|/.*||')
     [ -f "$_folder/manifest" ] || die "--import: $1 is not a file of maia-export's (it has no manifest)"
 }
