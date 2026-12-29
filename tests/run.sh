@@ -927,6 +927,32 @@ if grep -E 'PHP (Warning|Notice|Deprecated)' <<<"$web_log" | sort | uniq -c | he
     echo "note - PHP warnings in the maia-web log (above); not counted as a failure"
 fi
 
+# The login's cookie, which the pages send again and again: out of reach of a
+# script in a page (HttpOnly) every time, and dropped at the logout by a line
+# with the folder that it came with, or the browser would keep it.
+if ! docker exec "$web" grep -q 'function login_cookie(' /var/www/maia/core.php; then
+    skipped "this Maia source does not mark the login's cookie HttpOnly on every page"
+else
+    cookie_jar=$(mktemp)
+    curl -s -o /dev/null -c "$cookie_jar" -b "$cookie_jar" -d "username=$admin" --data-urlencode "pwd=$admin_pw" -d 'super=' -d 'offset=0' \
+        -d 'charset=UTF-8' -d 'submit=Login' "$base/hosted-mail/xlogin.php" || true
+    cookie_page=$(session_cookie -b "$cookie_jar" -c "$cookie_jar" "$base/hosted-mail/welcome.php")
+    cookie_out=$(session_cookie -b "$cookie_jar" -c "$cookie_jar" "$base/hosted-mail/logout.php")
+    cookie_path() { sed -n 's/.*; *[Pp]ath=\([^;]*\).*/\1/p' <<<"$1" | sort -u; }
+    if [ -n "$cookie_page" ] && ! grep -v -i -q '; *httponly' <<<"$cookie_page"; then
+        ok "the login's cookie is marked HttpOnly on a page after the login"
+    else
+        fail "the login's cookie on a page after the login: ${cookie_page:-none}"
+    fi
+    if grep -q -i -e 'max-age=0' -e '=deleted' <<<"$cookie_out" && [ -n "$(cookie_path "$cookie_page")" ] \
+            && [ "$(cookie_path "$(grep -i -e 'max-age=0' -e '=deleted' <<<"$cookie_out")")" = "$(cookie_path "$cookie_page")" ]; then
+        ok "the logout has the browser drop it, by the same folder ($(cookie_path "$cookie_page"))"
+    else
+        fail "the logout's cookie: ${cookie_out:-none}; a page's: ${cookie_page:-none}"
+    fi
+    rm -f "$cookie_jar"
+fi
+
 # The Welcome page in every language, as the first administrator: no PHP
 # warnings or errors in maia-web's log for those requests. The Japanese
 # strings filled in an unset $user_name when they were loaded, two warnings

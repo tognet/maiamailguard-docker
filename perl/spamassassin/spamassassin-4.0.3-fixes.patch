@@ -35,25 +35,23 @@ were made there, unchanged, but for its tests:
   r1942628  bug 8653  a flag that learning by itself left set (it turned the
                       ASN plugin's lookups off)
   r1942646  bug 8658  the score of --add-addr-to-welcomelist is kept
-
-And one of Maia Mailguard's own, which SpamAssassin does not have yet. It was
-reported there on 28 December 2026:
-
-  maia1     bug 8691  TxRep: a message is learned, and forgotten, for the
+  r1942844  bug 8692  Bayes: a message that is learned right after its scan, as
+                      SpamAssassin does by itself, is learned with the links
+                      of its HTML part. They were left out, though every scan
+                      looks for them
+  r1942870  bug 8691  TxRep: a message is learned, and forgotten, for the
                       relay that its scan chose. A scan goes by the message's
                       score there: the first relay that is not trusted, or
                       the last of all at less than 2 points. Learning went by
                       its own points instead: spam that had passed more than
                       one relay, and was learned as ham, had its points taken
-                      from a relay that was never given them. What the scan
-                      chose is kept with bug 8640's record, which now stays
-                      when a message is forgotten, as Bayes has TxRep do
-                      before it learns a message as the other class
+                      from a relay that was never given them (found by Maia
+                      Mailguard, and in its patch since 28 December 2026)
 
 And one line: the version, where SpamAssassin has room for more than its
 number, ends in the date of this set of fixes, so that "spamassassin -V", and
 the X-Spam-Checker-Version of a message, tell it from the release:
-4.0.3-maia20261228. (Its number, which rules and sa-update go by, is the
+4.0.3-maia20261229. (Its number, which rules and sa-update go by, is the
 release's.) The pin's PATCH_TAG says the same.
 
 From https://svn.apache.org/repos/asf/spamassassin/trunk, under
@@ -286,6 +284,34 @@ needs no patch.
        $object->log_message($_[0], $line, $_[2]);
      }
    }
+--- a/lib/Mail/SpamAssassin/Message.pm
++++ b/lib/Mail/SpamAssassin/Message.pm
+@@ -774,6 +774,7 @@
+   delete $self->{'pristine_headers'};
+   delete $self->{'line_ending'};
+   delete $self->{'missing_head_body_separator'};
++  delete $self->{'handler_uris'};
+ 
+   # Remove the queue variable, in case the body has not been parsed
+   delete $self->{'parse_queue'};
+@@ -1424,7 +1425,16 @@
+ 
+ sub apply_handlers {
+   my ($self, $permsgstatus) = @_;
+-  return if $self->{handlers_applied}++;
++  return if $permsgstatus->{handlers_applied}++;
++
++  # The parts are handled once.  A later PerMsgStatus, such as that of a Bayes
++  # learn after the scan, gets the URIs that the handlers found.  Their anchor
++  # text and later types are not kept.
++  if ($self->{handlers_applied}++) {
++    $permsgstatus->add_uri_detail_list(@$_) for @{$self->{handler_uris}};
++    return;
++  }
++  local $permsgstatus->{handlers_running} = 1;
+ 
+   my $conf = $permsgstatus->{conf};
+ 
 --- a/lib/Mail/SpamAssassin/PerMsgStatus.pm
 +++ b/lib/Mail/SpamAssassin/PerMsgStatus.pm
 @@ -428,6 +428,10 @@
@@ -307,6 +333,18 @@ needs no patch.
  
    if (defined $eval_stat) {
      dbg("learn: auto-learning failed: $eval_stat");
+@@ -3016,6 +3021,11 @@
+   # Bail out if no domains/hosts found?
+   return if $valid_domain && !%domains;
+ 
++  # Keep a new URI for a later PerMsgStatus of the message, see
++  # Message::apply_handlers
++  push @{$self->{msg}->{handler_uris}}, [$uri, $types, $source, $valid_domain]
++    if $self->{handlers_running} && !exists $udl->{$uri};
++
+   # Merge cleaned
+   if (!$types->{noclean}) {
+     if ($udl->{$uri}->{cleaned}) {
 --- a/lib/Mail/SpamAssassin/PersistentAddrList.pm
 +++ b/lib/Mail/SpamAssassin/PersistentAddrList.pm
 @@ -142,6 +142,33 @@
@@ -381,6 +419,30 @@ needs no patch.
  
    goto skip if ($self->{main}->{bayes_scanner}->ignore_message($permsgstatus));
  
+@@ -1103,18 +1103,20 @@
+ 
+   my $permsgstatus =
+         Mail::SpamAssassin::PerMsgStatus->new($self->{main}, $msg);
+-  $msg->extract_message_metadata ($permsgstatus);
+   # Run the MIME-part handlers, so that the text they extract (PDF, OCR'd
+   # images, calendar invites) is part of what Bayes learns, the same text body
+   # rules match against.  _get_msgdata_from_permsgstatus() below already brings
+   # these about by way of get_uri_list(), but only as a side effect of wanting
+   # URIs; ask for them directly so the token stream does not quietly depend on
+-  # that.  Idempotent, so the later call is a no-op.
+-  # (Note extract_message_metadata() above is Message::, which does not run
++  # that.  Idempotent, so the later call is a no-op.  They run before
++  # extract_message_metadata(), because plugins such as TextCat read the body
++  # text there.  The text is cached at the first read.
++  # (Note extract_message_metadata() below is Message::, which does not run
+   # handlers; the PerMsgStatus:: method of the same name does, but also fires
+   # the parsed_metadata plugin callbacks -- DNS lookups the learn path has no
+   # use for.)
+   $msg->apply_handlers($permsgstatus);
++  $msg->extract_message_metadata ($permsgstatus);
+   my $msgdata = $self->_get_msgdata_from_permsgstatus ($permsgstatus);
+   $permsgstatus->finish();
+ 
 --- a/lib/Mail/SpamAssassin/Plugin/TxRep.pm
 +++ b/lib/Mail/SpamAssassin/Plugin/TxRep.pm
 @@ -226,6 +226,9 @@
@@ -437,7 +499,7 @@ needs no patch.
 +  my $signer;
 +  if (($self->{learning} || $self->{forgetting}) && $self->{conf}->{txrep_track_messages} && $msg_id) {
 +    $signer = $self->message_signer($msg_id);
-+    if (defined $signer && $signer =~ s/ ?\bip=(\S+)$//) {
++    if (defined $signer && $signer =~ s/^ip=(\S+) ?//) {
 +      $origip = $1 eq 'none' ? undef : $1;
 +      dbg("TxRep: relay used by the scan: $1");
      }
@@ -476,18 +538,20 @@ needs no patch.
      }
      $msgscore += $delta;
      if (defined $pms->{score}) {
-@@ -1559,6 +1591,10 @@
+@@ -1559,6 +1591,12 @@
    # Track message ID
    if ($self->{conf}->{txrep_track_messages} && $msg_id) {
      $self->check_reputations($pms, 'MSG_ID', $msg_id, undef, $date, $msgscore);
 +    # keep it when the message is forgotten too, to learn it again as another class
++    # a scan that has nothing to store removes an old one
 +    my @stored = $signer ? $signer : ();
-+    push(@stored, 'ip='.($origip || 'none')) if ($lowip || '') ne ($highip || '');
-+    $self->message_signer($msg_id, join(' ', @stored)) if @stored;
++    unshift(@stored, 'ip='.($origip || 'none')) if ($lowip || '') ne ($highip || '');
++    $self->message_signer($msg_id, @stored ? join(' ', @stored) : undef)
++      if @stored || !($self->{learning} || $self->{forgetting});
    }
    # Close any open resources
    if (!defined $self->{txKeepStoreTied}) {
-@@ -1742,6 +1778,28 @@
+@@ -1742,6 +1780,28 @@
  
  
  
@@ -516,7 +580,7 @@ needs no patch.
  #--------------------------------------------------------------------------
  # Database handler subroutines
  #--------------------------------------------------------------------------
-@@ -2083,6 +2141,9 @@
+@@ -2083,6 +2143,9 @@
      $self->{last_pms} = $self->{autolearn} = undef;
      $pms = Mail::SpamAssassin::PerMsgStatus->new($self->{main}, $msg);
    }
@@ -526,7 +590,7 @@ needs no patch.
    return $pms;
  }
  
-@@ -2095,9 +2156,6 @@
+@@ -2095,9 +2158,6 @@
  
    dbg("TxRep: learning a message");
    my $pms = $self->_learn_pms($params->{msg});
@@ -669,7 +733,7 @@ needs no patch.
  # process. If you hacked up your SA, you should add a version_tag to your .cf
  # files; this variable should not be modified.
 -our @EXTRA_VERSION = qw();
-+our @EXTRA_VERSION = qw(maia20261228);
++our @EXTRA_VERSION = qw(maia20261229);
  
  our @ISA = qw();
  
