@@ -85,8 +85,10 @@ that each person can look through in the web interface.
 
 ### What you need
 
-- **A server,** 64-bit x86 (amd64), with `git` and 4 GB of memory or more:
-  the virus scanner alone holds about 1 GB. One of these:
+- **A server,** 64-bit x86 (amd64), with `git`, 4 GB of memory or more (the
+  virus scanner alone holds about 1 GB), and 10 GB of free disk for the images,
+  their build and the virus signatures, with room for the quarantine beside
+  that. One of these:
   - **Linux,** with Docker and its Compose plugin, which `maia-setup` offers to
     install, or to show you how: see [Docker on Linux](#docker-on-linux);
   - **FreeBSD** 15.1 or 15.2, with Podman, which `maia-setup` offers to set up
