@@ -552,12 +552,6 @@ sub copy_all {
     my $there  = $source->tables;
     my @tables = grep { !$own{$_} && $there->{$_} } (schema_tables($db->{type}), $to{txrep} ? 'txrep' : ());
 
-    # What stays from the new one, to be put back in
-    my $rules  = $dbh->selectall_arrayref('SELECT * FROM maia_sa_rules', { Slice => {} });
-    my %theme  = map { $_->[1] => $_->[0] } @{ $dbh->selectall_arrayref('SELECT id, path FROM maia_themes') };
-    my ($plain_theme) = sort { $a <=> $b } values %theme;
-    my (%old_theme, %old_config);
-
     if ($mysql) {
         $dbh->do("SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'");
         $dbh->do("SET SESSION time_zone = '+00:00'");
@@ -569,6 +563,13 @@ sub copy_all {
         $dbh->do("SET TimeZone = 'UTC'");
         $dbh->{pg_enable_utf8} = 0;
     }
+
+    # What stays from the new one, to be put back in (as bytes, like all the rest)
+    my $rules  = $dbh->selectall_arrayref('SELECT * FROM maia_sa_rules', { Slice => {} });
+    my %theme  = map { $_->[1] => $_->[0] } @{ $dbh->selectall_arrayref('SELECT id, path FROM maia_themes') };
+    my ($plain_theme) = sort { $a <=> $b } values %theme;
+    my (%old_theme, %old_config);
+
     $dbh->begin_work;
     $dbh->do("DELETE FROM $_") for @tables;
 
