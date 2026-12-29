@@ -870,7 +870,8 @@ with nothing but the standard tools every Linux has.
 - **An earlier installation's configuration.** `maia-export`, run on each old
   host, packs it into one file; `--import FILE...` reads these, offers what
   they say as the answers, and puts the settings the site changed into your
-  own files. Nothing is done to the old installation. See
+  own files. `--import-db` then copies what its database holds into a new one.
+  Nothing is done to the old installation. See
   [The settings of an earlier installation](#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs
   `maia-cron`, publishes them in the database, encrypted; `--join`, on a new
@@ -1942,7 +1943,56 @@ From a file of `maia-export`'s, more comes along:
 
 A crontab or template of yours that is there already stays as it is, with the
 old one beside it as `.imported`. With a database in use, what is in it is
-looked at as described next.
+looked at as described [below](#moving-an-existing-maia-in).
+
+#### An old database, copied into a new one
+
+An old Maia's database can be used on where it is. To leave the old server
+behind, have the parts here include the database, and copy what the old one
+holds into it, once this Maia runs:
+
+```sh
+./maia-setup --import-db
+```
+
+It copies the accounts, addresses, domains, filter settings, lists,
+statistics, the mail in quarantine, and what SpamAssassin has learned. The old
+server can be MySQL 5.0 or later or PostgreSQL 8.1 or later, with the layout of
+Maia 1.0.2a (schema version 9) or later, and is only read from. The new
+database is the one that these containers use, of either kind: MySQL to
+PostgreSQL and back works too. Rows are copied, not a dump loaded, as today's
+`mariadb-dump` and `pg_dump` refuse servers that old.
+
+- **How to reach it** comes from `maia-export`'s file. The menus offer it, and
+  anything can be changed; with `--yes`, `MAIA_OLD_DB_HOST=...` and the like
+  on the command line do. The old server has to let this host in:
+  `maia-export`, run on the host that has it, says the exact lines for that,
+  and `maia-setup` shows them again when it does not answer.
+- **From a dump** that `maia-export --dump` put into the file, it works
+  without the server.
+- **Meanwhile** this host's containers are stopped, but for the database. The
+  copy is one transaction: it is made completely, or this database stays as it
+  was.
+- **Kept from the new database:** where things are here (template files, the
+  web interface's address, the mail server that rescued mail goes through, the
+  key file), the languages and the themes, and today's SpamAssassin rules.
+- **Then** what the copy holds is looked at like any database in use: the
+  names SpamAssassin's data is filed under, the accounts' names, the largest
+  message, and the old mail server's domains and routes. After that Maia
+  starts.
+
+What the old Maia does after the copy is not in it. So copy when this host is
+about to take over: stop the old mail server, copy, and point the MX record
+here. A copy made earlier, to try things out, can be made again then; it takes
+the place of the first (`--replace` with `--yes`), after a backup in
+`/opt/maia/backups`.
+
+By hand, the tool is `maia-db-import` in `maia-cron`; its `--report` only looks:
+
+```sh
+docker compose run --rm --no-deps -T maia-cron maia-db-import --report \
+    </opt/maia/import/old-host/database
+```
 
 #### Moving an existing Maia in
 
@@ -2769,8 +2819,16 @@ of the files, one or several, Postfix's settings, the schedule, the templates
 and SpamAssassin's files among them, and that it refuses files that are not
 `maia-export`'s. `tests/old-hosts.sh RELEASE` does it on Debian lenny, squeeze
 and wheezy themselves (2009, 2011 and 2013), in containers, with the Postfix,
-MySQL and PostgreSQL of that time and a dump of each database
-(`.github/workflows/old-hosts.yml`).
+MySQL and PostgreSQL of that time and a dump of each database, and then
+copies each into a MariaDB of today with `maia-db-import`, from the server and
+from the dump (`.github/workflows/old-hosts.yml`).
+
+`tests/db-import.sh` has the images copy old databases of both kinds and
+layouts, made up by `tests/old-database.pl` with the awkward things that old
+ones hold: every byte there is in a message, subjects in more than one
+encoding, dates of zero, themes that are gone. Every row is looked at
+afterwards. It also stops a copy half-way and refuses half a dump, after which
+nothing may have changed.
 
 `tests/setup.sh` runs `maia-setup` without Docker, under dash, bash and
 BusyBox: what it writes for each layout, what it refuses, what it keeps when

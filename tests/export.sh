@@ -334,6 +334,88 @@ checks() {
     fi
     if ! "${shell[@]}" "$root/maia-setup" --db-domains rename >"$work/said" 2>&1 && said "takes keep or add"; then ok "--db-domains takes keep or add"; else fail "--db-domains:"; cat "$work/said"; fi
 
+    note "[${shell[*]}] maia-setup --import-db: the old database into this one"
+    # import_db HOST ARGS...: on a host that an import set up, with stand-ins
+    import_db() {
+        local name=$1
+        shift
+        : >"$work/$name/log"
+        DOCKER_LOG="$work/$name/log" CONTAINERS_UP=1 "${shell[@]}" "$root/maia-setup" --import-db --dir "$work/$name" "$@" >"$work/$name/out" 2>&1
+    }
+    db_calls() { grep -o -e 'compose build[ a-z-]*(in' -e 'compose up -d[ a-z-]*(in' -e 'compose stop[ a-z-]*(in' -e 'maia-db-import .*(in' -e 'maia-db-check .*(in' "$1" | sed -e 's/ *(in$//' -e 's/^compose //' | tr '\n' '|'; }
+    new_host filled
+    if import filled --import "$files"/maia-export-mail* "$files"/maia-export-mx2* && grep -q './maia-setup --import-db$' "$work/filled/out"; then
+        ok "after an import with a database here, the next steps name --import-db"
+    else
+        fail "the next steps of an import:"; sed -n '/^What comes next/,$p' "$work/filled/out"
+    fi
+    if import_db filled --yes </dev/null \
+            && [ "$(db_calls "$work/filled/log")" = 'build maia-cron|up -d maia-database|maia-db-import --report|stop maia-mx maia-scan maia-web maia-cron|maia-db-import --copy|build|maia-db-check --report|maia-db-check --domains -|up -d|' ] \
+            && [ "$(sed -n 's/^old database: //p' "$work/filled/log" | head -n 6 | tr '\t\n' '=|')" = "type=mysql|host=mail.example.org|port=|name=maia|user=amavis|password=it's \"old\"|" ] \
+            && grep -q 'the old one: 56 accounts, 4 domains and 1234 messages, 420 MB, from MySQL 5.0.51a' "$work/filled/out" && ! grep -q "it's \"old\"" "$work/filled/out" \
+            && grep -q 'The old Maia, whose database was copied' "$work/filled/out" && grep -q 'Log in as before' "$work/filled/out" && grep -q 'its key is in place' "$work/filled/out"; then
+        ok "it is reached as the old host's file says, copied while this host's containers stand still, looked at as one in use, and Maia started"
+    else
+        fail "--import-db --yes:"; db_calls "$work/filled/log"; grep 'old database' "$work/filled/log" | head -n 6; cat "$work/filled/out"
+    fi
+    if grep -q '^MAIA_DB_PASSWORD=' "$work/filled/opt/.env" && ! grep -q OLD_DB "$work/filled/opt/.env"; then ok "how to reach the old one is not kept in .env"; else fail ".env after --import-db:"; grep _DB_ "$work/filled/opt/.env"; fi
+    printf '%s\n' "report source=maia@old:3306/maia" "report source_version=MySQL 5.1.73" "report source_mb=1" "report source_mails=1" "report source_accounts=1" "report source_domains=1" \
+        "report target_mails=7" "report target_accounts=2" "report status=ok" >"$work/used"
+    if ! OLD_DB_REPORT="$work/used" import_db filled --yes </dev/null && grep -q 'has accounts or mail of its own already, which would go: --replace' "$work/filled/out" \
+            && ! grep -q -e '--copy' -e 'compose stop' "$work/filled/log"; then
+        ok "a database with accounts of its own is not replaced without --replace"
+    else
+        fail "--import-db over a database in use:"; cat "$work/filled/out"
+    fi
+    if OLD_DB_REPORT="$work/used" import_db filled --yes --replace MAIA_OLD_DB_HOST=10.1.1.1 MAIA_OLD_DB_TYPE=pgsql </dev/null && grep -q 'maia-db-check --backup /backup' "$work/filled/log" \
+            && grep -q 'maia-db-import --copy --replace' "$work/filled/log" && grep -q '^old database: host	10.1.1.1$' "$work/filled/log" && grep -q '^old database: type	pgsql$' "$work/filled/log"; then
+        ok "with --replace it is backed up first; the command line can name another way to the old one"
+    else
+        fail "--import-db --replace:"; cat "$work/filled/log" "$work/filled/out"
+    fi
+    if ! OLD_DB_COPY=1 import_db filled --yes </dev/null && grep -q 'The old database was not copied (above); this one is as it was. Start the containers again' "$work/filled/out" && ! grep -q 'up -d (in' "$work/filled/log"; then
+        ok "a copy that stops is said, with how to go back"
+    else
+        fail "a copy that fails:"; cat "$work/filled/out"
+    fi
+    printf '%s\n' "report source=amavis@mail.example.org:3306/maia" "report status=unreachable" "report error=the old database does not answer: Can't connect" >"$work/gone"
+    if ! OLD_DB_REPORT="$work/gone" import_db filled --yes </dev/null && grep -q "Can't connect" "$work/filled/out" && grep -q 'GRANT SELECT ON maia' "$work/filled/out" && grep -q 'nothing was changed' "$work/filled/out"; then
+        ok "a server that does not answer is said, with what maia-export wrote about letting this host in"
+    else
+        fail "a server that does not answer:"; cat "$work/filled/out"
+    fi
+    # As plain text: another server, Enter for the rest, and the copy
+    if printf '%s\n' "" db.example.org "" "" "" "" "" | import_db filled --plain && grep -q '^old database: host	db.example.org$' "$work/filled/log" && grep -q -e '--copy' "$work/filled/log" && grep -q 'Copy the old database?' "$work/filled/out"; then
+        ok "as plain text: each answer is offered, and the copy is asked about"
+    else
+        fail "--import-db as plain text:"; cat "$work/filled/out"; cat "$work/filled/log"
+    fi
+    # With a dump in the file
+    new_host dumped
+    rm -rf "$work/dump-file"
+    mkdir -p "$work/dump-file"
+    tar -xzf "$files"/maia-export-mail* -C "$work/dump-file"
+    echo "a dump" | gzip >"$work/dump-file/maia-export-mail.example.org/database.sql.gz"
+    ( cd "$work/dump-file" && tar -czf ../dumped/with-dump.tar.gz maia-export-mail.example.org )
+    if import dumped --import "$work/dumped/with-dump.tar.gz" && [ ! -e "$work/dumped/opt/import/mail.example.org/database.sql.gz" ] && import_db dumped --yes </dev/null \
+            && grep -q -- '-v [^ ]*/mail.example.org/database.sql.gz:/old-database.sql.gz:ro maia-cron maia-db-import --copy --dump /old-database.sql.gz' "$work/dumped/log" \
+            && [ ! -e "$work/dumped/opt/import/mail.example.org/database.sql.gz" ]; then
+        ok "a dump in the old host's file is read from there, and not left unpacked"
+    else
+        fail "--import-db from a dump:"; cat "$work/dumped/log" "$work/dumped/out"
+    fi
+    refused() {
+        local what=$1 text=$2
+        shift 2
+        if ! "${shell[@]}" "$root/maia-setup" "$@" >"$work/said" 2>&1 </dev/null && said "$text"; then ok "$what"; else fail "$what:"; cat "$work/said"; fi
+    }
+    new_host never
+    refused "--import-db on a host that is not set up" "this host is not set up yet" --import-db --yes --dir "$work/never"
+    refused "--import-db and --import in one run" "--import-db comes after --import" --import-db --import "$files" --yes
+    refused "--import-db with an answer of .env's" "changes no answers: MAIA_MX_HOSTNAME" --import-db --yes MAIA_MX_HOSTNAME=mx.example.com
+    refused "MAIA_OLD_DB_HOST without --import-db" "goes with --import-db" --yes MAIA_OLD_DB_HOST=x
+    refused "--replace without --import-db" "--replace goes with --import-db" --replace --yes
+
     # What is no file of maia-export's. (A fresh folder for each: tar's own
     # protections are not relied on.)
     local bad=$work/bad case_

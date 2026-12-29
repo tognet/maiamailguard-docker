@@ -14,6 +14,8 @@ Starting from what you have:
   ./maia-setup --import FILE... import the configuration of an earlier Maia,
                                 from the files that ./maia-export writes on
                                 the old hosts, or from a folder
+  ./maia-setup --import-db      then: copy what the old Maia's database holds
+                                into the one of these containers
   ./maia-setup --join           join this host to an existing Maia container
                                 deployment
 
@@ -126,8 +128,28 @@ They are read as text; nothing in them is run.
 
 With --print, all of it is shown and nothing is written.
 
-The old database is not part of this: name it in the answers to go on using
-it (./maia-setup --help database).
+The old database is not part of this. Either name it in the answers, and Maia
+goes on using it (./maia-setup --help database), or have a new one here and
+copy the old one into it, once this Maia runs:
+
+  ./maia-setup --import-db
+
+copies the accounts, addresses, domains, filter settings, lists, statistics,
+the mail in quarantine and what SpamAssassin has learned. The old server can be
+MySQL 5.0 or PostgreSQL 8.1 or later, and is only read from; how to reach it
+comes from maia-export's file, which also says what that server needs to let
+this host in. From a dump in the file it works without the server. This host's
+containers are stopped meanwhile, but for the database.
+
+What the old Maia does after the copy is not in it. So copy when this host is
+about to take over, or do it again then: a second run takes the place of the
+first, after a backup.
+
+  --replace                    with --yes: this database has accounts or mail
+                               already, which go
+  MAIA_OLD_DB_HOST=...         another way to reach the old one than the file
+                               says; also _TYPE (mysql, pgsql), _PORT, _NAME,
+                               _USER and _PASSWORD
 = join
 Join: join this host to an existing Maia container deployment
 

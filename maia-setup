@@ -629,7 +629,12 @@ remark()     { rv_remarks="$rv_remarks${rv_remarks:+$nl}$1"; }
 # label_of NAME: what a line calls it, in 27 columns at most.
 label_of() {
     case "$1" in
-        MAIA_DB_TYPE) echo "Kind of database server" ;;
+        MAIA_DB_TYPE | MAIA_OLD_DB_TYPE) echo "Kind of database server" ;;
+        MAIA_OLD_DB_HOST) echo "Old database server" ;;
+        MAIA_OLD_DB_PORT) echo "Its port" ;;
+        MAIA_OLD_DB_NAME) echo "Database name" ;;
+        MAIA_OLD_DB_USER) echo "Database account" ;;
+        MAIA_OLD_DB_PASSWORD) echo "Its password" ;;
         MAIA_DB_HOST) echo "Database server" ;;
         MAIA_DB_NAME) echo "Database name" ;;
         MAIA_DB_USER) echo "Database account" ;;
@@ -942,7 +947,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_db_own_backup=0 want_db_check=1
 import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -962,6 +967,10 @@ show_help() {
             awk -v topic="= $_topic" '/^= / { on = ($0 == topic); next } on' "$_help" ;;
     esac
 }
+# --import-db goes on with a run of its own once the copy is made: the answers
+# as they are, and what the database needs asked about.
+after_import_db=${MAIA_SETUP_AFTER_IMPORT_DB:-0}
+unset MAIA_SETUP_AFTER_IMPORT_DB
 # import_add PATH: one more thing to import: a file that maia-export wrote, a
 # folder with some of these, or a folder with copies of the old files.
 # Status 1, and $problem, when it is none.
@@ -1009,6 +1018,8 @@ while [ "$#" -gt 0 ]; do
         --db-layout=* | --db-names=* | --db-accounts=* | --db-domains=*)
             die "write ${1%%=*} and its value apart: ${1%%=*} ${1#*=}" ;;
         --db-own-backup) want_db_own_backup=1 ;;
+        --import-db) want_import_db=1 ;;
+        --replace) want_replace=1 ;;
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --import)
@@ -1081,6 +1092,18 @@ if [ -n "$check_mail" ]; then
     [ "$want_check" = 1 ] || die "--mail goes with --check"
     ok_test_address "$check_mail" || die "--mail: '$check_mail' is no address"
 fi
+if [ "$want_import_db" = 1 ]; then
+    [ -z "$import_sources" ] || die "--import-db comes after --import, in a run of its own: first ./maia-setup --import FILE..., then ./maia-setup --import-db"
+    [ "$want_join$want_share$want_sync$want_print" = 0000 ] || die "--import-db does only that: run it by itself, on a host that is set up"
+fi
+[ "$want_replace" = 0 ] || [ "$want_import_db" = 1 ] || die "--replace goes with --import-db"
+for _name in $cli_names; do
+    case "$_name" in
+        MAIA_OLD_DB_TYPE | MAIA_OLD_DB_HOST | MAIA_OLD_DB_PORT | MAIA_OLD_DB_NAME | MAIA_OLD_DB_USER | MAIA_OLD_DB_PASSWORD)
+            [ "$want_import_db" = 1 ] || die "$_name goes with --import-db" ;;
+        *) [ "$want_import_db" = 0 ] || die "--import-db changes no answers: $_name is for a run without it (it takes MAIA_OLD_DB_TYPE, _HOST, _PORT, _NAME, _USER and _PASSWORD)" ;;
+    esac
+done
 if [ "$want_sync" = 1 ]; then
     [ "$want_join" = 1 ] || [ "$want_share" = 1 ] || [ -n "$import_sources" ] && die "--sync does only that: run it by itself, on a host that joined"
 fi
@@ -1368,6 +1391,7 @@ menus_hint() {
     say "whiptail was not found, so setup will ask its questions as plain text."
     say "For menus instead, $_how and run maia-setup again."
 }
+asked_yes=$want_yes
 if [ "$want_yes" = 1 ]; then
     mode=none
 elif [ "$want_plain" = 1 ] || [ ! -t 0 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = dumb ]; then
@@ -1384,7 +1408,12 @@ else
     menus_hint
 fi
 
-if [ "$mode" != none ] && [ "$want_share" = 0 ] && [ "$want_sync" = 0 ]; then
+# After --import-db, the answers stay as they are; what the database needs is
+# asked about.
+later_mode=$mode
+if [ "$after_import_db" = 1 ]; then mode=none want_yes=1; fi
+
+if [ "$mode" != none ] && [ "$want_share$want_sync$want_import_db" = 000 ]; then
     _screens=""
     [ "$mode" != menus ] || _screens="
 
@@ -2363,6 +2392,197 @@ $(cat "$_diff.settings")" yes; then
 [ "$want_sync" = 1 ] && sync_main
 
 # --------------------------------------------------------------------------
+# --import-db: what an old Maia's database holds, copied into this one's
+# --------------------------------------------------------------------------
+# import_fact FOLDER NAME: from the manifest that maia-export wrote
+import_fact() { sed -n "s/^$2$tab//p" "$1/manifest" 2>/dev/null | head -n 1; }
+# What maia-export wrote of the database in the folder $old_db_from
+old_db_from=""
+old_db_fact() { [ -z "$old_db_from" ] || sed -n "s/^$1$tab//p" "$old_db_from/database" | tail -n 1; }
+questions_old_database() {
+    choose MAIA_OLD_DB_TYPE mysql "The old database server" "Which kind of server does the old Maia keep its database on?" \
+        mysql "MySQL or MariaDB" \
+        pgsql "PostgreSQL"
+    ask MAIA_OLD_DB_HOST ok_host "" "The old database server" "Its name or address, as this host reaches it. It has to take connections from here; maia-export, run on that host, says what that needs."
+    ask MAIA_OLD_DB_PORT ok_port_or_empty "" "Its port" "Leave it empty for the usual one: 3306 for MySQL, 5432 for PostgreSQL."
+    ask MAIA_OLD_DB_NAME ok_db_word maia "Database name" "The name of the old Maia's database on that server."
+    ask MAIA_OLD_DB_USER ok_db_word maia "Database account" "An account that may read it. The old Maia's own will do."
+    ask MAIA_OLD_DB_PASSWORD ok_secret "" "Database password" "The password of that account." secret
+}
+# old_db_run ARGS...: maia-db-import, which is told how to reach the old server
+old_db_run() {
+    set -- "$old_db_with" maia-db-import "$@"
+    if [ -n "$old_db_dump" ]; then
+        # shellcheck disable=SC2086 # "docker compose" or "podman compose"
+        ( cd "$dir" && $compose_cmd run --rm --no-deps -T -v "$old_db_dump:/old-database.sql.gz:ro" "$@" --dump /old-database.sql.gz </dev/null )
+        return
+    fi
+    # shellcheck disable=SC2086
+    printf 'type\t%s\nhost\t%s\nport\t%s\nname\t%s\nuser\t%s\npassword\t%s\n' "$(get MAIA_OLD_DB_TYPE)" "$(get MAIA_OLD_DB_HOST)" \
+        "$(get MAIA_OLD_DB_PORT)" "$(get MAIA_OLD_DB_NAME)" "$(get MAIA_OLD_DB_USER)" "$(get MAIA_OLD_DB_PASSWORD)" \
+        | ( cd "$dir" && $compose_cmd run --rm --no-deps -T "$@" )
+}
+old_db_value() { printf '%s\n' "$old_db_report" | sed -n "s/^report $1=//p" | head -n 1; }
+import_db_main() {
+    [ "$had_env" = 1 ] || die "--import-db: this host is not set up yet. Do that first (./maia-setup --import FILE...); its database is then filled from the old one."
+    command -v "${compose_cmd%% *}" >/dev/null 2>&1 || die "--import-db needs $compose_name, which was not found on this host"
+    maia_dir=$(old MAIA_DIR)
+    maia_dir=${maia_dir:-$default_dir}
+    _profiles=$(old COMPOSE_PROFILES)
+    old_db_with=maia-cron
+    case ",$_profiles," in *,cron,*) ;; *,scan,*) old_db_with=maia-scan ;; esac
+
+    # How to reach it, from the old hosts' files: from the host that has it, else
+    # from the first that names it.
+    for _d in "$maia_dir"/import/*; do
+        [ -f "$_d/database" ] && grep -q "^type$tab." "$_d/database" || continue
+        if [ -z "$old_db_from" ] || { grep -q "^here${tab}yes$" "$_d/database" && ! grep -q "^here${tab}yes$" "$old_db_from/database"; }; then
+            old_db_from=$_d
+        fi
+    done
+    old_db_dump=""
+    if [ -n "$old_db_from" ]; then
+        for _n in type:TYPE host:HOST port:PORT name:NAME user:USER password:PASSWORD; do
+            _value=$(old_db_fact "${_n%%:*}")
+            # "localhost" there is that host.
+            if [ "${_n%%:*}" = host ]; then
+                case "$_value" in "" | localhost | 127.* | ::1 | /*) _value=$(import_fact "$old_db_from" host) ;; esac
+            fi
+            eval "o_MAIA_OLD_DB_${_n##*:}=\$_value"
+        done
+        # With a dump in that host's file, the server need not be reached.
+        _file=$(import_fact "$old_db_from" archive)
+        if [ "$(import_fact "$old_db_from" dump)" = 1 ]; then
+            if [ -f "$_file" ]; then
+                _how=dump
+                if has_cli MAIA_OLD_DB_HOST; then _how=server
+                elif [ "$mode" != none ]; then
+                    _how=$(ui_menu "The old database" "$_file has a dump of the old database, as it was when maia-export made it. The server itself has what came since, if this host can reach it." server \
+                        server "Read from the server" \
+                        dump "Read the dump") || leave
+                fi
+                if [ "$_how" = dump ]; then
+                    old_db_dump=$old_db_from/database.sql.gz
+                    say "Unpacking the dump in $_file"
+                    # (gone again with this run)
+                    trap 'cleanup_all; rm -f "$old_db_dump"' EXIT
+                    ( umask 077; tar -xzOf "$_file" "$(tar -tzf "$_file" | grep '/database\.sql\.gz$' | head -n 1)" >"$old_db_dump" ) \
+                        || die "--import-db: the dump in $_file could not be unpacked"
+                fi
+            else
+                say "maia-setup: $_file, which had a dump of the old database, is not there any more; the server is asked instead"
+            fi
+        fi
+    fi
+
+    say "Building the image that copies it: $compose_cmd build $old_db_with"
+    # shellcheck disable=SC2086
+    ( cd "$dir" && $compose_cmd build "$old_db_with" ) || die "$compose_cmd build $old_db_with did not finish; nothing was changed"
+    if [ "$(printf '%s' ",$_profiles," | grep -c ',database,')" = 1 ]; then
+        # The database has to run, and may take a while to answer.
+        # shellcheck disable=SC2086
+        ( cd "$dir" && $compose_cmd up -d maia-database ) || die "maia-database could not be started; nothing was changed"
+    fi
+    _err=$(mktemp "${TMPDIR:-/tmp}/maia-setup.XXXXXX") || die "could not make a temporary file"
+    while :; do
+        if [ -z "$old_db_dump" ]; then
+            group questions_old_database "The old database" "What it holds is copied into the database of these containers: the accounts, addresses, domains, filter settings, lists, statistics, the mail in quarantine, and what SpamAssassin has learned. The old one is only read from."
+            [ -z "$missing" ] || die "--import-db: how to reach the old database is not known. Bring in a file of maia-export's first (--import), or give$missing as NAME=value"
+            if [ "$(get MAIA_OLD_DB_HOST)" = "$(old MAIA_DB_HOST)" ] && [ "$(get MAIA_OLD_DB_NAME)" = "$(old MAIA_DB_NAME)" ] && [ "$(get MAIA_OLD_DB_TYPE)" = "$(old MAIA_DB_TYPE)" ]; then
+                die "--import-db: that is the database these containers use already; there is nothing to copy"
+            fi
+        fi
+        say ""
+        say "Looking at both databases with maia-db-import, from the $old_db_with container (read-only)"
+        old_db_report=$(old_db_run --report 2>"$_err")
+        _status=$(old_db_value status)
+        [ "$_status" != ok ] || break
+        _text=$(old_db_value error)
+        [ -n "$_text" ] || _text="maia-db-import did not get through: $(tail -n 5 "$_err")"
+        if [ "$_status" = unreachable ] && [ -n "$old_db_from" ] && [ -f "$old_db_from/database-access.txt" ]; then
+            _text="$_text
+
+$(sed "s/NEW-HOST/$(old MAIA_INTERNAL_ADDRESS | grep . || echo NEW-HOST)/g" "$old_db_from/database-access.txt")"
+        fi
+        if [ "$mode" = none ] || [ -n "$old_db_dump" ] || [ "$_status" != unreachable ]; then
+            say ""
+            show_text "$_text"
+            rm -f "$_err"
+            die "nothing was changed"
+        fi
+        printf '%s\n' "$_text" >"$_err"
+        ui_textbox "The old database cannot be reached" "$_err"
+        ui_yesno "Try again?" "Once that is settled, try again: the answers are offered as they are." yes || { rm -f "$_err"; leave; }
+    done
+    rm -f "$_err"
+
+    _mails=$(old_db_value target_mails) _accounts=$(old_db_value target_accounts)
+    _what="$(old_db_value source_accounts) accounts, $(old_db_value source_domains) domains and $(old_db_value source_mails) messages, $(old_db_value source_mb) MB, from $(old_db_value source_version)"
+    say "  the old one: $_what"
+    say "  this one: $_accounts accounts and $_mails messages of its own"
+    _used=0
+    [ "$((_mails + _accounts))" = 0 ] || _used=1
+    if [ "$mode" = none ]; then
+        [ "$_used" = 0 ] || [ "$want_replace" = 1 ] || die "this database has accounts or mail of its own already, which would go: --replace does that, after a backup"
+    else
+        _text="The old database, at
+  $(old_db_value source)
+has $_what.
+
+$(if [ "$_used" = 1 ]; then
+    echo "The one of these containers has $_accounts accounts and $_mails messages of its own. They go, with its domains and settings: the old one takes the place of all of it. A backup is made first."
+else
+    echo "The one of these containers is new, and is filled with it."
+fi)
+
+Meanwhile this host's containers are stopped, but for the database. The old Maia is left alone and can go on, but what it does after the copy is not in it: so do this when this host is about to take over, or do it again then."
+        _go=$(ui_menu "Copy the old database?" "$_text" copy \
+            copy "$(if [ "$_used" = 1 ]; then echo "Copy it, in the place of what is here"; else echo "Copy it now"; fi)" \
+            stop "Not now; nothing is changed") || leave
+        [ "$_go" = copy ] || leave
+    fi
+    [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
+
+    # Nothing of this host may use the database meanwhile.
+    _stop=""
+    for _p in mx scan web cron; do case ",$_profiles," in *",$_p,"*) _stop="$_stop maia-$_p" ;; esac; done
+    say ""
+    say "Stopping: $compose_cmd stop$_stop"
+    # shellcheck disable=SC2086
+    ( cd "$dir" && $compose_cmd stop $_stop ) >/dev/null 2>&1 || true
+    if [ "$_used" = 1 ]; then
+        say "Backing this host's database up to $maia_dir/backups"
+        # shellcheck disable=SC2086
+        mkdir -p "$maia_dir/backups" && chmod 700 "$maia_dir/backups" \
+            && ( cd "$dir" && $compose_cmd run --rm --no-deps -T -v "$maia_dir/backups:/backup" -e MAIA_BACKUP_HOST_DIR="$maia_dir/backups" \
+                "$old_db_with" maia-db-check --backup /backup </dev/null ) \
+            || die "the backup did not finish (above); nothing was changed. Start the containers again: cd $dir && $compose_cmd up -d"
+    fi
+    say "Copying: maia-db-import --copy, in $old_db_with. With much mail this takes a while."
+    if [ "$_used" = 1 ]; then old_db_run --copy --replace; else old_db_run --copy; fi
+    case $? in
+        0) ;;
+        2) say "Some rows were left out (above); the rest is copied." ;;
+        *) die "The old database was not copied (above); this one is as it was. Start the containers again: cd $dir && $compose_cmd up -d" ;;
+    esac
+    [ -z "$old_db_dump" ] || rm -f "$old_db_dump"
+
+    # On with the start, as with any database that a Maia has used.
+    say ""
+    say "Copied. Now what these containers need of a database that an earlier Maia used."
+    set -- --up --dir "$dir"
+    [ "$asked_yes" = 0 ] || set -- "$@" --yes
+    [ "$want_plain" = 0 ] || set -- "$@" --plain
+    [ "$want_db_names" = ask ] || set -- "$@" --db-names "$want_db_names"
+    [ "$want_db_accounts" = ask ] || set -- "$@" --db-accounts "$want_db_accounts"
+    [ "$want_db_domains" = ask ] || set -- "$@" --db-domains "$want_db_domains"
+    MAIA_SETUP_AFTER_IMPORT_DB=1
+    export MAIA_SETUP_AFTER_IMPORT_DB
+    exec sh "$self_dir/${0##*/}" "$@"
+}
+[ "$want_import_db" = 1 ] && import_db_main
+
+# --------------------------------------------------------------------------
 # How this host begins
 # --------------------------------------------------------------------------
 # On a host with no Maia yet: a new one; one that goes on with an earlier Maia's
@@ -2479,8 +2699,6 @@ EOF
     import_choose
     import_together
 }
-# import_fact FOLDER NAME: from an export's manifest
-import_fact() { sed -n "s/^$2$tab//p" "$1/manifest" 2>/dev/null | head -n 1; }
 # import_unpack FILE N: into import_in/N; _folder. Only plain files and folders,
 # in the one folder that maia-export makes; a dump of the database stays packed.
 import_unpack() {
@@ -2936,8 +3154,9 @@ else
             *) _layout=pick ;;
         esac
         if [ "$begin" = import ]; then
-            _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts. Taking over, the earlier Maia's database stays on its server." "$_layout" \
-                own "Everything but the database" \
+            _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts. The earlier Maia's database can stay on its server and be used on, or be left behind: then what it holds is copied into a new one here, with maia-setup --import-db." "$_layout" \
+                own "Everything but the database, which stays where it is" \
+                all "Everything; the old database is copied in afterwards" \
                 pick "Let me choose the parts (one host of several)") || leave
         else
             _layout=$(ui_menu "What runs on this host" "Maia has five parts: the mail server your MX records point to, the mail filter, the database, the web interface and the maintenance scripts." "$_layout" \
@@ -4842,7 +5061,13 @@ esac
 # or two, and to a change made after a backup. A database of Maia's own
 # container is new to these images, or was looked at when it moved in.
 db_check_with=""
-if ! here database && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
+if [ "$after_import_db" = 1 ]; then
+    db_in_use=1
+    mode=$later_mode
+    # The routes of the old mail server, if they came along
+    [ ! -s "$(get MAIA_DIR)/import/domains" ] || import_domains=$(get MAIA_DIR)/import/domains
+fi
+if { ! here database || [ "$after_import_db" = 1 ]; } && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
     if here cron; then db_check_with=maia-cron; elif here scan; then db_check_with=maia-scan; fi
 fi
 db_backup_dir="" db_moved_from="" db_packet_note="" db_renamed=0
@@ -5779,11 +6004,20 @@ fi
         printf '%s\n' "The settings and files came from $join_host, which shares them; change them there, $_later." \
             | fold -s -w 72 | sed -e 's/[[:space:]]*$//' -e 's/^/     /'
         _n=$((_n + 1))
-    elif [ "$db_in_use" = 1 ] && ! here database && { here scan || here cron; }; then
+    elif [ "$db_in_use" = 1 ] && { ! here database || [ "$after_import_db" = 1 ]; } && { here scan || here cron; }; then
         # An earlier installation used this database.
-        echo "  $_n. If this replaces an earlier Maia that used this database:"
-        echo "     - stop its maiad and its cron jobs once this host takes the mail:"
-        echo "       with both, every digest and reminder goes out twice;"
+        if [ "$after_import_db" = 1 ]; then
+            echo "  $_n. The old Maia, whose database was copied:"
+            echo "     - what it does from now on is not in the copy. Once this host is to"
+            echo "       take over, stop its mail server, run maia-setup --import-db once"
+            echo "       more (--replace, with --yes), and then point the MX record here;"
+            echo "     - stop its maiad and its cron jobs then: with both, every digest and"
+            echo "       reminder goes out twice;"
+        else
+            echo "  $_n. If this replaces an earlier Maia that used this database:"
+            echo "     - stop its maiad and its cron jobs once this host takes the mail:"
+            echo "       with both, every digest and reminder goes out twice;"
+        fi
         if [ -n "$db_moved_from" ]; then
             echo "     - a filter of it that still runs files its Bayes data and sender"
             echo "       reputation under $(printf '%s' "$db_moved_from" | sed 's/,/, /g'): stop it, or set it to maia"
@@ -5792,12 +6026,20 @@ fi
         case "$import_key_status" in
             copied | same | given) echo "     - mail it stored encrypted: its key is in $maia_dir/keys (MAIA_KEY_FILE);" ;;
             differs) echo "     - mail it stored encrypted: its key could not be put in $maia_dir/keys (above);" ;;
-            *) echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);" ;;
+            *)
+                if printf '%s' "$other_lines" | grep -q '^MAIA_KEY_FILE=.'; then
+                    echo "     - mail it stored encrypted: its key is in place (MAIA_KEY_FILE);"
+                else
+                    echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);"
+                fi ;;
         esac
         if [ "$sa_result" = used ]; then
             echo "     - its SpamAssassin files are in use here, made ready for this version;"
         elif [ -n "$import_sa_dir" ]; then
             echo "     - its SpamAssassin files: the next step;"
+        elif [ "$after_import_db" = 1 ]; then
+            # (That was --import's.)
+            :
         else
             echo "     - its SpamAssassin files: maia-sa-clean makes them ready (README,"
             echo "       \"Files from an earlier installation\");"
@@ -5807,6 +6049,15 @@ fi
             echo "     The database as it was before the changes is in"
             echo "     $db_backup_dir"
         fi
+        _n=$((_n + 1))
+    fi
+    if [ -n "$import_numbers" ] && here database; then
+        echo "  $_n. The database here is a new one. To fill it with what the old Maia's"
+        echo "     holds (accounts, domains, settings, quarantine, statistics, what"
+        echo "     SpamAssassin learned), once this Maia runs:"
+        echo "     cd $dir && ./maia-setup --import-db"
+        echo "     The old one is only read from. Do it when this host is about to take"
+        echo "     over, or do it again then."
         _n=$((_n + 1))
     fi
     if [ -n "$import_sa_dir" ] && here scan; then

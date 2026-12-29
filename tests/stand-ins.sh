@@ -88,6 +88,22 @@ case "$*" in
         if [ -n "${DB_DOMAINS:-}" ]; then cat "$DB_DOMAINS"; fi
         printf 'same\t0\n'
         exit 0 ;;
+    # The old database, copied: OLD_DB_REPORT, a file, is what "--report" says
+    # (else that all is well, and the new one empty); OLD_DB_COPY the exit status
+    # of "--copy". How to reach it goes to DOCKER_LOG, its password too.
+    "compose run "*"maia-db-import "*)
+        case "$*" in *--dump*) ;; *) sed 's/^/old database: /' >>"${DOCKER_LOG:-/dev/null}" ;; esac
+        case "$*" in
+            *--report*)
+                if [ -n "${OLD_DB_REPORT:-}" ]; then cat "$OLD_DB_REPORT"; else
+                    printf '%s\n' "report source=amavis@mail.example.org:3306/maia" "report source_version=MySQL 5.0.51a" "report source_schema=9" "report source_mb=420" \
+                        "report source_mails=1234" "report source_accounts=56" "report source_domains=4" "report target_mails=0" "report target_accounts=0" "report status=ok"
+                fi ;;
+            *) echo "Copied from the stand-in"; exit "${OLD_DB_COPY:-0}" ;;
+        esac
+        exit 0 ;;
+    "compose build "*) exit "${DOCKER_BUILD:-0}" ;;
+    "compose stop "* | "compose up -d maia-database") exit 0 ;;
     # SpamAssassin's old files: SA_CLEAN is its exit status; "fails" when it
     # writes nothing.
     "compose run "*"maia-scan maia-sa-clean /old")

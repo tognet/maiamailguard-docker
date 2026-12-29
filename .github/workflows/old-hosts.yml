@@ -2,7 +2,8 @@ name: old-hosts
 
 # maia-export on hosts of the kind it is for: Debian releases of about 2010,
 # with their own shell, tools, Perl, Postfix and database servers, in the
-# images Debian keeps of its retired releases. tests/old-hosts.sh does it.
+# images Debian keeps of its retired releases. And maia-db-import from their
+# servers and dumps. tests/old-hosts.sh does it.
 #
 # On pull requests that change what it tests, and once a day on main with the
 # rest (daily.yml).
@@ -13,6 +14,9 @@ on:
       - 'tests/old-host.sh'
       - 'tests/old-hosts.sh'
       - 'tests/import-fixture.sh'
+      - 'tests/old-database.pl'
+      - 'tests/old-schema/**'
+      - 'perl/maia-db-import'
       - '.github/workflows/old-hosts.yml'
   workflow_dispatch:
   workflow_call:
