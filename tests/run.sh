@@ -1995,10 +1995,15 @@ if [ "$scan_up" = 1 ]; then
     docker exec -i "$scan" sh -c 'cat >/tmp/dmarc-check/dns-stub.pl' <"$root/tests/dns-stub.pl"
     docker exec -i "$scan" sh -c 'cat >/tmp/dmarc-check/check.sh' <"$root/tests/dmarc-check.sh"
     dmarc_said=$(docker exec "$scan" sh /tmp/dmarc-check/check.sh 2>&1 || true)
-    if [ "$dmarc_said" = $'example.com DMARC_REJECT\nexample.net DMARC_QUAR\nexample.edu DMARC_NONE\nexample.org DMARC_PASS' ]; then
+    if [ "$(head -n 4 <<<"$dmarc_said")" = $'example.com DMARC_REJECT\nexample.net DMARC_QUAR\nexample.edu DMARC_NONE\nexample.org DMARC_PASS' ]; then
         ok "SpamAssassin in the filter tells mail that fails its domain's DMARC policy from mail that passes"
     else
         fail "SpamAssassin in the filter does not check DMARC: $(tr '\n' '|' <<<"$dmarc_said") $(docker exec "$scan" sh -c 'head -n 12 /tmp/dmarc-check/dmarc.log; tail -n 3 /tmp/dmarc-check/scan.err' 2>&1 | tr '\n' '|')"
+    fi
+    if [ "$(tail -n +5 <<<"$dmarc_said")" = $'example.com DMARC_REJECT KAM_DMARC_REJECT=2\nexample.net DMARC_QUAR KAM_DMARC_QUARANTINE=1.5' ]; then
+        ok "KAM's rules add 2 and 1.5 points to mail that fails DMARC, not their own 7 and 4"
+    else
+        fail "the scores of KAM's DMARC rules are not the image's: $(tail -n +5 <<<"$dmarc_said" | tr '\n' '|')"
     fi
     docker exec "$scan" rm -rf /tmp/dmarc-check
     # Its Message size limit row, with MySQL and MariaDB: maiad's limit

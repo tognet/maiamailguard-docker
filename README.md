@@ -422,11 +422,12 @@ is the one KAM publishes on
 `21D9 7142 272C 9066 FCAA 792B 4A15 6DA5 24C0 63D8`; the image's build
 checks that.
 
-Some of KAM's rules go by DMARC, and score high: 7 points for mail that
-fails the policy of a domain that wants such mail rejected, 4 where it wants
-it quarantined. A mailing list, or a server that forwards mail, can make good
-mail fail. To lower that, put lines such as `score KAM_DMARC_REJECT 3.0` in
-`/opt/maia/spamassassin/local.cf` and restart `maia-scan`.
+KAM's rules score a failed DMARC check high: 7 points where the sender's
+domain wants such mail rejected, 4 where it wants it quarantined. A mailing
+list, or a server that forwards mail, can make good mail fail, so the images
+lower the two to 2.0 and 1.5. For other scores, put lines such as
+`score KAM_DMARC_REJECT 7.0` in `/opt/maia/spamassassin/local.cf` and restart
+`maia-scan`.
 
 If you copied `KAM.cf` into `/opt/maia/spamassassin` by hand before, take it
 out. Your files there are read after the channel's, so an old copy would
