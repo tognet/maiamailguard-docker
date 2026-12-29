@@ -51,8 +51,6 @@ say()  { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 die()  { warn "maia-export: $*"; exit 1; }
 tab=$(printf '\t')
-nl='
-'
 
 # The tests lay out an old host in a folder: MAIA_EXPORT_ROOT goes before every
 # path looked at, MAIA_EXPORT_PS names a file in place of what ps says, and

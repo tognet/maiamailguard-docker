@@ -2427,7 +2427,7 @@ import_has_settings() {
 # (import_in), and what they hold together, for import_read (import_dir). Each
 # host has a number N: ih_N its name, id_N the folder, ip_N its parts, is_N the
 # system, ia_N the file it came in, iu_N 1 when that has a dump of the database.
-import_in="" import_numbers="" import_label="" import_list="" import_first=""
+import_in="" import_numbers="" import_label="" import_hosts="" import_first=""
 import_open() {
     # One folder of copies: read where it is.
     _count=$(printf '%s' "$import_sources" | grep -c .)
@@ -2543,11 +2543,11 @@ If this host replaces one of them, choose that one." "$import_first" "$@") || le
 import_together() {
     import_dir=$import_in/all
     mkdir "$import_dir" || die "could not make a temporary folder"
-    import_label="" import_list="" import_sa="" import_templates="" import_postfix="" import_jobs=""
+    import_label="" import_hosts="" import_sa="" import_templates="" import_postfix="" import_jobs=""
     for _n in $import_numbers; do
         eval "_host=\$ih_$_n _parts=\$ip_$_n _dir=\$id_$_n"
         import_label="$import_label${import_label:+, }$_host"
-        import_list="$import_list$nl  $_host: $(import_part_names "$_parts")"
+        import_hosts="$import_hosts$nl  $_host: $(import_part_names "$_parts")"
         if [ ! -f "$import_dir/maiad.conf" ] && [ ! -f "$import_dir/amavisd.conf" ]; then
             _this=$(import_file "$_n" filter)
             [ -z "$_this" ] || cp "$_this" "$import_dir/${_this##*/}"
@@ -2700,7 +2700,7 @@ import_read() {
     _carried=0
     [ -f "$import_out/carried" ] && _carried=$(wc -l <"$import_out/carried" | tr -d ' ')
     if [ "$mode" != none ]; then
-        ui_note "An earlier installation" "Read from ${import_list:-$import_label: }${import_list:+$nl$nl}$_read${_version:+ (Maia $_version)}.
+        ui_note "An earlier installation" "Read from ${import_hosts:-$import_label: }${import_hosts:+$nl$nl}$_read${_version:+ (Maia $_version)}.
 
 The questions start from what these files say: $_count settings, the database among them where they name one. The $_carried settings the site changed from Maia's own go into your own files, for the parts that run here.
 
