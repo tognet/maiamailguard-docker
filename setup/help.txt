@@ -50,7 +50,8 @@ asked.
       MAIA_BASE_URL=https://mailcp.example.com/maia
 
   --yes         ask nothing. What has no answer and no default is named.
-  --plain       ask as plain text. Otherwise there are menus: whiptail on
+  --plain       ask as plain text, one question after the other. Otherwise
+                there are menus, with several answers on a screen: whiptail on
                 Linux, if it is installed, and bsddialog on FreeBSD.
   --print       show the .env that would be written, and write nothing
   --up          build and start the containers afterwards without asking

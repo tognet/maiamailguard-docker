@@ -397,12 +397,12 @@ box_height() {
     if [ "$_need" -gt 22 ]; then echo 22; else echo "$_need"; fi
 }
 # wt ARGS: one box, drawn by $menu_prog on the terminal; the answer is
-# printed. Both programs take the same boxes and arguments; three options are
+# printed. Both programs take the same boxes and arguments; four options are
 # named differently: no_names hides the tags of a menu's items, default_no
-# puts the focus on "No", ok_label names the button. bsddialog also merges repeated spaces in a text
+# puts the focus on "No", ok_label and cancel_label name the buttons. bsddialog also merges repeated spaces in a text
 # unless told not to (text_as_is), which would undo indented lines.
 wt() { "$menu_prog" ${text_as_is:+"$text_as_is"} --backtitle "$backtitle" "$@" 3>&1 1>/dev/tty 2>&3 </dev/tty; }
-no_names=--notags default_no=--defaultno ok_label=--ok-button text_as_is=""
+no_names=--notags default_no=--defaultno ok_label=--ok-button cancel_label=--cancel-button text_as_is=""
 
 # ui_pages TITLE TEXT EXTRA: where a text is taller than its box, which needs
 # EXTRA rows beside it, all but the end of it comes first, in boxes of its
@@ -590,6 +590,174 @@ ui_yesno() {
     esac
 }
 
+# --------------------------------------------------------------------------
+# Several answers on one screen
+# --------------------------------------------------------------------------
+# In the menus, the questions that belong together come on one screen: a line
+# for each, with the answer as it stands. Enter takes them all; a line that is
+# chosen brings its question, and then the screen again. (A form with a field
+# for each would do too, but whiptail has none, and a field has no room for
+# what there is to say about it.)
+#
+# The questions of such a screen are a function that asks them in order, with
+# ask, choose and decide, as for plain text; group runs it. In the menus it
+# runs without asking (reviewing=1), and each question puts down its line. When
+# one is chosen, the function runs again, and that question alone is asked
+# (opening=NAME). So what follows from an answer is worked out anew each time.
+#
+#   s_NAME   the answer given on such a screen: it comes before all others
+#   p_NAME   what the function offers in place of the current .env's answer
+#            (offer); with x_NAME set, .env's is not offered (forget)
+#   hint     set just before a question: a few words after its answer
+#   remark   a line of text above the answers
+#
+# Such a function changes nothing but the answers: it runs more than once.
+reviewing=0 opening="" hint=""
+rv_names="" rv_remarks=""
+group_offers=""     # what this group's function offered, to be taken back
+
+offer()  { eval "p_$1=\$2"; group_offers="$group_offers $1"; }
+forget() { eval "x_$1="; group_offers="$group_offers $1"; }
+# stored NAME, has_stored NAME: what the current .env says, or was offered.
+stored()     { eval "printf '%s' \"\${p_$1-\${x_$1-\${o_$1-}}}\""; }
+has_stored() { eval "[ \"\${p_$1+x}\" = x ] || { [ \"\${x_$1+x}\" != x ] && [ \"\${o_$1+x}\" = x ]; }"; }
+answered()   { eval "[ \"\${s_$1+x}\" = x ]"; }
+answer()     { eval "s_$1=\$2"; }
+given()      { eval "printf '%s' \"\${s_$1-}\""; }
+remark()     { rv_remarks="$rv_remarks${rv_remarks:+$nl}$1"; }
+
+# label_of NAME: what a line calls it, in 27 columns at most.
+label_of() {
+    case "$1" in
+        MAIA_DB_TYPE) echo "Kind of database server" ;;
+        MAIA_DB_HOST) echo "Database server" ;;
+        MAIA_DB_NAME) echo "Database name" ;;
+        MAIA_DB_USER) echo "Database account" ;;
+        MAIA_DB_PASSWORD) echo "Its password" ;;
+        database_used) echo "Maia already uses it" ;;
+        MAIA_MX_HOSTNAME) echo "Name of this mail server" ;;
+        MAIA_MAIL_DOMAIN) echo "Your mail domain" ;;
+        MAIA_DELIVER_HOST) echo "Filtered mail goes to" ;;
+        MAIA_DELIVER_PORT) echo "Port on that server" ;;
+        MAIA_SCAN_HOST) if here scan; then echo "Mail filters, in order"; else echo "Mail filter"; fi ;;
+        MAIA_DNS_RESOLVERS) echo "DNS resolvers, blocklists" ;;
+        MAIA_SCAN_MEMORY) echo "Filter: memory ceiling" ;;
+        MAIA_SCAN_PROCESSES) echo "Filter: messages at a time" ;;
+        MAIA_BASE_URL) echo "Public name" ;;
+        MAIA_WEB_HTTPS_LISTEN) echo "Port 6141 of this host" ;;
+        MAIA_AUTH_METHOD) echo "People log in with" ;;
+        MAIA_IMAP_HOST) echo "IMAP server" ;;
+        MAIA_ADDRESS_REWRITING_TYPE) echo "Login name there" ;;
+        MAIA_SMTP_HOST) echo "Outgoing mail server" ;;
+        MAIA_SMTP_SECURITY) echo "Encryption" ;;
+        MAIA_SMTP_PORT) echo "Port" ;;
+        MAIA_SMTP_USER) echo "Login" ;;
+        MAIA_SMTP_PASSWORD) echo "Password" ;;
+        MAIA_ADMIN_EMAIL) echo "Sender of Maia's own mail" ;;
+        keep_open) echo "Ports for other hosts" ;;
+        MAIA_INTERNAL_ADDRESS) echo "This host's address" ;;
+        MAIA_TRUSTED_HOSTS) echo "Who may connect" ;;
+        MAIA_REINJECT_HOST) echo "Released mail goes to" ;;
+        TZ) echo "Time zone" ;;
+        *) echo "$1" ;;
+    esac
+}
+# words_for NAME VALUE: a value in the words of a line.
+words_for() {
+    case "$1=$2" in
+        MAIA_DB_TYPE=mysql) echo "MariaDB or MySQL" ;;
+        MAIA_DB_TYPE=pgsql) echo "PostgreSQL" ;;
+        database_used=in-use) echo "yes" ;;
+        database_used=new) echo "no, it is new or empty" ;;
+        MAIA_WEB_HTTPS_LISTEN=0.0.0.0:6141) echo "open to every machine" ;;
+        MAIA_WEB_HTTPS_LISTEN=127.0.0.1:6141) echo "closed, from this host only" ;;
+        MAIA_AUTH_METHOD=imap) echo "their mailbox password (IMAP)" ;;
+        MAIA_AUTH_METHOD=internal) echo "a password that Maia keeps" ;;
+        MAIA_ADDRESS_REWRITING_TYPE=4) echo "the full address" ;;
+        MAIA_ADDRESS_REWRITING_TYPE=0) echo "the part before the @" ;;
+        MAIA_SMTP_SECURITY=starttls) echo "STARTTLS" ;;
+        MAIA_SMTP_SECURITY=ssl) echo "TLS from the first byte" ;;
+        MAIA_SMTP_SECURITY=none) echo "none" ;;
+        keep_open=yes) echo "open" ;;
+        keep_open=no) echo "closed" ;;
+        MAIA_DNS_RESOLVERS=) echo "what this host uses" ;;
+        MAIA_SCAN_MEMORY=0) echo "none" ;;
+        MAIA_SMTP_USER=) echo "none" ;;
+        MAIA_TRUSTED_HOSTS=) echo "nobody yet" ;;
+        MAIA_REINJECT_HOST=) echo "not set" ;;
+        *=) echo "-" ;;
+        *) printf '%s\n' "$2" ;;
+    esac
+}
+# put_down NAME STATE TEXT: a question's line. STATE: ok; needed when it has no
+# answer that can be used; or follows, when that waits for another answer.
+put_down() {
+    rv_names="$rv_names $1"
+    if [ -n "$hint" ] && [ "$hint" != "$3" ]; then eval "rv_$1=\"\$3 (\$hint)\""; else eval "rv_$1=\$3"; fi
+    eval "rs_$1=\$2"
+    hint=""
+}
+
+# group FUNCTION TITLE TEXT: its questions, one after the other, or on one
+# screen. Status 0: answered; 1: back to the screen before was chosen; 3: there
+# was nothing to ask.
+group_back=0
+group() {
+    group_function=$1 group_title=$2 group_text=$3
+    if [ "$mode" != menus ]; then
+        "$group_function"
+        return 0
+    fi
+    group_open="" group_status=0
+    while :; do
+        # What this function offered the last time it ran is taken back.
+        eval "group_offers=\${offers_$group_function-}"
+        for group_name in $group_offers; do unset "p_$group_name" "x_$group_name"; done
+        group_offers="" rv_names="" rv_remarks="" hint=""
+        reviewing=1 opening=$group_open
+        "$group_function"
+        reviewing=0 opening="" hint=""
+        eval "offers_$group_function=\$group_offers"
+        [ -n "$rv_names" ] || return 3
+        group_screen
+        case "$group_status" in
+            0) ;;
+            1) [ "$group_back" = 1 ] && return 1; leave ;;
+            *) leave ;;
+        esac
+        [ "$group_open" = continue ] || continue
+        # Not without what is needed: the first such question comes instead.
+        group_open=$group_needed
+        [ -n "$group_open" ] || return 0
+    done
+}
+# group_screen: the screen itself. group_open: the line chosen, or "continue".
+group_screen() {
+    group_needed="" group_state="" group_count=1
+    set -- continue "Continue"
+    for group_name in $rv_names; do
+        eval "group_value=\$rv_$group_name group_state=\$rs_$group_name"
+        if [ "$group_state" = needed ]; then
+            [ -n "$group_needed" ] || group_needed=$group_name
+            if [ -z "$group_value" ]; then group_value="<please fill in>"; else group_value="<cannot be used> $group_value"; fi
+        fi
+        [ "${#group_value}" -le 37 ] || group_value="$(printf '%s' "$group_value" | cut -c1-34)..."
+        set -- "$@" "$group_name" "$(printf '%-27s %s' "$(label_of "$group_name")" "$group_value")"
+        group_count=$((group_count + 1))
+    done
+    # Enter goes on, or to the first line that needs an answer.
+    group_default=${group_needed:-continue}
+    group_words="$group_text${rv_remarks:+$nl$nl$rv_remarks}"
+    # As many lines as fit under the text; the list scrolls when that is fewer.
+    group_room=$((22 - 8 - $(box_need "$group_words" 0)))
+    [ "$group_room" -ge 4 ] || group_room=4
+    [ "$group_count" -le "$group_room" ] || group_count=$group_room
+    if [ "$group_back" = 1 ]; then group_button=Back; else group_button=Cancel; fi
+    group_open=$(wt --title "$group_title" --default-item "$group_default" "$cancel_label" "$group_button" "$no_names" \
+        --menu "$group_words" "$(box_height "$group_words" $((8 + group_count)))" 74 "$group_count" "$@")
+    group_status=$?
+}
+
 missing=""
 derived_missing=""
 follows=""
@@ -605,19 +773,21 @@ ask() {
     _follows=$follows
     follows=""
     if has_cli "$_name"; then
+        hint=""
         _value=$(cli "$_name")
         "$_check" "$_value" || die "$_name: $problem"
         put "$_name" "$_value"
         return 0
     fi
-    if has_old "$_name" && [ -n "$(old "$_name")" ]; then
-        _default=$(old "$_name")
+    if [ -n "$(stored "$_name")" ]; then
+        _default=$(stored "$_name")
     fi
     # An answer that may be left out is one the check accepts empty.
     if [ -z "$_kind" ] && "$_check" ""; then
         _kind=optional
     fi
     if [ "$mode" = none ]; then
+        hint=""
         if "$_check" "$_default"; then
             put "$_name" "$_default"
         elif [ -z "$_default" ]; then
@@ -632,16 +802,45 @@ ask() {
         fi
         return 0
     fi
+    if [ "$reviewing" = 1 ]; then
+        if answered "$_name"; then _default=$(given "$_name"); fi
+        if [ "$opening" = "$_name" ]; then
+            # Left with Cancel or Esc, the answer stays as it was.
+            if ask_now; then answer "$_name" "$_value"; _default=$_value; fi
+        fi
+        if ! "$_check" "$_default"; then
+            put "$_name" ""
+            # One that is worked out from a missing one needs no typing yet.
+            _missing=""
+            eval "_missing=\${rs_${_follows:-none}-}"
+            if [ -z "$_default" ] && [ -n "$_follows" ] && [ "$_missing" != ok ]; then
+                put_down "$_name" follows "(follows from the answer above)"
+            else
+                put_down "$_name" needed "$_default"
+            fi
+        else
+            put "$_name" "$_default"
+            if [ "$_kind" = secret ]; then _words="(kept as it is)"; else _words=$(words_for "$_name" "$_default"); fi
+            if [ "$_kind" = secret ] && answered "$_name"; then _words="(typed in)"; fi
+            put_down "$_name" ok "$_words"
+        fi
+        return 0
+    fi
+    ask_now || leave
+    hint=""
+    put "$_name" "$_value"
+}
+# ask_now: the question itself, until its answer can be used: _value. Status 1
+# when it was left.
+ask_now() {
+    _field=$_default
     while :; do
-        _value=$(ui_input "$_title" "$_text" "$_default" "$_kind") || leave
+        _value=$(ui_input "$_title" "$_text" "$_field" "$_kind") || return 1
         # Spaces around an answer are never meant.
         _value=$(printf '%s' "$_value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-        if "$_check" "$_value"; then
-            put "$_name" "$_value"
-            return 0
-        fi
+        "$_check" "$_value" && return 0
         ui_note "That answer cannot be used" "$problem"
-        [ "$_kind" = secret ] || _default=$_value
+        [ "$_kind" = secret ] || _field=$_value
     done
 }
 
@@ -656,10 +855,11 @@ choose() {
         _n=$((_n + 1))
     done
     if has_cli "$_name"; then
+        hint=""
         _value=$(cli "$_name")
     else
-        if has_old "$_name" && [ -n "$(old "$_name")" ]; then
-            _default=$(old "$_name")
+        if [ -n "$(stored "$_name")" ]; then
+            _default=$(stored "$_name")
         fi
         # A current value this tool does not offer is not thrown away: it
         # stays, or becomes one more choice.
@@ -677,13 +877,39 @@ choose() {
         if [ "$mode" = none ]; then
             _value=$_default
         else
-            _value=$(ui_menu "$_title" "$_text" "$_default" "$@") || leave
+            choose_now "$@" || leave
         fi
     fi
     case " $_allowed " in
         *" $_value "*) ;;
         *) die "$_name must be one of:$_allowed (not '$_value')" ;;
     esac
+    put "$_name" "$_value"
+}
+# choose_now TAG LABEL ...: the choice itself, or its line on a screen: _value.
+choose_now() {
+    if [ "$reviewing" = 0 ]; then
+        _value=$(ui_menu "$_title" "$_text" "$_default" "$@")
+        return
+    fi
+    if answered "$_name"; then _default=$(given "$_name"); fi
+    if [ "$opening" = "$_name" ] && _value=$(ui_menu "$_title" "$_text" "$_default" "$@"); then
+        answer "$_name" "$_value"
+        _default=$_value
+    fi
+    _value=$_default
+    put_down "$_name" ok "$(words_for "$_name" "$_value")"
+}
+# decide NAME DEFAULT TITLE TEXT TAG LABEL ...: a choice that .env does not
+# keep. With the tags yes and no alone, plain text asks for one of these.
+decide() {
+    _name=$1 _default=$2 _title=$3 _text=$4
+    shift 4
+    if [ "$mode" = plain ] && [ "$1$3" = yesno ] && [ "$#" = 4 ]; then
+        if ui_yesno "$_title" "$_text" "$_default"; then _value=yes; else _value=no; fi
+    else
+        choose_now "$@" || leave
+    fi
     put "$_name" "$_value"
 }
 
@@ -703,8 +929,8 @@ ran_here() {
 settle() {
     if has_cli "$1"; then
         _value=$(cli "$1")
-    elif has_old "$1"; then
-        _value=$(old "$1")
+    elif has_stored "$1"; then
+        _value=$(stored "$1")
     else
         _value=$3
     fi
@@ -1126,7 +1352,7 @@ elif [ "$want_plain" = 1 ] || [ ! -t 0 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = du
 elif [ "$freebsd" = 1 ] && command -v bsddialog >/dev/null 2>&1; then
     mode=menus
     menu_prog=bsddialog
-    no_names=--no-names default_no=--default-no ok_label=--ok-label text_as_is=--text-unchanged
+    no_names=--no-names default_no=--default-no ok_label=--ok-label cancel_label=--cancel-label text_as_is=--text-unchanged
 elif command -v whiptail >/dev/null 2>&1; then
     mode=menus
     menu_prog=whiptail
@@ -1136,21 +1362,25 @@ else
 fi
 
 if [ "$mode" != none ] && [ "$want_share" = 0 ] && [ "$want_sync" = 0 ]; then
+    _screens=""
+    [ "$mode" != menus ] || _screens="
+
+Answers that belong together come on one screen. Enter takes them as they are; choose a line to change that one."
     if [ "$state" = found ]; then
         ui_note "Maia Mailguard setup" "This checkout has no .env yet, but this host was set up before. Your answers are in
   $env_file
-and are offered again; change the ones you want.
+and are offered again; change the ones you want.$_screens
 
 Nothing is written before the last question. .env in this checkout then becomes a link to that file, and settings you added to it yourself stay."
     elif [ "$had_env" = 1 ]; then
-        ui_note "Maia Mailguard setup" "This changes the setup of Maia Mailguard on this host. Your current answers are offered again; change the ones you want.
+        ui_note "Maia Mailguard setup" "This changes the setup of Maia Mailguard on this host. Your current answers are offered again; change the ones you want.$_screens
 
 Nothing is written before the last question. The current .env is then kept beside the new one as a backup, and settings you added to it yourself stay."
     else
         if has_cli MAIA_DIR; then _d=$(cli MAIA_DIR); else _d=$default_dir; fi
         ui_note "Maia Mailguard setup" "This sets up Maia Mailguard on this host. It asks what should run here and a few things about your mail, and writes the answers to
   $_d/.env
-with a link to that file in this checkout, where Docker Compose looks for it.
+with a link to that file in this checkout, where Docker Compose looks for it.$_screens
 
 Nothing is written before the last question."
     fi
@@ -2457,7 +2687,11 @@ new_password() {
 generated_password=0
 db_in_use=0
 # The database on another server. Asked again, the answers before are offered.
-ask_database() {
+#
+# Whether Maia uses that database already changes only what comes next (a new
+# database is set up, and its administrator made; one in use has both), and is
+# not written to .env.
+questions_database() {
     choose MAIA_DB_TYPE mysql "Your database server" "Which kind of database server will Maia use? It runs somewhere else: on another Maia host, or it is a server you already have." \
         mysql "MariaDB or MySQL (also: Maia's own database container on another host)" \
         pgsql "PostgreSQL"
@@ -2466,6 +2700,23 @@ ask_database() {
     ask MAIA_DB_NAME ok_db_word maia "Database name" "The name of Maia's database on that server."
     ask MAIA_DB_USER ok_db_word maia "Database account" "The account Maia logs in to the database with."
     ask MAIA_DB_PASSWORD ok_secret_needed "" "Database password" "The password of that account. With Maia's own database container on another host, it is MAIA_DB_PASSWORD in that host's .env." secret
+    case "$want_db" in
+        in-use) db_in_use=1 ;;
+        new) db_in_use=0 ;;
+        *)
+            if [ "$mode" = none ]; then
+                db_in_use=1
+            else
+                decide database_used in-use "Is Maia already using this database?" "Does that database already hold a working Maia, with its administrators and domains? It does when you move an existing Maia into these containers, or add a host to one. Nothing is written to the database either way: the answer only changes what comes next." \
+                    in-use "Yes, Maia already uses it" \
+                    new "No, it is new or empty"
+                if [ "$(get database_used)" = in-use ]; then db_in_use=1; else db_in_use=0; fi
+            fi
+            ;;
+    esac
+}
+ask_database() {
+    group questions_database "The database" "The database server that Maia uses. It runs somewhere else: on another Maia host, or it is one you already have."
 }
 if here database; then
     # Maia's own database container: nothing to ask. The password is made up
@@ -2482,24 +2733,6 @@ if here database; then
     fi
 else
     ask_database
-    # Whether Maia uses that database already. It changes only what comes
-    # next (a new database is set up, and its administrator made; one in use
-    # has both), and is not written to .env.
-    case "$want_db" in
-        in-use) db_in_use=1 ;;
-        new) db_in_use=0 ;;
-        *)
-            if [ "$mode" = none ]; then
-                db_in_use=1
-            else
-                _answer=$(ui_menu "Is Maia already using this database?" "Does that database already hold a working Maia, with its administrators and domains? It does when you move an existing Maia into these containers, or add a host to one. Nothing is written to the database either way: the answer only changes what comes next." \
-                    in-use \
-                    in-use "Yes, Maia already uses it" \
-                    new "No, it is new or empty") || leave
-                if [ "$_answer" = in-use ]; then db_in_use=1; else db_in_use=0; fi
-            fi
-            ;;
-    esac
 fi
 
 # --------------------------------------------------------------------------
@@ -2651,75 +2884,6 @@ settle MAIA_TXREP_USER ok_sa_name_or_empty ""
 # --------------------------------------------------------------------------
 # 3. The mail server and the filter
 # --------------------------------------------------------------------------
-if here mx; then
-    ask MAIA_MX_HOSTNAME ok_fqdn "" "Name of this mail server" "The name your MX record points to, for example mx.example.com. The mail server introduces itself with it."
-fi
-if here mx || here scan; then
-    _default=""
-    if here mx; then
-        _default=$(get MAIA_MX_HOSTNAME)
-        _default=${_default#*.}
-        follows=MAIA_MX_HOSTNAME
-    fi
-    ask MAIA_MAIL_DOMAIN ok_fqdn "$_default" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. More domains are added later, in the web interface."
-elif here database; then
-    ask MAIA_MAIL_DOMAIN ok_fqdn_or_empty "" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. Leave it empty to add your domains later, in the web interface."
-fi
-if here mx; then
-    _default=""
-    if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="mail.$(get MAIA_MAIL_DOMAIN)"; fi
-    follows=MAIA_MAIL_DOMAIN
-    ask MAIA_DELIVER_HOST ok_host "$_default" "Where filtered mail goes" "The mail server that holds the mailboxes. Filtered mail is delivered to it, and it is asked whether a recipient exists before mail is accepted."
-    ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; the README shows how to set one up."
-    settle MAIA_MESSAGE_SIZE_LIMIT ok_size 25M
-    settle MAIA_MX_RBLS ok_rbls ""
-    # Filters on other hosts. maia-scan is the name of the one on this host: it
-    # goes from the list, or comes first in it, as that part comes and goes.
-    _others=$(printf '%s\n' "$(old MAIA_SCAN_HOST)" | tr -s ', ' '\n' | grep -v -x -e maia-scan -e '' | tr '\n' ' ')
-    _others=${_others% }
-    case ",$(old COMPOSE_PROFILES)," in *,scan,*) _had_scan=1 ;; *) _had_scan=0 ;; esac
-    if ! here scan; then
-        if has_old MAIA_SCAN_HOST && [ "$_had_scan" = 1 ]; then o_MAIA_SCAN_HOST=$_others; fi
-        ask MAIA_SCAN_HOST ok_hosts "" "The mail filter" "The name or address of the host that runs the mail filter (its port 10024). Several can be named, separated by spaces: when the first one cannot take a message, the next one does."
-    elif has_cli MAIA_SCAN_HOST; then
-        settle MAIA_SCAN_HOST ok_hosts maia-scan
-    elif [ -n "$_others" ]; then
-        if [ "$_had_scan" = 1 ]; then
-            settle MAIA_SCAN_HOST ok_hosts maia-scan
-        elif [ "$mode" != none ]; then
-            o_MAIA_SCAN_HOST="maia-scan $_others"
-        fi
-    fi
-fi
-
-# DNS resolvers: the filter's SpamAssassin and the mail server's MAIA_MX_RBLS
-# ask DNS blocklists, which refuse the big public resolvers. Named here, they
-# are asked directly (compose.dns.yaml, or on FreeBSD dnsmasq in maia-mx, and
-# SpamAssassin's dns_server), whatever this host uses.
-if here mx || here scan; then
-    _host_ns=$(host_resolvers)
-    _public=""
-    _loop=""
-    for _r in $_host_ns; do
-        if public_resolver "$_r"; then _public="$_public $_r"; fi
-        case "$_r" in 127.* | ::1) _loop="$_loop $_r" ;; esac
-    done
-    if [ -z "$_host_ns" ]; then
-        _about="What this host uses could not be read."
-    elif [ -n "$_public" ]; then
-        _about="This host uses: $_host_ns. Of these,${_public} is a public resolver that the blocklists refuse: left empty, the blocklist tests add nothing. Name a resolver of your own here."
-    elif [ -n "$_loop" ]; then
-        _about="This host uses a resolver on this host itself ($_host_ns). Left empty, the containers reach it through $engine. It cannot be named here as ${_loop# }, which inside a container is the container; to name it, have it listen on an address the containers can reach and let the containers' network (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed) ask it."
-    else
-        _about="This host uses: $_host_ns. Left empty, the filter and the mail server ask those too, through $engine."
-    fi
-    ask MAIA_DNS_RESOLVERS ok_resolvers "" "DNS resolvers for the blocklists" "The mail filter and the mail server look up senders and links in DNS blocklists (Spamhaus, URIBL and others). Those refuse questions that come through the big public resolvers (Google, Cloudflare, Quad9 and the like), and then quietly add nothing.
-
-Name one or more resolvers of your own by IP address, separated by spaces: the filter and the mail server then ask them directly, whatever this host uses. Leave it empty to use what this host uses.
-
-$_about"
-fi
-
 # The filter's memory, and how many messages it works on at once. The filter
 # is the container that holds ClamAV's signatures and unpacks whatever the
 # Internet sends, so it gets a ceiling, and the number of messages at a time
@@ -2739,86 +2903,165 @@ processes_for() {
     echo "$_count"
 }
 
-if here scan; then
-    host_mb=$(host_memory_mb)
-    case "$host_mb" in
-        "" | *[!0-9]* | 0) host_mb="" ;;
-    esac
-    if [ -n "$host_mb" ]; then
-        # 70% of the host, in round hundreds of megabytes.
-        share_mb=$((host_mb * 70 / 100 / 100 * 100))
-        _default=${share_mb}M
-        _about="This host has $(as_gb "$host_mb") of memory. Proposed is 70% of that: $_default."
-    else
-        share_mb=4096
-        _default=4G
-        _about="This host's memory could not be read, so 4G is proposed."
+questions_mail() {
+    if here mx; then
+        ask MAIA_MX_HOSTNAME ok_fqdn "" "Name of this mail server" "The name your MX record points to, for example mx.example.com. The mail server introduces itself with it."
     fi
-    # When .env has another ceiling than the one proposed, the question says
-    # both. One in the form proposed here, such as 2000M, was worked out when
-    # the host had another amount of memory: the field has the new one. One
-    # typed otherwise, such as 4G, is your own, and stays in the field.
-    old_ceiling_mb=""
-    if [ -n "$(old MAIA_SCAN_MEMORY)" ] && ok_memory "$(old MAIA_SCAN_MEMORY)"; then
-        old_ceiling_mb=$(memory_mb "$(old MAIA_SCAN_MEMORY)")
-        if [ "$old_ceiling_mb" != "$(memory_mb "$_default")" ]; then
-            _so_far=$(old MAIA_SCAN_MEMORY)
-            _about="$_about It is $_so_far so far"
-            case "${_so_far%00M}" in
-                "$_so_far" | "" | *[!0-9]*) _proposed=0 ;;
-                *) _proposed=1 ;;
-            esac
-            if [ "$_proposed" = 1 ] && [ -n "$host_mb" ] && [ "$mode" != none ]; then
-                # shellcheck disable=SC2034 # read through old()
-                o_MAIA_SCAN_MEMORY=$_default
-                _about="$_about."
-            else
-                _about="$_about, and stays that unless you change it here."
+    if here mx || here scan; then
+        _default=""
+        if here mx; then
+            _default=$(get MAIA_MX_HOSTNAME)
+            _default=${_default#*.}
+            follows=MAIA_MX_HOSTNAME
+        fi
+        ask MAIA_MAIL_DOMAIN ok_fqdn "$_default" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. More domains are added later, in the web interface."
+    elif here database; then
+        ask MAIA_MAIL_DOMAIN ok_fqdn_or_empty "" "Your mail domain" "The part of your e-mail addresses after the @, for example example.com. A new database starts with this domain, so its mail is accepted and filtered from the first message. Leave it empty to add your domains later, in the web interface."
+    fi
+    if here mx; then
+        _default=""
+        if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="mail.$(get MAIA_MAIL_DOMAIN)"; fi
+        follows=MAIA_MAIL_DOMAIN
+        ask MAIA_DELIVER_HOST ok_host "$_default" "Where filtered mail goes" "The mail server that holds the mailboxes. Filtered mail is delivered to it, and it is asked whether a recipient exists before mail is accepted."
+        ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; the README shows how to set one up."
+        settle MAIA_MESSAGE_SIZE_LIMIT ok_size 25M
+        settle MAIA_MX_RBLS ok_rbls ""
+        # Filters on other hosts. maia-scan is the name of the one on this host: it
+        # goes from the list, or comes first in it, as that part comes and goes.
+        _others=$(printf '%s\n' "$(old MAIA_SCAN_HOST)" | tr -s ', ' '\n' | grep -v -x -e maia-scan -e '' | tr '\n' ' ')
+        _others=${_others% }
+        case ",$(old COMPOSE_PROFILES)," in *,scan,*) _had_scan=1 ;; *) _had_scan=0 ;; esac
+        if ! here scan; then
+            if has_old MAIA_SCAN_HOST && [ "$_had_scan" = 1 ]; then offer MAIA_SCAN_HOST "$_others"; fi
+            ask MAIA_SCAN_HOST ok_hosts "" "The mail filter" "The name or address of the host that runs the mail filter (its port 10024). Several can be named, separated by spaces: when the first one cannot take a message, the next one does."
+        elif has_cli MAIA_SCAN_HOST; then
+            settle MAIA_SCAN_HOST ok_hosts maia-scan
+        elif [ -n "$_others" ]; then
+            if [ "$_had_scan" = 1 ]; then
+                settle MAIA_SCAN_HOST ok_hosts maia-scan
+            elif [ "$mode" != none ]; then
+                offer MAIA_SCAN_HOST "maia-scan $_others"
             fi
         fi
-        [ "$old_ceiling_mb" -gt 0 ] || old_ceiling_mb=$share_mb
     fi
-    ask MAIA_SCAN_MEMORY ok_memory "$_default" "Memory ceiling for the mail filter" "The most memory the mail filter's container may use. It holds ClamAV's signatures and unpacks whatever arrives from the Internet, so it is the one part that is given a ceiling: when it is reached, a process inside that container is stopped, and the rest of this host is left alone.
+
+    # DNS resolvers: the filter's SpamAssassin and the mail server's MAIA_MX_RBLS
+    # ask DNS blocklists, which refuse the big public resolvers. Named here, they
+    # are asked directly (compose.dns.yaml, or on FreeBSD dnsmasq in maia-mx, and
+    # SpamAssassin's dns_server), whatever this host uses.
+    if here mx || here scan; then
+        _host_ns=$(host_resolvers)
+        _public=""
+        _loop=""
+        for _r in $_host_ns; do
+            if public_resolver "$_r"; then _public="$_public $_r"; fi
+            case "$_r" in 127.* | ::1) _loop="$_loop $_r" ;; esac
+        done
+        if [ -z "$_host_ns" ]; then
+            _about="What this host uses could not be read."
+        elif [ -n "$_public" ]; then
+            _about="This host uses: $_host_ns. Of these,${_public} is a public resolver that the blocklists refuse: left empty, the blocklist tests add nothing. Name a resolver of your own here."
+        elif [ -n "$_loop" ]; then
+            _about="This host uses a resolver on this host itself ($_host_ns). Left empty, the containers reach it through $engine. It cannot be named here as ${_loop# }, which inside a container is the container; to name it, have it listen on an address the containers can reach and let the containers' network (MAIA_NETWORK_SUBNET, 10.25.25.0/24 unless changed) ask it."
+        else
+            _about="This host uses: $_host_ns. Left empty, the filter and the mail server ask those too, through $engine."
+        fi
+        ask MAIA_DNS_RESOLVERS ok_resolvers "" "DNS resolvers for the blocklists" "The mail filter and the mail server look up senders and links in DNS blocklists (Spamhaus, URIBL and others). Those refuse questions that come through the big public resolvers (Google, Cloudflare, Quad9 and the like), and then quietly add nothing.
+
+Name one or more resolvers of your own by IP address, separated by spaces: the filter and the mail server then ask them directly, whatever this host uses. Leave it empty to use what this host uses.
+
+$_about"
+        if [ -n "$_public" ] && [ -z "$(get MAIA_DNS_RESOLVERS)" ]; then
+            remark "The blocklists refuse${_public}, which this host uses: without a DNS resolver of your own, their tests add nothing."
+        fi
+    fi
+
+    if here scan; then
+        host_mb=$(host_memory_mb)
+        case "$host_mb" in
+            "" | *[!0-9]* | 0) host_mb="" ;;
+        esac
+        if [ -n "$host_mb" ]; then
+            # 70% of the host, in round hundreds of megabytes.
+            share_mb=$((host_mb * 70 / 100 / 100 * 100))
+            _default=${share_mb}M
+            _about="This host has $(as_gb "$host_mb") of memory. Proposed is 70% of that: $_default."
+        else
+            share_mb=4096
+            _default=4G
+            _about="This host's memory could not be read, so 4G is proposed."
+        fi
+        # When .env has another ceiling than the one proposed, the question says
+        # both. One in the form proposed here, such as 2000M, was worked out when
+        # the host had another amount of memory: the field has the new one. One
+        # typed otherwise, such as 4G, is your own, and stays in the field.
+        old_ceiling_mb="" _hint=""
+        if [ -n "$(old MAIA_SCAN_MEMORY)" ] && ok_memory "$(old MAIA_SCAN_MEMORY)"; then
+            old_ceiling_mb=$(memory_mb "$(old MAIA_SCAN_MEMORY)")
+            if [ "$old_ceiling_mb" != "$(memory_mb "$_default")" ]; then
+                _so_far=$(old MAIA_SCAN_MEMORY)
+                _about="$_about It is $_so_far so far"
+                _hint="$_so_far so far"
+                case "${_so_far%00M}" in
+                    "$_so_far" | "" | *[!0-9]*) _proposed=0 ;;
+                    *) _proposed=1 ;;
+                esac
+                if [ "$_proposed" = 1 ] && [ -n "$host_mb" ] && [ "$mode" != none ]; then
+                    offer MAIA_SCAN_MEMORY "$_default"
+                    _about="$_about."
+                else
+                    _about="$_about, and stays that unless you change it here."
+                fi
+            fi
+            [ "$old_ceiling_mb" -gt 0 ] || old_ceiling_mb=$share_mb
+        fi
+        if [ -z "$_hint" ] && [ -n "$host_mb" ]; then _hint="of $(as_gb "$host_mb")"; fi
+        hint=$_hint
+        ask MAIA_SCAN_MEMORY ok_memory "$_default" "Memory ceiling for the mail filter" "The most memory the mail filter's container may use. It holds ClamAV's signatures and unpacks whatever arrives from the Internet, so it is the one part that is given a ceiling: when it is reached, a process inside that container is stopped, and the rest of this host is left alone.
 
 $_about Written like 4G or 2800M; 0 for no ceiling."
 
-    # With no ceiling, the count still goes by the share proposed above.
-    ceiling_mb=$(memory_mb "$(get MAIA_SCAN_MEMORY)")
-    if [ "$ceiling_mb" -gt 0 ]; then
-        _for="a ceiling of $(get MAIA_SCAN_MEMORY)"
-    else
-        ceiling_mb=$share_mb
-        _for="70% of this host's memory"
-    fi
-    _default=$(processes_for "$ceiling_mb")
-    # A new ceiling brings its own number: .env's was for the old one. Where
-    # nothing is asked (--yes), a number that did not come from the old
-    # ceiling is one of your own, and stays.
-    _so_far=$(old MAIA_SCAN_PROCESSES)
-    if [ -z "$_so_far" ] || [ "$_so_far" = "$_default" ]; then
-        _so_far=""
-    elif [ -n "$old_ceiling_mb" ] && [ "$old_ceiling_mb" != "$ceiling_mb" ] \
-            && { [ "$mode" != none ] || [ "$_so_far" = "$(processes_for "$old_ceiling_mb")" ]; }; then
-        # shellcheck disable=SC2034 # read through old()
-        o_MAIA_SCAN_PROCESSES=$_default
-        _so_far=" It is $_so_far so far."
-    else
-        _so_far=" It is $_so_far so far, and stays that unless you change it here."
-    fi
-    scan_tight=0
-    _tight=""
-    if [ "$ceiling_mb" -lt $((reserve_mb + 2 * per_process_mb)) ]; then
-        scan_tight=1
-        _tight="
+        # With no ceiling, the count still goes by the share proposed above.
+        ceiling_mb=$(memory_mb "$(get MAIA_SCAN_MEMORY)")
+        if [ "$ceiling_mb" -gt 0 ]; then
+            _for="a ceiling of $(get MAIA_SCAN_MEMORY)"
+        else
+            ceiling_mb=$share_mb
+            _for="70% of this host's memory"
+        fi
+        _default=$(processes_for "$ceiling_mb")
+        # A new ceiling brings its own number: .env's was for the old one. Where
+        # nothing is asked (--yes), a number that did not come from the old
+        # ceiling is one of your own, and stays.
+        _so_far=$(old MAIA_SCAN_PROCESSES)
+        _hint=""
+        if [ -z "$_so_far" ] || [ "$_so_far" = "$_default" ]; then
+            _so_far=""
+        elif [ -n "$old_ceiling_mb" ] && [ "$old_ceiling_mb" != "$ceiling_mb" ] \
+                && { [ "$mode" != none ] || [ "$_so_far" = "$(processes_for "$old_ceiling_mb")" ]; }; then
+            offer MAIA_SCAN_PROCESSES "$_default"
+            _hint="$_so_far so far"
+            _so_far=" It is $_so_far so far."
+        else
+            _so_far=" It is $_so_far so far, and stays that unless you change it here."
+        fi
+        scan_tight=0
+        _tight=""
+        if [ "$ceiling_mb" -lt $((reserve_mb + 2 * per_process_mb)) ]; then
+            scan_tight=1
+            remark "ClamAV alone needs about ${reserve_mb}M: with this ceiling the filter may not fit."
+            _tight="
 
 ClamAV alone needs about ${reserve_mb}M, so with this ceiling the filter may not fit. A host with more memory, or a filter on another host, would be safer."
-    fi
-    ask MAIA_SCAN_PROCESSES ok_processes "$_default" "Messages filtered at the same time" "How many messages the filter works on at once. The mail server hands it one fewer at a time, and waits with the rest. More gets mail through sooner when much arrives together; each one needs memory.
+        fi
+        hint=$_hint
+        ask MAIA_SCAN_PROCESSES ok_processes "$_default" "Messages filtered at the same time" "How many messages the filter works on at once. The mail server hands it one fewer at a time, and waits with the rest. More gets mail through sooner when much arrives together; each one needs memory.
 
 Proposed for $_for: $_default. That counts ${reserve_mb}M for ClamAV and the filter at rest, and ${per_process_mb}M for each message being filtered; at least 2, at most 15.$_so_far$_tight"
-elif here mx; then
-    ask MAIA_SCAN_PROCESSES ok_processes 8 "The filter's process count" "How many messages the filter on the other host works on at once: MAIA_SCAN_PROCESSES in that host's .env. This mail server hands it one fewer at a time."
-fi
+    elif here mx; then
+        ask MAIA_SCAN_PROCESSES ok_processes 8 "The filter's process count" "How many messages the filter on the other host works on at once: MAIA_SCAN_PROCESSES in that host's .env. This mail server hands it one fewer at a time."
+    fi
+}
 
 # --------------------------------------------------------------------------
 # 4. The web interface, logins and outgoing mail
@@ -2832,236 +3075,224 @@ url_path=/maia
 if has_cli MAIA_URL_PATH; then url_path=$(cli MAIA_URL_PATH); elif has_old MAIA_URL_PATH; then url_path=$(old MAIA_URL_PATH); fi
 url_path=/$(printf '%s' "$url_path" | sed -e 's|^/*||' -e 's|/*$||')
 [ "$url_path" = / ] && url_path=""
-if here cron || here database; then
-    # Asked for as a host name. The address is https://, that name, and that
-    # path. An address of another shape is typed out in full, and one that is
-    # in .env already is offered again as it is.
-    if has_old MAIA_BASE_URL; then
-        case "$(old MAIA_BASE_URL)" in
-            https://*)
-                _rest=$(old MAIA_BASE_URL | sed -e 's|^https://||' -e 's|/*$||')
-                _host=${_rest%%/*}
-                if [ "$_rest" = "$_host$url_path" ] && ok_web "$_host"; then
-                    o_MAIA_BASE_URL=$_host
-                fi
-                ;;
-        esac
-    fi
-    ask MAIA_BASE_URL ok_web "" "Public name of the web interface" "The host name people will open in their browser, as it reaches your reverse proxy, for example mailcp.example.com.
-
-Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail it sends start with that. An address of another shape can be typed out in full, starting with http:// or https://."
-    case "$(get MAIA_BASE_URL)" in
-        "") ;;
-        # The mail templates add the page name, so no slash at the end.
-        http://* | https://*) put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')" ;;
-        *) put MAIA_BASE_URL "https://$(get MAIA_BASE_URL)$url_path" ;;
-    esac
-fi
-# The path the web interface is served at (MAIA_URL_PATH) is that of its public
-# address (MAIA_BASE_URL), unless the reverse proxy changes the path on the
-# way. Without a MAIA_URL_PATH of your own, it follows the address: a line
-# for it is added to .env, and kept as yours from then on. With one that
-# differs, the next steps say so.
-url_path_from_base=0
-url_path_note=""
-if here web; then
-    _base=$(get MAIA_BASE_URL)
-    [ -n "$_base" ] || _base=$(old MAIA_BASE_URL)
-    case "$_base" in
-        http://* | https://*)
-            _path=$(printf '%s' "$_base" | sed -e 's|^https*://[^/]*||' -e 's|^/*||' -e 's|/*$||')
-            _want=/$_path
-            if [ "$_want" != "${url_path:-/}" ]; then
-                if has_cli MAIA_URL_PATH || has_old MAIA_URL_PATH; then
-                    url_path_note="MAIA_BASE_URL ends in $_want, but the web interface is served at ${url_path:-/} (MAIA_URL_PATH). Unless your reverse proxy changes the path on the way, the login page and the links in Maia's mail are not found."
-                else
-                    case "$_path" in
-                        *[!A-Za-z0-9_-]*)
-                            url_path_note="MAIA_BASE_URL ends in $_want, which the web interface cannot be served at (one name of letters, digits, - and _). Your reverse proxy has to change it to ${url_path:-/} on the way, or set MAIA_URL_PATH and MAIA_BASE_URL to one such name."
-                            ;;
-                        *)
-                            url_path=${_path:+/$_path}
-                            url_path_from_base=1
-                            other_lines="$other_lines# The path the web interface is served at, as in MAIA_BASE_URL.$nl"
-                            other_lines="${other_lines}MAIA_URL_PATH=$_want$nl"
-                            ;;
-                    esac
-                fi
-            fi
-            ;;
-    esac
-fi
-# The web interface's own HTTPS port. A new installation gets it open, for a
-# first look without a reverse proxy. An installation that has an .env keeps
-# what that says, and one that says nothing has it closed: an update must not
-# open a port to the Internet.
 https_port=6141
 https_open=0
-if here web; then
-    if [ "$had_env" = 1 ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
-    choose MAIA_WEB_HTTPS_LISTEN "$_default" "The web interface on port 6141" "Maia's web interface can answer on port 6141 of this host by itself, over HTTPS, with a certificate it signs itself. Browsers warn about such a certificate; the connection is encrypted all the same.
+questions_web() {
+    if here cron || here database; then
+        # Asked for as a host name. The address is https://, that name, and that
+        # path. An address of another shape is typed out in full, and one that is
+        # in .env already is offered again as it is.
+        if has_old MAIA_BASE_URL; then
+            case "$(old MAIA_BASE_URL)" in
+                https://*)
+                    _rest=$(old MAIA_BASE_URL | sed -e 's|^https://||' -e 's|/*$||')
+                    _host=${_rest%%/*}
+                    if [ "$_rest" = "$_host$url_path" ] && ok_web "$_host"; then
+                        offer MAIA_BASE_URL "$_host"
+                    fi
+                    ;;
+            esac
+        fi
+        ask MAIA_BASE_URL ok_web "" "Public name of the web interface" "The host name people will open in their browser, as it reaches your reverse proxy, for example mailcp.example.com.
+
+Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail it sends start with that. An address of another shape can be typed out in full, starting with http:// or https://."
+        case "$(get MAIA_BASE_URL)" in
+            "") ;;
+            # The mail templates add the page name, so no slash at the end.
+            http://* | https://*) put MAIA_BASE_URL "$(get MAIA_BASE_URL | sed 's|/*$||')" ;;
+            *) put MAIA_BASE_URL "https://$(get MAIA_BASE_URL)$url_path" ;;
+        esac
+    fi
+    # The web interface's own HTTPS port. A new installation gets it open, for a
+    # first look without a reverse proxy. An installation that has an .env keeps
+    # what that says, and one that says nothing has it closed: an update must not
+    # open a port to the Internet.
+    if here web; then
+        if [ "$had_env" = 1 ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
+        choose MAIA_WEB_HTTPS_LISTEN "$_default" "The web interface on port 6141" "Maia's web interface can answer on port 6141 of this host by itself, over HTTPS, with a certificate it signs itself. Browsers warn about such a certificate; the connection is encrypted all the same.
 
 Open, it is the quick way in for a first look, with no reverse proxy to set up first. For daily use, put a reverse proxy with a real certificate in front and close this port again; the README shows how." \
-        0.0.0.0:6141 "Open: for every machine that can reach this host" \
-        127.0.0.1:6141 "Closed: from this host only"
-    case "$(get MAIA_WEB_HTTPS_LISTEN)" in
-        127.* | localhost:* | "[::1]:"*) ;;
-        *) https_open=1 ;;
-    esac
-    https_port=$(get MAIA_WEB_HTTPS_LISTEN)
-    https_port=${https_port##*:}
-fi
-smtp_password_file=0
-if here web || here cron; then
-    if ran_here web cron; then _default=internal; else _default=imap; fi
-    choose MAIA_AUTH_METHOD "$_default" "How people log in" "Maia can check a login with your mail server, so that people use the password of their mailbox, or keep passwords of its own." \
-        imap "With their mailbox password, checked through IMAP" \
-        internal "With a password that Maia keeps itself"
-    if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
-        _default=""
-        if [ -n "$(get MAIA_DELIVER_HOST)" ]; then _default="ssl://$(get MAIA_DELIVER_HOST)"; fi
-        here mx && follows=MAIA_DELIVER_HOST
-        ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
-        # Where logins are checked this way already, the way they are now.
-        _default=4
-        if ran_here web cron && [ "$(old MAIA_AUTH_METHOD)" = imap ]; then _default=0; fi
-        choose MAIA_ADDRESS_REWRITING_TYPE "$_default" "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?
+            0.0.0.0:6141 "Open: for every machine that can reach this host" \
+            127.0.0.1:6141 "Closed: from this host only"
+        case "$(get MAIA_WEB_HTTPS_LISTEN)" in
+            127.* | localhost:* | "[::1]:"*) ;;
+            *) https_open=1 ;;
+        esac
+        https_port=$(get MAIA_WEB_HTTPS_LISTEN)
+        https_port=${https_port##*:}
+    fi
+    if here web || here cron; then
+        if ran_here web cron; then _default=internal; else _default=imap; fi
+        choose MAIA_AUTH_METHOD "$_default" "How people log in" "Maia can check a login with your mail server, so that people use the password of their mailbox, or keep passwords of its own." \
+            imap "With their mailbox password, checked through IMAP" \
+            internal "With a password that Maia keeps itself"
+        if [ "$(get MAIA_AUTH_METHOD)" = imap ]; then
+            _default=""
+            if [ -n "$(get MAIA_DELIVER_HOST)" ]; then _default="ssl://$(get MAIA_DELIVER_HOST)"; fi
+            here mx && follows=MAIA_DELIVER_HOST
+            ask MAIA_IMAP_HOST ok_imap_host "$_default" "IMAP server" "The mail server that checks the logins. Written as ssl://mail.example.com it is asked on port 993 (IMAPS); as a plain name, on port 143 with STARTTLS."
+            # Where logins are checked this way already, the way they are now.
+            _default=4
+            if ran_here web cron && [ "$(old MAIA_AUTH_METHOD)" = imap ]; then _default=0; fi
+            choose MAIA_ADDRESS_REWRITING_TYPE "$_default" "Login name" "When someone logs in as joe@example.com, what does your mail server expect as the login name?
 
 The full address is the better one where it takes that: with the part before the @, one password is good for the same name in every domain that Maia filters. Accounts that an older Maia named joe are found by joe@example.com, too." \
-            4 "The full address: joe@example.com" \
-            0 "Only the part before the @: joe"
+                4 "The full address: joe@example.com" \
+                0 "Only the part before the @: joe"
+        fi
+        if here web; then
+            # What the login page asks for where Maia keeps the passwords: in a new
+            # database, the accounts are named by their addresses.
+            _default=""
+            if [ "$(get MAIA_AUTH_METHOD)" = internal ] && [ "$had_env" = 0 ] && [ "$db_in_use" = 0 ]; then _default=email; fi
+            settle MAIA_INTERNAL_LOGIN ok_internal_login "$_default"
+        fi
     fi
-    if here web; then
-        # What the login page asks for where Maia keeps the passwords: in a new
-        # database, the accounts are named by their addresses.
-        _default=""
-        if [ "$(get MAIA_AUTH_METHOD)" = internal ] && [ "$had_env" = 0 ] && [ "$db_in_use" = 0 ]; then _default=email; fi
-        settle MAIA_INTERNAL_LOGIN ok_internal_login "$_default"
-    fi
+}
 
-    _default=$(get MAIA_DELIVER_HOST)
-    here mx && follows=MAIA_DELIVER_HOST
-    ask MAIA_SMTP_HOST ok_host "$_default" "Outgoing mail server" "The mail server Maia sends its own mail through: digests, reminders and the mail for a new account. Maia's own mail server only takes mail in, so this has to be a server of yours that sends mail out."
-    # Written in capitals it is the same to the containers.
-    if has_old MAIA_SMTP_SECURITY; then o_MAIA_SMTP_SECURITY=$(old MAIA_SMTP_SECURITY | tr '[:upper:]' '[:lower:]'); fi
-    choose MAIA_SMTP_SECURITY starttls "Encryption for outgoing mail" "How Maia connects to $(get MAIA_SMTP_HOST)." \
-        starttls "STARTTLS, usually port 587" \
-        ssl "TLS from the first byte, usually port 465" \
-        none "No encryption, usually port 25"
-    case "$(get MAIA_SMTP_SECURITY)" in
-        ssl) _default=465 ;;
-        none) _default=25 ;;
-        *) _default=587 ;;
-    esac
-    # A port kept from before only if the kind of encryption is the same.
-    # Where .env does not name one, it was starttls.
-    _was=$(old MAIA_SMTP_SECURITY)
-    if ! has_cli MAIA_SMTP_PORT && has_old MAIA_SMTP_PORT && [ "${_was:-starttls}" != "$(get MAIA_SMTP_SECURITY)" ]; then
-        unset o_MAIA_SMTP_PORT
+smtp_password_file=0
+questions_out() {
+    smtp_password_file=0
+    if here web || here cron; then
+        _default=$(get MAIA_DELIVER_HOST)
+        here mx && follows=MAIA_DELIVER_HOST
+        ask MAIA_SMTP_HOST ok_host "$_default" "Outgoing mail server" "The mail server Maia sends its own mail through: digests, reminders and the mail for a new account. Maia's own mail server only takes mail in, so this has to be a server of yours that sends mail out."
+        # Written in capitals it is the same to the containers.
+        if has_old MAIA_SMTP_SECURITY; then offer MAIA_SMTP_SECURITY "$(old MAIA_SMTP_SECURITY | tr '[:upper:]' '[:lower:]')"; fi
+        choose MAIA_SMTP_SECURITY starttls "Encryption for outgoing mail" "How Maia connects to $(get MAIA_SMTP_HOST)." \
+            starttls "STARTTLS, usually port 587" \
+            ssl "TLS from the first byte, usually port 465" \
+            none "No encryption, usually port 25"
+        case "$(get MAIA_SMTP_SECURITY)" in
+            ssl) _default=465 ;;
+            none) _default=25 ;;
+            *) _default=587 ;;
+        esac
+        # A port kept from before only if the kind of encryption is the same.
+        # Where .env does not name one, it was starttls.
+        _was=$(stored MAIA_SMTP_SECURITY)
+        if ! has_cli MAIA_SMTP_PORT && has_old MAIA_SMTP_PORT && [ "${_was:-starttls}" != "$(get MAIA_SMTP_SECURITY)" ]; then
+            forget MAIA_SMTP_PORT
+        fi
+        ask MAIA_SMTP_PORT ok_port "$_default" "Port for outgoing mail" "The port on $(get MAIA_SMTP_HOST) that Maia sends to."
+        ask MAIA_SMTP_USER ok_secret "" "Login for outgoing mail" "The name Maia logs in to $(get MAIA_SMTP_HOST) with. Leave it empty if that server wants no login from this host."
+        if ! has_cli MAIA_SMTP_PASSWORD && [ -n "$(cli MAIA_SMTP_PASSWORD_FILE)$(old MAIA_SMTP_PASSWORD_FILE)" ]; then
+            # The password is in a file of its own.
+            smtp_password_file=1
+        elif [ -n "$(get MAIA_SMTP_USER)" ]; then
+            ask MAIA_SMTP_PASSWORD ok_secret_needed "" "Password for outgoing mail" "The password that goes with the login $(get MAIA_SMTP_USER)." secret
+        else
+            put MAIA_SMTP_PASSWORD ""
+        fi
     fi
-    ask MAIA_SMTP_PORT ok_port "$_default" "Port for outgoing mail" "The port on $(get MAIA_SMTP_HOST) that Maia sends to."
-    ask MAIA_SMTP_USER ok_secret "" "Login for outgoing mail" "The name Maia logs in to $(get MAIA_SMTP_HOST) with. Leave it empty if that server wants no login from this host."
-    if ! has_cli MAIA_SMTP_PASSWORD && [ -n "$(cli MAIA_SMTP_PASSWORD_FILE)$(old MAIA_SMTP_PASSWORD_FILE)" ]; then
-        # The password is in a file of its own.
-        smtp_password_file=1
-    elif [ -n "$(get MAIA_SMTP_USER)" ]; then
-        ask MAIA_SMTP_PASSWORD ok_secret_needed "" "Password for outgoing mail" "The password that goes with the login $(get MAIA_SMTP_USER)." secret
-    else
-        put MAIA_SMTP_PASSWORD ""
+    if here cron || here database; then
+        _default=""
+        if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="postmaster@$(get MAIA_MAIL_DOMAIN)"; fi
+        { here mx || here scan; } && follows=MAIA_MAIL_DOMAIN
+        ask MAIA_ADMIN_EMAIL ok_email "$_default" "Sender of Maia's own mail" "The address digests and reminders come from. It is used when the database is first set up; later it is changed under System Configuration in the web interface."
     fi
-fi
-if here cron || here database; then
-    _default=""
-    if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="postmaster@$(get MAIA_MAIL_DOMAIN)"; fi
-    { here mx || here scan; } && follows=MAIA_MAIL_DOMAIN
-    ask MAIA_ADMIN_EMAIL ok_email "$_default" "Sender of Maia's own mail" "The address digests and reminders come from. It is used when the database is first set up; later it is changed under System Configuration in the web interface."
-fi
+    # On the screens, the time zone comes along here.
+    if [ "$mode" = menus ] && has_out; then questions_zone; fi
+}
 
 # --------------------------------------------------------------------------
 # 5. Other hosts
 # --------------------------------------------------------------------------
-# Which of this host's ports do other hosts need?
-#   3306   the database, for every other part
-#   10024  the filter, for the mail servers
-#   10025  the mail server, for the filters and the web interface
-publish=0
-if here database && ! { here mx && here scan && here web && here cron; }; then publish=1; fi
-if here scan && ! here mx; then publish=1; fi
-if here mx && ! { here scan && here web; }; then publish=1; fi
-# This host shares its settings (maia-setup --share): the hosts that join
-# reach Maia's database here.
-if here database && [ -f "$share_conf" ]; then publish=1; fi
-# Or you have it publish them, though this host has all it needs itself: a
-# compose.multihost.yaml in COMPOSE_FILE stays, and an address on the command
-# line asks for it.
-unpublished=0
-if [ "$publish" = 0 ] && { here database || here mx || here scan; }; then
-    if has_cli COMPOSE_FILE; then _given=$(cli COMPOSE_FILE); else _given=$(old COMPOSE_FILE); fi
-    if [ -n "$(cli MAIA_INTERNAL_ADDRESS)" ]; then
-        publish=1
-    elif has_cli MAIA_INTERNAL_ADDRESS; then
-        unpublished=1
-    else
-        case ":$_given:" in
-            *:compose.multihost.yaml:*)
-                if [ "$mode" = none ] || ui_yesno "Ports for other hosts" "This host lets other hosts reach its parts of Maia, on $(old MAIA_INTERNAL_ADDRESS) (compose.multihost.yaml). Nothing that runs here needs that itself.
+publish=0 unpublished=0 open_numbers="" trusted=0
+questions_hosts() {
+    # Which of this host's ports do other hosts need?
+    #   3306   the database, for every other part
+    #   10024  the filter, for the mail servers
+    #   10025  the mail server, for the filters and the web interface
+    publish=0
+    if here database && ! { here mx && here scan && here web && here cron; }; then publish=1; fi
+    if here scan && ! here mx; then publish=1; fi
+    if here mx && ! { here scan && here web; }; then publish=1; fi
+    # This host shares its settings (maia-setup --share): the hosts that join
+    # reach Maia's database here.
+    if here database && [ -f "$share_conf" ]; then publish=1; fi
+    # Or you have it publish them, though this host has all it needs itself: a
+    # compose.multihost.yaml in COMPOSE_FILE stays, and an address on the command
+    # line asks for it.
+    unpublished=0
+    if [ "$publish" = 0 ] && { here database || here mx || here scan; }; then
+        if has_cli COMPOSE_FILE; then _given=$(cli COMPOSE_FILE); else _given=$(old COMPOSE_FILE); fi
+        if [ -n "$(cli MAIA_INTERNAL_ADDRESS)" ]; then
+            publish=1
+        elif has_cli MAIA_INTERNAL_ADDRESS; then
+            unpublished=1
+        else
+            case ":$_given:" in
+                *:compose.multihost.yaml:*)
+                    if [ "$mode" = none ]; then
+                        publish=1
+                    else
+                        decide keep_open yes "Ports for other hosts" "This host lets other hosts reach its parts of Maia, on $(old MAIA_INTERNAL_ADDRESS) (compose.multihost.yaml). Nothing that runs here needs that itself.
 
-Keep it so?" yes; then publish=1; else unpublished=1; fi ;;
+Keep it so?" \
+                            yes "Yes, keep these ports open" \
+                            no "No, close them"
+                        if [ "$(get keep_open)" = yes ]; then publish=1; else unpublished=1; fi
+                    fi ;;
+            esac
+        fi
+    fi
+    # The ports compose.multihost.yaml publishes here, in words: one for each of
+    # these services that runs on this host.
+    open_ports=""
+    open_numbers=""
+    for _port in "database:the database (3306):3306" "scan:the mail filter (10024):10024" \
+                 "mx:the mail server's unfiltered port (10025):10025"; do
+        _service=${_port%%:*}
+        _rest=${_port#*:}
+        here "$_service" || continue
+        open_numbers="$open_numbers ${_rest##*:}"
+        _words=${_rest%:*}
+        case "$open_ports" in
+            "") open_ports=$_words ;;
+            *" and "*) open_ports="$(printf '%s' "$open_ports" | sed 's/ and /, /') and $_words" ;;
+            *) open_ports="$open_ports and $_words" ;;
         esac
-    fi
-fi
-# The ports compose.multihost.yaml publishes here, in words: one for each of
-# these services that runs on this host.
-open_ports=""
-open_numbers=""
-for _port in "database:the database (3306):3306" "scan:the mail filter (10024):10024" \
-             "mx:the mail server's unfiltered port (10025):10025"; do
-    _service=${_port%%:*}
-    _rest=${_port#*:}
-    here "$_service" || continue
-    open_numbers="$open_numbers ${_rest##*:}"
-    _words=${_rest%:*}
-    case "$open_ports" in
-        "") open_ports=$_words ;;
-        *" and "*) open_ports="$(printf '%s' "$open_ports" | sed 's/ and /, /') and $_words" ;;
-        *) open_ports="$open_ports and $_words" ;;
-    esac
-done
-open_numbers=${open_numbers# }
-# Who may connect: the list only feeds the mail filter (10024) and the mail
-# server's unfiltered port (10025), so it is asked only where one of them runs.
-trusted=0
-if [ "$publish" = 1 ] && { here scan || here mx; }; then trusted=1; fi
-if [ "$publish" = 1 ]; then
-    case "$open_numbers" in
-        *" "*) _these="These ports open"; _none="None is" ;;
-        *) _these="This port opens"; _none="It is not" ;;
-    esac
-    _list=$(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/')
-    if [ "$trusted" = 1 ]; then
-        _firewall="Who may connect is the next question. Better still, also let only your server subnets through to $_list in a firewall."
-    else
-        _firewall="Let only your server subnets through to $_list in a firewall."
-    fi
-    ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia on other hosts reach this one on this address. It may be this host's public address; a second, private network interface is not needed.
+    done
+    open_numbers=${open_numbers# }
+    # Who may connect: the list only feeds the mail filter (10024) and the mail
+    # server's unfiltered port (10025), so it is asked only where one of them runs.
+    trusted=0
+    if [ "$publish" = 1 ] && { here scan || here mx; }; then trusted=1; fi
+    if [ "$publish" = 1 ]; then
+        case "$open_numbers" in
+            *" "*) _these="These ports open"; _none="None is" ;;
+            *) _these="This port opens"; _none="It is not" ;;
+        esac
+        _list=$(printf '%s' "$open_numbers" | sed 's/ /, /g; s/, \([0-9]*\)$/ and \1/')
+        if [ "$trusted" = 1 ]; then
+            _firewall="Who may connect is asked as well. Better still, also let only your server subnets through to $_list in a firewall."
+        else
+            _firewall="Let only your server subnets through to $_list in a firewall."
+        fi
+        remark "$_these on that address: $open_ports. $_none encrypted."
+        ask MAIA_INTERNAL_ADDRESS ok_address "" "This host's address for the other hosts" "Parts of Maia on other hosts reach this one on this address. It may be this host's public address; a second, private network interface is not needed.
 
 $_these on it: $open_ports. $_none encrypted, which is fine between servers on a network you run yourself.
 
 $_firewall Docker's published ports go around ufw; the README shows a rule that works."
-fi
-if [ "$trusted" = 1 ]; then
-    ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses or subnets of your other Maia hosts, separated by spaces. The mail filter (10024) and the mail server's unfiltered port (10025) accept mail from these and from nobody else. The database is not covered by this list: it is protected by its password, and its root account cannot be reached over the network at all.
+    fi
+    if [ "$trusted" = 1 ]; then
+        ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses or subnets of your other Maia hosts, separated by spaces. The mail filter (10024) and the mail server's unfiltered port (10025) accept mail from these and from nobody else. The database is not covered by this list: it is protected by its password, and its root account cannot be reached over the network at all.
 
 It can be left empty and filled in when the other hosts are known."
-fi
-if [ "$publish" = 1 ] && [ "$mode" != none ] && here mx && here scan; then
-    ask MAIA_SCAN_HOST ok_hosts maia-scan "The mail filters" "The filters this host's mail server uses, separated by spaces, in the order they are tried: when the first one cannot take a message, the next one does. maia-scan is the one on this host.
+    fi
+    if [ "$publish" = 1 ] && [ "$mode" != none ] && here mx && here scan; then
+        ask MAIA_SCAN_HOST ok_hosts maia-scan "The mail filters" "The filters this host's mail server uses, separated by spaces, in the order they are tried: when the first one cannot take a message, the next one does. maia-scan is the one on this host.
 
-A filter on another host has to be among those who may connect (the question before), as it hands the mail back here, and has to let this host in."
-fi
-if ! here mx && { here database || here cron; }; then
-    ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
-fi
+A filter on another host has to be among those who may connect, as it hands the mail back here, and has to let this host in."
+    fi
+    if ! here mx && { here database || here cron; }; then
+        ask MAIA_REINJECT_HOST ok_host_or_empty "" "Where released mail goes" "The mail server that mail released from the quarantine is handed back to, on its port 10025: one of your Maia mail servers. It is used when the database is first set up; later it is the Downstream SMTP server under System Configuration. May be left empty for a database that is set up already."
+    fi
+    # Without outgoing mail on this host, the time zone comes along here.
+    if [ "$mode" = menus ] && ! has_out; then questions_zone; fi
+}
 
 # --------------------------------------------------------------------------
 # 6. The rest
@@ -3111,46 +3342,132 @@ pick_zone() {
     done
 }
 
-if has_cli TZ || [ "$mode" != menus ]; then
-    # Without questions, a host that has gone by UTC so far goes on with it.
-    _default=$host_zone
-    if [ "$mode" = none ] && ran_here $parts; then _default=UTC; fi
-    ask TZ ok_tz "$_default" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
-
-The names are listed by: timedatectl list-timezones (on FreeBSD: tzsetup)
-and on Wikipedia under \"List of tz database time zones\"."
-else
-    # Menus: what is set now, UTC, or region and city from this host's list.
-    _current=$host_zone
-    _label="This host's time zone: $host_zone"
-    if has_old TZ && ok_tz "$(old TZ)"; then
-        _current=$(old TZ)
-        _label="Keep $_current"
-    fi
+# pick_zone_how CURRENT LABEL: the zone set now (LABEL), UTC, one from this
+# host's list or a name typed in, by menus. Prints the zone; status 1 when it
+# was left.
+pick_zone_how() {
     while :; do
-        set -- keep "$_label"
-        case "$_current" in
+        set -- "$1" "$2" keep "$2"
+        case "$1" in
             UTC | Etc/UTC) ;;
             *) set -- "$@" utc "UTC" ;;
         esac
         zone_names >/dev/null 2>&1 && set -- "$@" list "Choose from a list: region, then city"
         set -- "$@" type "Type the name"
-        _how=$(ui_menu "Time zone" "The time zone for logs and for the times in the schedule." keep "$@") || leave
+        _current=$1 _label=$2
+        shift 2
+        _how=$(ui_menu "Time zone" "The time zone for logs and for the times in the schedule." keep "$@") || return 1
+        set -- "$_current" "$_label"
         case "$_how" in
-            keep) put TZ "$_current"; break ;;
-            utc) put TZ UTC; break ;;
-            list)
-                if _zone=$(pick_zone "$_current"); then
-                    put TZ "$_zone"
-                    break
-                fi
-                ;;
+            keep) printf '%s' "$1"; return 0 ;;
+            utc) printf 'UTC'; return 0 ;;
+            list) pick_zone "$1" && return 0 ;;
             type)
-                ask TZ ok_tz "$_current" "Time zone" "The name of the time zone, for example America/New_York or Europe/Berlin."
-                break
-                ;;
+                _field=$1
+                while _zone=$(ui_input "Time zone" "The name of the time zone, for example America/New_York or Europe/Berlin." "$_field"); do
+                    if ok_tz "$_zone"; then printf '%s' "$_zone"; return 0; fi
+                    ui_note "That answer cannot be used" "$problem"
+                    _field=$_zone
+                done ;;
         esac
     done
+}
+questions_zone() {
+    if has_cli TZ || [ "$mode" != menus ]; then
+        # Without questions, a host that has gone by UTC so far goes on with it.
+        _default=$host_zone
+        if [ "$mode" = none ] && ran_here $parts; then _default=UTC; fi
+        ask TZ ok_tz "$_default" "Time zone" "The time zone for logs and for the times in the schedule, for example America/New_York or Europe/Berlin.
+
+The names are listed by: timedatectl list-timezones (on FreeBSD: tzsetup)
+and on Wikipedia under \"List of tz database time zones\"."
+        return 0
+    fi
+    # Menus: what is set now, UTC, or region and city from this host's list.
+    _zone_now=$host_zone
+    _zone_label="This host's time zone: $host_zone"
+    hint="this host's"
+    if [ -n "$(stored TZ)" ] && ok_tz "$(stored TZ)"; then
+        _zone_now=$(stored TZ)
+        hint=""
+    fi
+    if answered TZ; then _zone_now=$(given TZ) hint=""; fi
+    [ -n "$hint" ] || _zone_label="Keep $_zone_now"
+    if [ "$opening" = TZ ] && _picked=$(pick_zone_how "$_zone_now" "$_zone_label"); then
+        answer TZ "$_picked"
+        _zone_now=$_picked hint=""
+    fi
+    put TZ "$_zone_now"
+    put_down TZ ok "$_zone_now"
+}
+
+# --------------------------------------------------------------------------
+# The questions, one after the other or on their screens
+# --------------------------------------------------------------------------
+has_out() { here web || here cron || here database; }
+if here mx && here scan; then
+    _mail="Mail server and filter" _mail_text="The mail server takes mail from the Internet, the filter looks at it, and what passes goes on to your own mail server."
+elif here mx; then
+    _mail="Mail server" _mail_text="It takes mail from the Internet, has a filter on another host look at it, and hands on what passes to your own mail server."
+elif here scan; then
+    _mail="Mail filter" _mail_text="It looks at the mail that mail servers on other hosts hand to it."
+else
+    _mail="Your mail domain" _mail_text="What a new database starts with."
+fi
+if has_out; then _hosts="Other hosts"; else _hosts="Other hosts and time zone"; fi
+# The screens in order. On one of them, Back leads to the one before it that
+# has something to ask.
+group_at=1 group_step=1 group_first=0
+while [ "$group_at" -le 4 ]; do
+    if [ "$group_first" -gt 0 ] && [ "$group_at" -gt "$group_first" ]; then group_back=1; else group_back=0; fi
+    case "$group_at" in
+        1) group questions_mail "$_mail" "$_mail_text" ;;
+        2) group questions_web "Web interface and logins" "Where people look after their own mail, and how they log in." ;;
+        3) group questions_out "Outgoing mail and time zone" "The mail that Maia sends itself: digests, reminders, and the mail for a new account." ;;
+        4) group questions_hosts "$_hosts" "What this host and the other Maia hosts let each other do." ;;
+    esac
+    case "$?" in
+        0) group_step=1; [ "$group_first" -gt 0 ] || group_first=$group_at ;;
+        1) group_step=-1 ;;
+        *) ;;
+    esac
+    group_at=$((group_at + group_step))
+done
+if [ "$mode" != menus ]; then questions_zone; fi
+
+# The path the web interface is served at (MAIA_URL_PATH) is that of its public
+# address (MAIA_BASE_URL), unless the reverse proxy changes the path on the
+# way. Without a MAIA_URL_PATH of your own, it follows the address: a line
+# for it is added to .env, and kept as yours from then on. With one that
+# differs, the next steps say so.
+url_path_from_base=0
+url_path_note=""
+if here web; then
+    _base=$(get MAIA_BASE_URL)
+    [ -n "$_base" ] || _base=$(old MAIA_BASE_URL)
+    case "$_base" in
+        http://* | https://*)
+            _path=$(printf '%s' "$_base" | sed -e 's|^https*://[^/]*||' -e 's|^/*||' -e 's|/*$||')
+            _want=/$_path
+            if [ "$_want" != "${url_path:-/}" ]; then
+                if has_cli MAIA_URL_PATH || has_old MAIA_URL_PATH; then
+                    url_path_note="MAIA_BASE_URL ends in $_want, but the web interface is served at ${url_path:-/} (MAIA_URL_PATH). Unless your reverse proxy changes the path on the way, the login page and the links in Maia's mail are not found."
+                else
+                    case "$_path" in
+                        *[!A-Za-z0-9_-]*)
+                            url_path_note="MAIA_BASE_URL ends in $_want, which the web interface cannot be served at (one name of letters, digits, - and _). Your reverse proxy has to change it to ${url_path:-/} on the way, or set MAIA_URL_PATH and MAIA_BASE_URL to one such name."
+                            ;;
+                        *)
+                            url_path=${_path:+/$_path}
+                            url_path_from_base=1
+                            other_lines="$other_lines# The path the web interface is served at, as in MAIA_BASE_URL.$nl"
+                            other_lines="${other_lines}MAIA_URL_PATH=$_want$nl"
+                            ;;
+                    esac
+                fi
+            fi
+            ;;
+    esac
 fi
 settle MAIA_DIR ok_dir "$default_dir"
 
@@ -3639,9 +3956,19 @@ if [ "$changed" = 1 ] && [ "$mode" != none ]; then
         _where="$_where
 ($env_link is a link to it)"
     fi
-    ui_yesno "Write these answers?" "$(summary)
+    _words="$(summary)
 
-$_where" yes || leave
+$_where"
+    # Where that takes more than one screen: the answers have just been on
+    # theirs, so what they do not show is enough.
+    if [ "$mode" = menus ] && [ "$(box_need "$_words" 7)" -gt 22 ]; then
+        _words="$(summary | grep -e '^On this host:' -e '^Joins the Maia' -e '^its files for' -e '^Images:' -e '^Database:' \
+            -e '^Served at:' -e '^Your own files:' -e '^From the earlier' -e '^into your own')
+The other answers are as the screens before this one had them.
+
+$_where"
+    fi
+    ui_yesno "Write these answers?" "$_words" yes || leave
 fi
 
 # The host itself: freebsd/host-setup.sh (Podman) or linux/host-setup.sh
@@ -4722,22 +5049,35 @@ wait_up() {
 checked=0
 offer_check() {
     [ "$mode" != none ] || return 0
-    ui_yesno "Check this Maia now?" "The containers are starting. Once they are ready, which takes a minute or two, and a few more for a first start, setup can look over all of it and say what is right, what is not, and what helps. It changes nothing.
+    _to=""
+    _text="The containers are starting. Once they are ready, which takes a minute or two, and a few more for a first start, setup can look over all of it and say what is right, what is not, and what helps. It changes nothing."
+    if ! can_mail; then
+        ui_yesno "Check this Maia now?" "$_text
 
 Wait for that, and check now?" yes || return 0
-    _to=""
-    if can_mail; then
+    else
         # The sender of Maia's own mail is one of yours as a rule.
-        _default=$(get MAIA_ADMIN_EMAIL)
-        case "$_default" in ?*"@$mail_domain") ;; *) _default="" ;; esac
-        while :; do
-            _to=$(ui_input "Test messages" "The check can also send three messages through this mail server and follow them: a clean one, which arrives, and harmless samples of spam and of a virus, which belong in the quarantine.
+        _own=$(get MAIA_ADMIN_EMAIL)
+        case "$_own" in ?*"@$mail_domain") ;; *) _own="" ;; esac
+        set -- other "Wait and check, with test messages to an address I type" \
+            plain "Wait and check, without test messages" \
+            no "Do not check now"
+        if [ -n "$_own" ]; then set -- own "Wait and check, with test messages to $_own" "$@"; fi
+        _how=$(ui_menu "Check this Maia now?" "$_text
 
-An address of yours in $mail_domain to send them to, or nothing to check without them." "$_default" optional) || { _to=""; break; }
-            _to=$(printf '%s' "$_to" | tr -d '[:space:]')
-            ok_test_address_or_empty "$_to" && break
-            ui_note "That answer cannot be used" "$problem"
-        done
+It can also send three messages through this mail server and follow them: a clean one, which arrives, and harmless samples of spam and of a virus, which belong in the quarantine." "$1" "$@") || return 0
+        case "$_how" in
+            own) _to=$_own ;;
+            plain) ;;
+            other)
+                while :; do
+                    _to=$(ui_input "Test messages" "An address of yours in $mail_domain to send them to, or nothing to check without them." "$_to" optional) || { _to=""; break; }
+                    _to=$(printf '%s' "$_to" | tr -d '[:space:]')
+                    ok_test_address_or_empty "$_to" && break
+                    ui_note "That answer cannot be used" "$problem"
+                done ;;
+            *) return 0 ;;
+        esac
     fi
     [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
     wait_up

@@ -997,7 +997,7 @@ $(grep 'Left out of' "$host/out")"
     # After a start, it offers to wait for the containers and to check them.
     host=$work/start
     : >"$host/docker.log"
-    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "nobody" "you@example.com"; } \
+    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" other "nobody" "you@example.com"; } \
         | CONTAINERS_UP=1 DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     status=$?
     if [ "$status" = 0 ] && grep -q '^Check this Maia now?' "$host/out" && grep -q "'nobody' is not an e-mail address" "$host/out" \
@@ -1010,7 +1010,7 @@ $(grep 'Left out of' "$host/out")"
     else
         fail "the check after the start (status $status): $(sed -n '/^Check this Maia now/,$p' "$host/out" | head -n 60)"
     fi
-    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "n"; } \
+    { printf '%s\n' "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" no; } \
         | CONTAINERS_UP=1 DOCKER_LOG="$host/docker.log" setup --dir "$host" >"$host/out" 2>&1
     if grep -q '^Check this Maia now?' "$host/out" && ! grep -q '^==> ' "$host/out" && grep -q '^What comes next:' "$host/out"; then
         ok "\"no\" goes straight on to what comes next"

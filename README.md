@@ -836,6 +836,11 @@ with nothing but the standard tools every Linux has.
   text, and the tool names the package that would bring the menus. On
   FreeBSD the menus are drawn by `bsddialog`, from the base system. Every
   answer is checked the way the containers check it at start.
+- **A few screens.** In the menus, the answers that belong together come on
+  one screen, filled in as far as they can be: Enter takes them all, and
+  choosing a line brings its question, with what there is to know about it.
+  What follows from an answer changes along, and *Back* leads to the screen
+  before. As plain text, there is one question after the other.
 - **Short answers.** The web interface is asked for as a host name
   (`mailcp.example.com`) and becomes `https://mailcp.example.com/maia`; an
   address of another shape can be typed out in full. The time zone is the
