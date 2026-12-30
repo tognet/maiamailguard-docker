@@ -29,7 +29,8 @@
 #
 # What goes in, for the parts that are here:
 #   scan      maiad.conf or amavisd.conf, SpamAssassin's folder
-#   mx        Postfix's main.cf and master.cf, and the maps they name
+#   mx        Postfix's main.cf and master.cf, and the maps they name; where it
+#             asks a database for its domains and routes, a list of them
 #   web       config.php
 #   cron      maia.conf, the mail templates, SpamAssassin's folder, and the
 #             lines of crontabs that run Maia's scripts
@@ -54,7 +55,8 @@ tab=$(printf '\t')
 
 # The tests lay out an old host in a folder: MAIA_EXPORT_ROOT goes before every
 # path looked at, MAIA_EXPORT_PS names a file in place of what ps says, and
-# MAIA_EXPORT_HOST is the host's name.
+# MAIA_EXPORT_HOST is the host's name. Databases are not asked then, unless
+# MAIA_EXPORT_ASK is set.
 R=${MAIA_EXPORT_ROOT:-}
 processes() { if [ -n "${MAIA_EXPORT_PS:-}" ]; then cat "$MAIA_EXPORT_PS"; else ps axww 2>/dev/null || ps -ef; fi; }
 
@@ -689,6 +691,122 @@ fi
 if is_part web; then
     pack "$web_dir/config.php" config.php "the web interface's configuration"
 fi
+# What a mysql: or pgsql: map of Postfix's says, for its domains and routes:
+# from the query for one domain, the one for all of them. Lines of a name, a tab
+# and a value: host (each of them), user, password, name, sql and format; or
+# "cannot" and the reason.
+cat >"$work/map.awk" <<'AWK'
+function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function no(why) { print "cannot\t" why; exit }
+BEGIN {
+    while ((getline line < file) > 0) {
+        if (line ~ /^[ \t]*(#|$)/) continue
+        if (line ~ /^[ \t]/ && name != "") { v[name] = v[name] " " trim(line); continue }
+        at = index(line, "=")
+        if (!at) continue
+        name = trim(substr(line, 1, at - 1)); v[name] = trim(substr(line, at + 1))
+    }
+    q = v["query"]
+    # (Postfix before 2.2)
+    if (q == "" && v["table"] != "" && v["where_field"] != "" && v["select_field"] != "" && v["select_function"] == "")
+        q = "SELECT " v["select_field"] " FROM " v["table"] " WHERE " v["where_field"] " = '%s' " v["additional_conditions"]
+    gsub(/[ \t\r]+/, " ", q); sub(/ *;? *$/, "", q)
+    u = toupper(q)
+    if (q == "") no("it names no query")
+    from = index(u, " FROM "); where = index(u, " WHERE ")
+    if (u !~ /^SELECT / || !from || where < from || u ~ /[ )](UNION|OR|EXCEPT|INTERSECT|GROUP|HAVING)[ (]/)
+        no("its query is more than a look into a table")
+    what = substr(q, 8, from - 8); sub(/^[Dd][Ii][Ss][Tt][Ii][Nn][Cc][Tt] /, "", what)
+    tables = substr(q, from + 6, where - from - 6)
+    rest = substr(q, where + 7)
+    u = toupper(rest)
+    if (match(u, / (LIMIT|ORDER BY|OFFSET) /)) { at = RSTART; rest = substr(rest, 1, at - 1) }
+    # The place that takes the domain: "domain = '%s'", with lower() or without
+    if (match(rest, /[A-Za-z0-9_."`]+\)? *(=|[Ii]?[Ll][Ii][Kk][Ee]) *([A-Za-z]+\()?'%[sd]'\)?/)) {
+        m = substr(rest, RSTART, RLENGTH); before = substr(rest, 1, RSTART - 1); after = substr(rest, RSTART + RLENGTH)
+        if (m ~ /\)$/ && m !~ /\('%[sd]'\)$/) after = ")" after
+        column = m; sub(/[^A-Za-z0-9_."`].*$/, "", column)
+        if (substr(m, length(column) + 1, 1) == ")") sub(/[A-Za-z_]*\($/, "", before)
+    } else if (match(rest, /'%[sd]' *= *[A-Za-z0-9_."`]+/)) {
+        m = substr(rest, RSTART, RLENGTH); before = substr(rest, 1, RSTART - 1); after = substr(rest, RSTART + RLENGTH)
+        column = m; sub(/^'%[sd]' *= */, "", column)
+    } else no("its query does not ask for a domain by its name")
+    rest = before column " IS NOT NULL" after
+    t = what " " tables " " rest; gsub(/%%/, "", t)
+    if (index(t, "%")) no("its query asks for more than the name of a domain")
+    sql = "SELECT " column ", " what " FROM " tables " WHERE " rest
+    gsub(/%%/, "%", sql)
+    how = v["result_format"] != "" ? v["result_format"] : v["result_filter"]
+    t = how; gsub(/%s/, "", t)
+    if (index(t, "%")) no("it changes what the database answers (" how ")")
+    n = split(v["hosts"] == "" ? "localhost" : v["hosts"], h, /[ \t,]+/)
+    for (i = 1; i <= n; i++) {
+        if (h[i] == "") continue
+        if (h[i] ~ /:\/\//) no("its database is named by an address of its own kind (" substr(h[i], 1, index(h[i], ":")) ")")
+        sub(/^(inet|unix):/, "", h[i])
+        print "host\t" h[i]
+    }
+    print "user\t" v["user"]; print "password\t" v["password"]; print "name\t" v["dbname"]
+    print "sql\t" sql; print "format\t" how
+    exit
+}
+AWK
+map_value() { sed -n "s/^$1$tab//p" "$work/map.said" | head -n 1; }
+# ask_map KIND HOST: that question, put to the database with Postfix's own
+# account, which only reads. Rows on standard output.
+ask_map() {
+    m_host=$2 m_port=""
+    case "$m_host" in /*) ;; *:*) m_port=${m_host##*:} m_host=${m_host%:*} ;; esac
+    m_user=$(map_value user) m_password=$(map_value password) m_name=$(map_value name) m_sql=$(map_value sql)
+    if [ "$1" = pgsql ] && command -v psql >/dev/null 2>&1; then
+        printf 'BEGIN READ ONLY;\n%s;\nCOMMIT;\n' "$m_sql" \
+            | PGPASSWORD=$m_password PGCONNECT_TIMEOUT=10 psql -h "$m_host" ${m_port:+-p "$m_port"} -U "$m_user" -d "$m_name" \
+                -X -A -t -q -w -v ON_ERROR_STOP=1 -F "$tab"
+    elif [ "$1" = mysql ] && command -v mysql >/dev/null 2>&1; then
+        {
+            echo "[client]"
+            echo "user=\"$(printf '%s' "$m_user" | sed 's/[\\"]/\\&/g')\""
+            echo "password=\"$(printf '%s' "$m_password" | sed 's/[\\"]/\\&/g')\""
+            case "$m_host" in /*) echo "socket=\"$m_host\"" ;; localhost) ;; *) echo "host=\"$m_host\"" ;; esac
+            [ -z "$m_port" ] || echo "port=$m_port"
+        } >"$work/map.cnf"
+        mysql --defaults-extra-file="$work/map.cnf" --connect-timeout=10 -N -B "$m_name" -e "$m_sql" </dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        case "$1" in pgsql) m_dsn="dbi:Pg:dbname=$m_name;host=$m_host" ;; *) m_dsn="dbi:mysql:database=$m_name;host=$m_host" ;; esac
+        case "$1$m_host" in mysql/*) m_dsn="dbi:mysql:database=$m_name;mysql_socket=$m_host" ;; esac
+        M_DSN=$m_dsn${m_port:+;port=$m_port} M_USER=$m_user M_PASSWORD=$m_password M_SQL=$m_sql perl -e '
+            eval { require DBI; 1 } or die "there is no program here to ask it with\n";
+            my $d = eval { DBI->connect(@ENV{qw(M_DSN M_USER M_PASSWORD)}, { RaiseError => 1, PrintError => 0 }) } or die "$@\n";
+            my $r = eval { $d->selectall_arrayref($ENV{M_SQL}) } or die "$@\n";
+            print join("\t", map { defined $_ ? $_ : "" } @$_), "\n" for @$r;' </dev/null
+    else
+        echo "there is no program here to ask it with" >&2
+        return 1
+    fi
+}
+# list_map SETTING KIND FILE: the domains that SETTING asks a database for, as
+# a list beside the map, for whoever has no such database.
+list_map() {
+    [ ! -f "$box/postfix/files$3.list" ] || return 0
+    [ -z "$R" ] || [ -n "${MAIA_EXPORT_ASK:-}" ] || return 0
+    awk -v file="$R$3" -f "$work/map.awk" </dev/null >"$work/map.said"
+    m_why=$(map_value cannot)
+    if [ -z "$m_why" ]; then
+        say "Listing what Postfix asks a database for ($1)."
+        for m_at in $(sed -n "s/^host$tab//p" "$work/map.said"); do
+            if ask_map "$2" "$m_at" >"$work/map.rows" 2>"$work/map.err"; then
+                # (The mysql client writes NULL for a value that is not there.)
+                awk -F '\t' -v how="$(map_value format)" '$1 != "" && $2 != "" && $2 != "NULL" {
+                    s = $2; if (how != "" && how != "%s") { s = how; while (i = index(s, "%s")) s = substr(s, 1, i - 1) $2 substr(s, i + 2) }
+                    print $1 "\t" s }' "$work/map.rows" >"$box/postfix/files$3.list"
+                printf 'file\t%s\t%s\t%s\n' "postfix/files$3.list" "$3" "$1, as the database has it" >>"$manifest"
+                return 0
+            fi
+            m_why="$m_at did not answer it: $(tr '\n\t' '  ' <"$work/map.err" | cut -c1-200)"
+        done
+    fi
+    note "$3" "$1: its domains could not be listed. ${m_why:-It names no database}"
+}
 if is_part mx; then
     pack "$postfix_dir/main.cf" postfix/main.cf "Postfix's settings"
     pack "$postfix_dir/master.cf" postfix/master.cf "Postfix's services"
@@ -713,13 +831,24 @@ if is_part mx; then
                 *sasl_password*) note "$f" "$setting_name: it holds passwords for other mail servers"; continue ;;
                 *tls*file | *tls*path | *key_file | *cert_file) note "$f" "$setting_name: certificates and keys stay here"; continue ;;
             esac
-            [ -f "$R$f" ] || continue
+            if [ ! -f "$R$f" ]; then
+                # (Not a socket, and not a folder)
+                case "$word" in
+                    *hash:/* | *btree:/* | *cdb:/* | *dbm:/* | *lmdb:/* | *regexp:/* | *pcre:/* | *cidr:/* | *sql:/* | *ldap:/*)
+                        note "$f" "$setting_name: $(if [ -f "$R$f.db" ] || [ -f "$R$f.cdb" ] || [ -f "$R$f.lmdb" ]; then echo "only its table is there, not the text it was made from"; else echo "it is not there"; fi)" ;;
+                esac
+                continue
+            fi
             pack "$f" "postfix/files$f" "$setting_name" || continue
             case "$word" in
                 *mysql:* | *pgsql:* | *ldap:*)
                     # (how a database is asked, not with which password)
                     sed -e 's/^\([ 	]*[a-z_]*password[ 	]*=\).*/\1 (left out)/' -e 's/^\([ 	]*[a-z_]*bind_pw[ 	]*=\).*/\1 (left out)/' "$box/postfix/files$f" >"$work/map" \
-                        && cat "$work/map" >"$box/postfix/files$f" ;;
+                        && cat "$work/map" >"$box/postfix/files$f"
+                    case "$setting_name" in
+                        relay_domains | virtual_mailbox_domains | virtual_alias_domains | mydestination | transport_maps)
+                            case "$word" in *mysql:*) list_map "$setting_name" mysql "$f" ;; *pgsql:*) list_map "$setting_name" pgsql "$f" ;; esac ;;
+                    esac ;;
             esac
         done
     done

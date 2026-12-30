@@ -1,6 +1,7 @@
 # setup/import-postfix.awk: what the Postfix of an old mail server of Maia's
 # was set up to do, for maia-setup --import. It reads what maia-export packed:
-# postconf-n, master.cf, and the maps under files/, with their old paths.
+# postconf-n, master.cf, and the maps under files/, with their old paths. Beside
+# one that asks a database there is PATH.list, what it says of each domain.
 #
 #   awk -f setup/import-postfix.awk -v base=EXPORT/postfix -v out=DIR
 #       -v host=NAME -v main_domain=DOMAIN </dev/null
@@ -25,6 +26,7 @@
 BEGIN {
     read_settings()
     if (!count) exit
+    read_manifest()
     if (!("myhostname" in set)) set["myhostname"] = host
     if (!("mydomain" in set)) { d = expand("$myhostname"); sub(/^[^.]*\./, "", d); set["mydomain"] = d; implied["mydomain"] = 1 }
     if (!("mydestination" in set)) { set["mydestination"] = "$myhostname, localhost.$mydomain, localhost"; implied["mydestination"] = 1 }
@@ -54,6 +56,24 @@ function read_settings(    line, at, name) {
         set[name] = trim(substr(line, at + 1))
     }
     close(base "/postconf-n")
+}
+# What maia-export could not pack, and why
+function read_manifest(    line, f) {
+    while ((getline line < (base "/../manifest")) > 0) if (split(line, f, "\t") >= 3 && f[1] == "left") why_left[f[2]] = f[3]
+    close(base "/../manifest")
+}
+# there FILE: 1 when it is there; an empty one is, too
+function there(file,    line, got) { got = (getline line < file); close(file); return got >= 0 }
+# not_read SETTING MAP: said at the end, with the reason.
+function not_read(name, word,    path, why) {
+    path = word; sub(/^[^\/]*/, "", path)
+    why = (path in why_left) ? why_left[path] : ""
+    sub(/^[a-z_]+: /, "", why)
+    if (word ~ /^(proxy:)?(mysql|pgsql|ldap|sqlite):/)
+        unread[++n_unread] = name " asks a database (" word "): " (name ~ /^(relay_domains|virtual_mailbox_domains|virtual_alias_domains|mydestination|transport_maps)$/ \
+            ? (why != "" ? why : "its domains are not in the export") ". Look them up there, and compare them with Maia's own (Admin, Domains)." \
+            : "not taken. maia-mx asks Maia's database, and no other.")
+    else unread[++n_unread] = name " = " word ": not taken" (why != "" ? "; " why : there(base "/files" path) ? ", as maia-mx has nothing of that kind" : ", as it is not in the export") "."
 }
 # $name, ${name} and $(name), put in place
 function expand(s,    guard, name, before, after, n) {
@@ -103,17 +123,20 @@ function service(entry,    f, n, i, name, opts) {
 # --- maps -----------------------------------------------------------------------------
 # read_map WORD KIND: reads TYPE:/PATH into keys[], vals[] (n_keys of them).
 # 1 when it did, 0 when it is of a kind that has no list of keys, or not packed.
+# One that asks a database is read from the list that maia-export made of it.
 function read_map(word,    at, type, path, line, file, key, val, ok) {
     n_keys = 0
     at = index(word, ":")
     type = at ? substr(word, 1, at - 1) : ""
     path = at ? substr(word, at + 1) : word
     if (type == "proxy") return read_map(path)
-    if (type != "" && type !~ /^(hash|btree|dbm|cdb|lmdb|sdbm|texthash)$/) return 0
     file = base "/files" path
-    ok = 0
+    if (type ~ /^(mysql|pgsql)$/) {
+        file = file ".list"
+        if (there(file) && !((type, path) in from_sql)) { from_sql[type, path] = 1; sql_maps = sql_maps (sql_maps == "" ? "" : ", ") type ":" path }
+    } else if (type != "" && type !~ /^(hash|btree|dbm|cdb|lmdb|sdbm|texthash)$/) return 0
+    ok = there(file)
     while ((getline line < file) > 0) {
-        ok = 1
         if (line ~ /^[ \t]*(#|$)/) continue
         if (line ~ /^[ \t]/ && n_keys) { vals[n_keys] = vals[n_keys] " " trim(line); continue }
         line = trim(line)
@@ -144,7 +167,7 @@ function domain_list(name, class,    w, n, i, k, v) {
         if (v == "" || v ~ /^!/) continue
         if (v ~ /[:\/]/) {
             if (read_map(v)) { for (k = 1; k <= n_keys; k++) add_domain(keys[k], class) }
-            else if (v !~ /^static:/) unread[++n_unread] = name " = " v
+            else if (v !~ /^static:/) not_read(name, v)
         } else add_domain(v, class)
     }
 }
@@ -159,7 +182,7 @@ function domains(    i, k, n, w, d, p, t) {
     n = split(value("transport_maps"), w, /[ \t,]+/)
     for (i = 1; i <= n; i++) {
         if (w[i] == "") continue
-        if (!read_map(w[i])) { unread[++n_unread] = "transport_maps = " w[i]; continue }
+        if (!read_map(w[i])) { not_read("transport_maps", w[i]); continue }
         for (k = 1; k <= n_keys; k++) {
             if (keys[k] in route) continue
             route[keys[k]] = vals[k]
@@ -310,17 +333,18 @@ function give(name, v, where) { print name "\t" v "\t" "Postfix's " where > (out
 
 # --- settings of its own, for main.local.cf ----------------------------------------------------------
 # own_map WORD: how that map is written there, the file being copied beside
-# main.local.cf; "" when it was not packed.
-function own_map(word,    at, type, path, name, line, there, n) {
+# main.local.cf; "" when it was not packed, "-" when there is nothing in it.
+function own_map(word,    at, type, path, name, line, some, n) {
     if (word ~ /^proxy:/) word = substr(word, 7)
     at = index(word, ":")
     if (!at) return ""
     type = substr(word, 1, at - 1); path = substr(word, at + 1)
     if (path !~ /^\//) return ""
-    there = 0
-    if ((getline line < (base "/files" path)) > 0) there = 1
+    if (type ~ /^(mysql|pgsql|ldap|sqlite)$/ || !there(base "/files" path)) return ""
+    some = 0
+    while ((getline line < (base "/files" path)) > 0) if (line !~ /^[ \t\r]*(#|$)/) { some = 1; break }
     close(base "/files" path)
-    if (!there || type ~ /^(mysql|pgsql|ldap|sqlite)$/) return ""
+    if (!some) return "-"
     if (!(path in copied)) {
         name = path; sub(/^.*\//, "", name)
         gsub(/[^A-Za-z0-9._-]/, "_", name)
@@ -348,7 +372,8 @@ function own_settings(    names, n, i, name, v, w, m, k, s, one, whole) {
             for (k = 1; k <= m; k++) {
                 if (w[k] == "") continue
                 one = own_map(w[k])
-                if (one == "") { whole = 0; unread[++n_unread] = name " = " w[k]; continue }
+                if (one == "-") continue
+                if (one == "") { whole = 0; not_read(name, w[k]); continue }
                 s = s (s == "" ? "" : ", ") one
             }
             if (s == "") continue
@@ -360,6 +385,7 @@ function own_settings(    names, n, i, name, v, w, m, k, s, one, whole) {
     }
     for (i = 1; i <= n_access; i++) {
         one = own_map(access_map[i])
+        if (one == "-") continue
         suggested = suggested (suggested == "" ? "" : ", ") access_check[i]
         suggest(folded("# ", access_check[i] " " access_map[i] ", which " access_where[i] " had. To use it, set that whole setting here, with the values that \"docker compose exec maia-mx postconf -n\" shows for it, and this at its start:", "# "))
         suggest("#   " access_check[i] " " (one != "" ? one : access_map[i] " (not in the export)"))
@@ -394,6 +420,12 @@ function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
         }
         if (n_domains > 12) p("-    ... and " (n_domains - 12) " more")
     }
+    if (sql_maps != "" && n_domains) item("Those lists were in a database that Postfix asked (" sql_maps "). maia-mx asks Maia's own, and needs that one no more.")
+    # (Beside it, the filter needs no word.)
+    w[1] = value("content_filter"); sub(/^[^:]*:/, "", w[1])
+    r = w[1]; sub(/^\[/, "", r); sub(/\]?(:[0-9a-z]+)?$/, "", r)
+    if (r != "" && r != "localhost" && r !~ /^127\./ && r != "::1" && tolower(r) != myname)
+        item("Its filter was on another host, " w[1] ". maia-mx hands mail to the maia-scan beside it, or to the hosts that MAIA_SCAN_HOST names, tried in that order.")
     if (dotted_list != "") item("Whole branches of names (" dotted_list "): maia-mx takes the exact names in Maia's list only. Add the ones in use, each as a domain.")
     if (per_address != "") item("Routes for single addresses (" per_address "): Maia has one for a domain only. Your mail server can pass these on.")
     if (value("relay_recipient_maps") != "" || value("smtpd_recipient_restrictions") ~ /reject_unverified_recipient/)
@@ -413,7 +445,7 @@ function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
     if (value("smtpd_milters") != "") item("Milters (" value("smtpd_milters") "): not part of these images.")
     if (listeners != "") item("More ports that took mail (" listeners "): add them to mx/master.local.cf if they are still needed.")
     if (pipes != "") item("Services of its own in master.cf (" pipes "): not taken.")
-    for (i = 1; i <= n_unread; i++) item("Not read, as it is in no text file that was packed: " unread[i] ".")
+    for (i = 1; i <= n_unread; i++) item(unread[i])
     if (n_suggested) {
         item("Settings that maia-mx can have too: " suggested ". They are in mx/main.local.cf.imported, each switched off, with the maps they name in mx/imported/" host ".")
         if (was_pcre) item("(pcre: maps are written as regexp: there, as the Linux image's Postfix has no pcre. It reads most of the same.)")
