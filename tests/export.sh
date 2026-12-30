@@ -127,7 +127,8 @@ checks() {
     mkdir "$work/client"
     cat >"$work/client/psql" <<X
 #!/bin/sh
-# (a stand-in: what it was asked, and with which password)
+# (a stand-in for one of 8.3: what it was asked, and with which password)
+case " \$* " in *" --help "*) echo "  -W  force password prompt"; exit 0 ;; *" -w "*) echo "psql: invalid option -- w" >&2; exit 1 ;; esac
 { echo "args: \$*"; echo "password: \$PGPASSWORD"; sed 's/^/sql: /'; } >>"$work/client/log"
 [ ! -e "$work/client/away" ] || { echo "psql: could not connect to server: Connection refused" >&2; exit 2; }
 if grep -q 'SELECT domain, transport' "$work/client/log"; then printf 'example.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525\nplain.example\t\n'

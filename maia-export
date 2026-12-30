@@ -759,9 +759,12 @@ ask_map() {
     case "$m_host" in /*) ;; *:*) m_port=${m_host##*:} m_host=${m_host%:*} ;; esac
     m_user=$(map_value user) m_password=$(map_value password) m_name=$(map_value name) m_sql=$(map_value sql)
     if [ "$1" = pgsql ] && command -v psql >/dev/null 2>&1; then
+        # (Never to ask for a password: from 8.4 on it can be told so.)
+        m_quiet=""
+        if psql --help 2>/dev/null | grep -e --no-password >/dev/null; then m_quiet=-w; fi
         printf 'BEGIN READ ONLY;\n%s;\nCOMMIT;\n' "$m_sql" \
             | PGPASSWORD=$m_password PGCONNECT_TIMEOUT=10 psql -h "$m_host" ${m_port:+-p "$m_port"} -U "$m_user" -d "$m_name" \
-                -X -A -t -q -w -v ON_ERROR_STOP=1 -F "$tab"
+                -X -A -t -q $m_quiet -v ON_ERROR_STOP=1 -F "$tab"
     elif [ "$1" = mysql ] && command -v mysql >/dev/null 2>&1; then
         {
             echo "[client]"
