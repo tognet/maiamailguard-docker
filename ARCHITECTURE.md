@@ -5,8 +5,8 @@ number of safeguards and chores that a classic amavisd or Maia installation
 leaves to you. This file describes them. Nothing in it has to be set up; the
 [README](README.md) has the steps.
 
-The containers run under Docker on Linux, and under Podman on FreeBSD 15.1 and 15.2.
-They do the same things on both. Where the two differ, this file says so in
+The containers run under Docker on Linux, and under Podman on FreeBSD 15.1 and
+15.2. They do the same things on both. Where the two differ, this file says so in
 place, and [On FreeBSD: Podman and the host](#on-freebsd-podman-and-the-host)
 describes what only FreeBSD has. Commands are written as `docker compose`;
 on FreeBSD that is `podman compose`.
@@ -36,7 +36,8 @@ on FreeBSD that is `podman compose`.
 All five images are stages of one file and share a base layer:
 
 - **on Linux,** the `Dockerfile`, on Debian 13;
-- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD's own base image of the host's release (15.1 or 15.2: `FREEBSD_RELEASE`).
+- **on FreeBSD,** `Containerfile.freebsd`, on FreeBSD's own base image of the
+  host's release (15.1 or 15.2: `MAIA_FREEBSD_RELEASE`).
 
 Both build the same Maia source, pinned to one commit, and both use the same
 start-up scripts.
@@ -216,8 +217,8 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
   names the version, the rules released with it, the SHA-256 of both archives
   and where to download them. Maia's own installers read the same file, so a
   new release is one change there, and reaches the images with the next
-  `MAIA_REF`. A Maia source without that file, such as einheit's master or its
-  1.0.6 release, gets the release in this repository's copy, in
+  `MAIA_REF`. A Maia source without that file, as einheit's master is for now,
+  gets the release in this repository's copy, in
   `perl/spamassassin`; CI checks that it is the same as in the pinned source.
   The build stops if a download has another checksum. The images keep the file
   they were built from in `/usr/share/doc/spamassassin`.
@@ -502,7 +503,7 @@ site:
   on one that was running before the port existed.
   [The web interface on port 6141](README.md#the-web-interface-on-port-6141)
 
-Two more things that differ from what one might expect:
+Three more things that differ from what one might expect:
 
 - **Logins are checked with your mail server,** over IMAP, unless you chose
   otherwise in the setup. Maia then keeps no passwords, and an account is

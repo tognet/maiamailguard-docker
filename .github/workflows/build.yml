@@ -98,6 +98,10 @@ jobs:
             echo "MAIA_TESTS_STRICT=0" >> "$GITHUB_ENV"
           fi
 
+      # Settings, options, links and names in the documentation.
+      - name: Compare the documentation with the code
+        run: tests/docs.py
+
       # The setup tool, under every shell that /bin/sh could be. No Docker
       # needed, so a mistake in it shows up before the long builds.
       - name: Test maia-setup
@@ -202,7 +206,9 @@ jobs:
           fi
 
       - name: Image sizes
-        run: docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
+        run: |
+          docker image ls --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}' | grep -E 'REPOSITORY|maia-'
+          docker system df
 
       # The project's own database container.
       - name: Test with maia-database

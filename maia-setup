@@ -2585,18 +2585,18 @@ Meanwhile this host's containers are stopped, but for the database. The old Maia
 # --------------------------------------------------------------------------
 # How this host begins
 # --------------------------------------------------------------------------
-# On a host with no Maia yet: a new one; one that goes on with an earlier Maia's
-# database (and the settings of its files, --import, if there are any); or one
-# more for an existing deployment of these containers. --join chooses without asking; --import, --database-new,
-# --database-in-use, COMPOSE_PROFILES on the command line and --yes go on as
-# they always have.
+# On a host with no Maia yet: a new one; one that takes over from an earlier
+# Maia (with the settings of its files, --import, if there are any); or one
+# more for an existing deployment of these containers. --join chooses without
+# asking; --import, --database-new, --database-in-use, COMPOSE_PROFILES on the
+# command line and --yes go on as they always have.
 begin=""
 if [ "$want_join" = 1 ]; then
     begin="join"
 elif [ "$state" = new ] && [ -z "$import_sources" ] && [ "$mode" != none ] && [ "$want_db" = ask ] && ! has_cli COMPOSE_PROFILES; then
-    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can import the settings of an earlier Maia and go on with its database, while the old host is left as it is; or it can join an existing Maia container deployment, as one more mail server, filter or web interface, with the settings that are shared there (maia-setup --share), from the database or a file." new \
+    begin=$(ui_menu "How this host begins" "There is no Maia on this host yet. It can be a new one; it can import the settings of an earlier Maia, and go on with its database or copy that into a new one, while the old host is left as it is; or it can join an existing Maia container deployment, as one more mail server, filter or web interface, with the settings that are shared there (maia-setup --share), from the database or a file." new \
         new "A new Maia" \
-        import "Import an earlier Maia (before 1.0.6) and use its database" \
+        import "Import an earlier Maia (before 1.0.6)" \
         join "Join this host to an existing Maia container deployment") || leave
 fi
 case "$begin" in
@@ -5272,7 +5272,7 @@ Maia runs with it as it is. Once that is dealt with, the README's \"A database o
                     stop "Stop here; nothing is started")" != keep ]; then
                 db_stop "Stopped before starting with the older layout."
             fi
-            [ "$mode" = none ] && { say "  layout: an older one, which can not be upgraded yet:"; say "$_lines"; }
+            [ "$mode" = none ] && { say "  layout: an older one, which cannot be upgraded yet:"; say "$_lines"; }
             ;;
         current) say "  layout: the current one" ;;
         *)
@@ -5330,7 +5330,7 @@ Move it to maia: after a backup, everything under $(printf '%s' "$db_moved_from"
         [ "$_can_keep" = 0 ] && [ "$_default" = keep ] && _default=stop
         [ -z "$db_moved_from" ] && [ "$_default" = migrate ] && _default=keep
         if [ "$want_db_names" != ask ]; then
-            # Said on the command line: asked no more, unless it can not be done.
+            # Said on the command line: asked no more, unless it cannot be done.
             _names=$want_db_names
             [ "$_names" = keep ] && [ "$_can_keep" = 0 ] && _names=stop
             [ "$_names" = migrate ] && [ -z "$db_moved_from" ] && _names=keep
@@ -5427,7 +5427,7 @@ They can be renamed to the full address, as Maia names those that it makes itsel
         if [ $((_nd + _nc)) -gt 0 ]; then
             _text="$_text
 
-$([ "$_nd" -gt 0 ] && echo "$_nd would log in with a different name. ")$([ "$_nc" -gt 0 ] && echo "$_nc can not be renamed.")"
+$([ "$_nd" -gt 0 ] && echo "$_nd would log in with a different name. ")$([ "$_nc" -gt 0 ] && echo "$_nc cannot be renamed.")"
         fi
         if [ "$want_db_accounts" != ask ]; then
             _accounts=$want_db_accounts
@@ -5455,7 +5455,7 @@ $([ "$_nd" -gt 0 ] && echo "$_nd would log in with a different name. ")$([ "$_nc
                     fi
                     if [ "$_nc" -gt 0 ]; then
                         [ "$_nd" = 0 ] || echo
-                        echo "These can not be renamed, and need a person first$([ "$_by" = short ] && echo " (their logins may be refused otherwise)"):"
+                        echo "These cannot be renamed, and need a person first$([ "$_by" = short ] && echo " (their logins may be refused otherwise)"):"
                         printf '%s\n' "$_cannot" | sed 's/^/  /'
                     fi
                 } >"$_list"
@@ -5470,7 +5470,7 @@ $([ "$_nd" -gt 0 ] && echo "$_nd would log in with a different name. ")$([ "$_nc
             say "  accounts: $(($(db_value names_short) + 0)) are named by the part before the @$([ "$_by" = full ] && [ "$_method" = imap ] && echo ", and logins by the full address find them"); --db-accounts rename names them by it$([ "$_by" = short ] && echo ", and has logins go by it")"
         fi
         if [ "$_accounts" = rename ]; then
-            say "  accounts: naming $_can of them by their full address$([ "$_nc" -gt 0 ] && echo "; $_nc can not be, and keep their names")"
+            say "  accounts: naming $_can of them by their full address$([ "$_nc" -gt 0 ] && echo "; $_nc cannot be, and keep their names")"
             if [ "$mode" = none ] && [ $((_nd + _nc)) -gt 0 ]; then
                 printf '%s\n' "$_differ" "$_cannot" | sed -n 's/^./    &/p' | head -n 20 >&2
                 [ $((_nd + _nc)) -le 20 ] || say "    ... and $((_nd + _nc - 20)) more"
@@ -5494,7 +5494,7 @@ With the part before the @ (0), every one of them logs in, by typing the full ad
         else
             case "$(db_ask "The names of the accounts" "$_text" short \
                     short "Use the part before the @, as the accounts are named" \
-                    full "Keep the full address: those accounts can not log in" \
+                    full "Keep the full address: those accounts cannot log in" \
                     stop "Stop here; nothing is started")" in
                 short)
                     put MAIA_ADDRESS_REWRITING_TYPE 0
@@ -5507,7 +5507,7 @@ With the part before the @ (0), every one of them logs in, by typing the full ad
     fi
 
     # --- the largest message: the mail server's against maiad's
-    # maiad takes none larger than Maia's Message size limit
+    # maiad takes none larger than "Mail size limit" in System Configuration
     # (maia_config.size_limit), and with MySQL or MariaDB none larger than
     # the server's max_allowed_packet either: it keeps a quarantined message
     # in one row. The mail server here should take what maiad does.
@@ -5527,13 +5527,13 @@ With the part before the @ (0), every one of them logs in, by typing the full ad
             say "  largest message: maiad takes $(size_text "$_limit") (System Configuration), and so does the mail server now (MAIA_MESSAGE_SIZE_LIMIT=$_want)"
         else
             if [ "$_mx" -gt "$_limit" ]; then
-                _then="The mail server takes messages that maiad then treats as oversized: bounced, or passed on unscanned, as Oversize policy in System Configuration says."
+                _then="The mail server takes messages that maiad then treats as oversized: bounced, or passed on unscanned, as \"Oversized items should be...\" in System Configuration says."
             else
                 _then="The mail server refuses messages maiad would take."
             fi
-            _text="The mail server here takes messages of up to $(size_text "$_mx") (MAIA_MESSAGE_SIZE_LIMIT=$(get MAIA_MESSAGE_SIZE_LIMIT)); maiad, as this database has it, up to $(size_text "$_limit") (Message size limit, in System Configuration). $_then
+            _text="The mail server here takes messages of up to $(size_text "$_mx") (MAIA_MESSAGE_SIZE_LIMIT=$(get MAIA_MESSAGE_SIZE_LIMIT)); maiad, as this database has it, up to $(size_text "$_limit") (\"Mail size limit\" in System Configuration). $_then
 
-Either is changed later: MAIA_MESSAGE_SIZE_LIMIT in .env, or the Message size limit in the web interface."
+Either is changed later: MAIA_MESSAGE_SIZE_LIMIT in .env, or \"Mail size limit\" in the web interface."
             if [ "$mode" = none ]; then
                 say "  largest message: the mail server $(size_text "$_mx"), maiad $(size_text "$_limit"); MAIA_MESSAGE_SIZE_LIMIT=$_want makes them agree"
             elif [ "$(db_ask "The largest message" "$_text" match \
@@ -6103,12 +6103,6 @@ fi
         printf '%s\n' "$db_packet_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
         _n=$((_n + 1))
     fi
-    if here mx; then
-        echo "  $_n. For STARTTLS on incoming mail, copy fullchain.pem and privkey.pem into"
-        echo "     $maia_dir/tls"
-        echo "     and restart maia-mx. Without them mail arrives unencrypted."
-        _n=$((_n + 1))
-    fi
     if [ -n "$url_path_note" ]; then
         echo "  $_n. Check the web interface's path:"
         printf '%s\n' "$url_path_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
@@ -6190,6 +6184,13 @@ fi
         echo "     use IPv6) for this host's public address, if it has none yet."
         echo "     Then point your domain's MX record at it, if it isn't already."
         _n=$((_n + 1))
+        if [ ! -s "$maia_dir/tls/fullchain.pem" ]; then
+            echo "  $_n. Optional: for STARTTLS on incoming mail, copy fullchain.pem and"
+            echo "     privkey.pem for that name into"
+            echo "     $maia_dir/tls"
+            echo "     and restart maia-mx. Mail arrives without them too, unencrypted."
+            _n=$((_n + 1))
+        fi
     fi
     if here scan && ! here mx; then
         echo "  $_n. On the hosts that run the mail server, give this host's address as"

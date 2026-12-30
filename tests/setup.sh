@@ -1215,7 +1215,7 @@ $(grep 'Left out of' "$host/out")"
     if DB_REPORT=$work/report-names.txt dbsetup db-accounts-rename --yes --up --database-in-use "${imap[@]}" MAIA_ADDRESS_REWRITING_TYPE=0 --db-accounts rename \
             && [ "$(value "$host/opt/.env" MAIA_ADDRESS_REWRITING_TYPE)" = 4 ] && ! grep -q '^MAIA_INTERNAL_LOGIN=' "$host/opt/.env" \
             && [ "$(calls)" = "docker compose build|docker compose run --rm --no-deps -T maia-cron maia-db-check --report|docker compose stop maia-web|$rename_call|docker compose up -d" ] \
-            && grep -q 'naming 59 of them by their full address; 2 can not be' "$host/out" && grep -q 'bob: robert.jones@example.com' "$host/out" \
+            && grep -q 'naming 59 of them by their full address; 2 cannot be' "$host/out" && grep -q 'bob: robert.jones@example.com' "$host/out" \
             && grep -q '59 accounts are named by their full address now' "$host/out"; then
         ok "--db-accounts rename: the web interface stops, the accounts are renamed, the login name becomes the full address, and the containers start"
     else

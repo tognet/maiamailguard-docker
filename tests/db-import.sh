@@ -114,7 +114,7 @@ sums() { tool new sh -c 'MYSQL_PWD=$MAIA_DB_PASSWORD mariadb-dump --skip-ssl-ver
 before=$(sums)
 status=0
 tool new maia-db-import --copy --replace --dump /work/half.gz </dev/null >"$work/copy" 2>&1 || status=$?
-if [ "$status" = 1 ] && grep -q -e 'is not a complete dump' -e 'can not be read' "$work/copy" && [ "$(sums)" = "$before" ]; then ok "half a dump is refused"; else fail "half a dump: status $status"; cat "$work/copy"; fi
+if [ "$status" = 1 ] && grep -q -e 'is not a complete dump' -e 'cannot be read' "$work/copy" && [ "$(sums)" = "$before" ]; then ok "half a dump is refused"; else fail "half a dump: status $status"; cat "$work/copy"; fi
 status=0
 source_of mysql wrong | tool new maia-db-import --copy --replace >"$work/copy" 2>&1 || status=$?
 if [ "$status" = 3 ] && grep -q 'does not answer' "$work/copy" && ! grep -q wrong "$work/copy"; then ok "a server that lets nobody in: status 3, and the password is not shown"; else fail "a wrong password: status $status"; cat "$work/copy"; fi
