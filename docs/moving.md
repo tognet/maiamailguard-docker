@@ -21,7 +21,7 @@ scp 'root@old-host:maia-export-*.tar.gz' .
 ```
 
 It is written for the shells and tools that hosts of about 2008 and later
-have, and tested on Debian 5, 6 and 7. It looks at what runs, what starts at
+have, and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It looks at what runs, what starts at
 boot, Postfix's settings, the web server's and the crontabs, says which parts
 of Maia this host seems to have, with the reason for each, and asks whether
 that is right. Then it packs what belongs to them:
@@ -29,14 +29,20 @@ that is right. Then it packs what belongs to them:
 | Part | What goes into the file |
 | --- | --- |
 | `scan`, the filter | `maiad.conf` (in Maia 1.0, `amavisd.conf`), SpamAssassin's folder |
-| `mx`, the mail server | Postfix's `main.cf` and `master.cf`, what `postconf -n` says, and the maps and lists they name |
+| `mx`, the mail server | Postfix's `main.cf` and `master.cf`, what `postconf -n` says, and the maps and lists they name. Where Postfix asks MySQL or PostgreSQL for its domains and routes, a list of them |
 | `web`, the web interface | `config.php` |
 | `cron`, the maintenance scripts | `maia.conf`, the mail templates, SpamAssassin's folder, and the lines of crontabs that run Maia's scripts, those switched off included |
 | `database` | How the database server is reached, its version and size; a dump, if you ask for one |
 
+For that list, `maia-export` puts the query of `relay_domains`,
+`transport_maps` and the like to that database once, for all domains, with the
+account Postfix has for it. It only reads. Other maps that are kept in a
+database, such as those of aliases, are not listed: they hold people's
+addresses.
+
 With it goes the key of mail stored encrypted, if there is one. Passwords
-for other mail servers (`smtp_sasl_password_maps`) and TLS keys are left out,
-and named. The file holds the database's password, so it is written for root
+for other mail servers (`smtp_sasl_password_maps`), those of Postfix's
+databases and TLS keys are left out, and named. The file holds the database's password, so it is written for root
 only: keep it that way, and delete it once the new host is set up.
 
 - `--show` says what it finds and writes nothing. `--yes` goes by what it
@@ -120,7 +126,8 @@ From a file of `maia-export`'s, more comes along:
   mail server.
 - **Domains and routes.** `maia-mx` reads the domains it takes mail for, and
   each one's route, from Maia's database, where the old Postfix had
-  `relay_domains` and `transport_maps`. `maia-setup` compares the two when it
+  `relay_domains` and `transport_maps`, in files or in a database of their
+  own. `maia-setup` compares the two when it
   starts Maia (`maia-db-check --domains`), and offers to add the domains Maia
   lacks and the routes that are missing or cannot be used. A route that works
   is never changed. A database in use is compared before the start, and with

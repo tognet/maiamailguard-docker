@@ -4353,6 +4353,21 @@ if [ "$want_print" = 1 ]; then
             printf '\n# --- For %s ---\n' "$(get MAIA_DIR)/$_p/$_file"
             cat "$import_out/$_p"
         done
+        # What becomes of these is found out when they are brought over; that
+        # they are there can be said now.
+        _dir=$import_dir
+        [ -z "$import_sa" ] || eval "_dir=\$id_$import_sa"
+        if [ -d "$_dir/spamassassin" ] && { here scan || here cron; }; then
+            _count=$(find "$_dir/spamassassin" -type f | wc -l)
+            echo "SpamAssassin's files: $((_count)) of them. When maia-setup starts Maia, maia-sa-clean makes them ready for this version, and says what it leaves out." >"$import_out/also"
+        fi
+        _dir=$import_dir
+        [ -z "$import_templates" ] || eval "_dir=\$id_$import_templates"
+        [ ! -d "$_dir/templates" ] || _dir=$_dir/templates
+        _count=$(find "$_dir" -name '*.tpl' -type f 2>/dev/null | wc -l)
+        if [ "$_count" -gt 0 ] && { here web || here cron; }; then
+            echo "Mail templates: $((_count)) of them. The ones that the site changed are taken over." >>"$import_out/also"
+        fi
         import_final
         LC_ALL=C awk -f "$self_dir/setup/import.awk" -v mode=report -v out="$import_out" -v from="$import_label" >&2
     fi

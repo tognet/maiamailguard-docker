@@ -121,6 +121,70 @@ checks() {
         fail "maia-export on a host without Maia:"; cat "$work/said"
     fi
 
+    note "[${shell[*]}] a Postfix that asks a database for its domains"
+    rm -rf "$work/freebsd-sqlmx" "$work/client"
+    sh "$root/tests/old-host.sh" "$work/freebsd-sqlmx" freebsd-sqlmx
+    mkdir "$work/client"
+    cat >"$work/client/psql" <<X
+#!/bin/sh
+# (a stand-in for one of 8.3: what it was asked, and with which password)
+case " \$* " in *" --help "*) echo "  -W  force password prompt"; exit 0 ;; *" -w "*) echo "psql: invalid option -- w" >&2; exit 1 ;; esac
+{ echo "args: \$*"; echo "password: \$PGPASSWORD"; sed 's/^/sql: /'; } >>"$work/client/log"
+[ ! -e "$work/client/away" ] || { echo "psql: could not connect to server: Connection refused" >&2; exit 2; }
+if grep -q 'SELECT domain, transport' "$work/client/log"; then printf 'example.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525\nplain.example\t\n'
+else printf 'example.net\t1\nexample.com\t1\nplain.example\t1\n'; fi
+X
+    chmod 755 "$work/client/psql"
+    if PATH=$work/client:$PATH MAIA_EXPORT_ASK=1 export_from freebsd-sqlmx mx5.example.net --yes && unpack mx5.example.net \
+            && [ "$(cat "$unpacked/postfix/files/usr/local/etc/postfix/routes.cf.list")" = $'example.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525' ] \
+            && [ "$(grep -c . "$unpacked/postfix/files/usr/local/etc/postfix/relaydomains.cf.list")" = 3 ] \
+            && [ ! -e "$unpacked/postfix/files/usr/local/etc/postfix/aliases.cf.list" ]; then
+        ok "the domains and routes that Postfix asks a database for are listed, and not the addresses of people"
+    else
+        fail "the lists from the database:"; cat "$work/said" "$work/client/log"; find "$unpacked/postfix"
+    fi
+    if grep -q '^args: -h db5.example.net -p 5433 -U postfix -d postfix ' "$work/client/log" && grep -q '^password: swordfish 2$' "$work/client/log" \
+            && grep -q '^sql: SELECT domain, transport FROM transport WHERE domain IS NOT NULL AND active;$' "$work/client/log" && grep -q '^sql: BEGIN READ ONLY;$' "$work/client/log" \
+            && ! grep -q '^args:.*swordfish' "$work/client/log" && ! grep -r -q swordfish "$unpacked" && ! said swordfish; then
+        ok "with Postfix's own account, only reading, and its password is in no command line, no message and no file"
+    else
+        fail "how the database was asked:"; cat "$work/client/log"
+    fi
+    if grep -q "^left	/usr/local/etc/postfix/canonical	canonical_maps: only its table is there" "$unpacked/manifest" && ! grep -q 'no-such.sock\|body_checks:' "$unpacked/manifest"; then
+        ok "a map of which only the table is there is named; a socket is not taken for one"
+    else
+        fail "what was not packed:"; grep '^left' "$unpacked/manifest"
+    fi
+    new_host sql
+    if import sql --import "$files"/maia-export-mx5* COMPOSE_PROFILES=mx,scan,web,cron MAIA_BASE_URL=https://maia.example.com/ \
+            && grep -q '^MAIA_DELIVER_HOST=mail.example.net$' "$work/sql/opt/.env" && grep -q '    example.com  *smtp:\[10.0.0.20\]:2525' "$work/sql/out" \
+            && grep -q '    plain.example  *(by its MX record)' "$work/sql/out" && grep -q 'Those lists were in a database' "$work/sql/out" \
+            && [ "$(cut -f 1 "$work/sql/opt/import/domains" | tr '\n' ' ')" = "example.net example.com plain.example " ]; then
+        ok "--import takes them as it does those from files"
+    else
+        fail "--import of domains from a database:"; grep '^MAIA_DEL' "$work/sql/opt/.env"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sql/out"
+    fi
+    if flat=$(tr '\n' ' ' <"$work/sql/out" | tr -s ' ') && grep -q 'Its filter was on another host, filter.example.net:10024' <<<"$flat" \
+            && grep -q 'virtual_alias_maps asks a database (pgsql:/usr/local/etc/postfix/aliases.cf): not taken' <<<"$flat" \
+            && grep -q 'canonical_maps = hash:/usr/local/etc/postfix/canonical: not taken; only its table is there' <<<"$flat" \
+            && ! grep -q 'body_checks' <<<"$flat" && ! grep -q '/virtual:' <<<"$flat" && ! grep -q 'body_checks\|virtual_alias' "$work/sql/opt/mx/main.local.cf.imported" \
+            && grep -q '^#header_checks = regexp:' "$work/sql/opt/mx/main.local.cf.imported"; then
+        ok "a filter on another host is named, an empty map is not, and what was not taken has its reason"
+    else
+        fail "the list on this Postfix:"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sql/out"; cat "$work/sql/opt/mx/main.local.cf.imported"
+    fi
+    touch "$work/client/away"
+    new_host sqlaway
+    if PATH=$work/client:$PATH MAIA_EXPORT_ASK=1 export_from freebsd-sqlmx mx6.example.net --yes && unpack mx6.example.net \
+            && said "transport_maps: its domains could not be listed. db5.example.net:5433 did not answer it: psql: could not connect" \
+            && import sqlaway --import "$files"/maia-export-mx6* COMPOSE_PROFILES=mx,scan,web,cron MAIA_BASE_URL=https://maia.example.com/ \
+            && tr '\n' ' ' <"$work/sqlaway/out" | tr -s ' ' | grep -q 'relay_domains asks a database (pgsql:/usr/local/etc/postfix/relaydomains.cf): its domains could not be listed. db5.example.net:5433 did not answer it: .* Look them up there'; then
+        ok "a database that does not answer is said, by both"
+    else
+        fail "a database that is away:"; cat "$work/said"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sqlaway/out"
+    fi
+    rm -f "$files"/maia-export-mx5* "$files"/maia-export-mx6*
+
     note "[${shell[*]}] maia-export: what is asked and named"
     if printf '\n' | export_from freebsd-mxscan mx3.example.net && unpack mx3.example.net && parts_are scan,mx && said "Is that right?"; then
         ok "Enter confirms what was found"
@@ -517,7 +581,7 @@ fi
 missing=""
 for text in 'dnsbl.njabl.org: left out. It is closed' 'sbl-xbl.spamhaus.org is part of' 'Whole branches of names (.branch.example.org)' 'single addresses (boss@example.org)' \
         'mynetworks: 10.0.0.0/24 could send' 'Logins for sending mail (submission)' 'greylisting, by its name or port' 'copy /etc/ssl/mx.pem and /etc/ssl/mx.key' \
-        'relay_domains = mysql:/etc/postfix/domains.cf' 'always_bcc, check_client_access' '+    default_destination_concurrency_limit = 10' '... and 7 more'; do
+        'relay_domains asks a database (mysql:/etc/postfix/domains.cf): its domains are not in the export' 'always_bcc, check_client_access' '+    default_destination_concurrency_limit = 10' '... and 7 more'; do
     tr '\n' ' ' <"$first/text" | tr -s ' ' | grep -q -F -- "$(printf '%s' "$text" | tr -s ' ')" || missing="$missing|$text"
 done
 if [ -z "$missing" ]; then ok "the list says what became of the rest"; else fail "the list lacks: $missing"; cat "$first/text"; fi

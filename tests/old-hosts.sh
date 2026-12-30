@@ -144,6 +144,10 @@ CREATE DATABASE maia;
 GRANT ALL ON maia.* TO 'amavis'@'localhost' IDENTIFIED BY 'it\'s "old"';
 SET PASSWORD FOR 'amavis'@'localhost' = OLD_PASSWORD('it\'s "old"');
 SET GLOBAL max_allowed_packet = 16777216;
+CREATE DATABASE postfix;
+CREATE TABLE postfix.transport (domain varchar(80) PRIMARY KEY, transport varchar(80), active int);
+INSERT INTO postfix.transport VALUES ('example.org', 'smtp:[10.0.0.9]', 1), ('Example.com', 'smtp:[10.0.0.20]:2525', 1), ('off.example', 'x', 0), ('plain.example', NULL, 1);
+GRANT SELECT ON postfix.* TO 'postfix'@'localhost' IDENTIFIED BY 'sword "fish\' 2';
 SQL
 perl /repo/tests/old-database.pl mysql 1.0.2a | mysql -uroot --max_allowed_packet=16777216 maia || { fail "MySQL's tables"; exit 1; }
 conf=/etc/postgresql/$pgv/main
@@ -153,6 +157,12 @@ n=0; until su postgres -c "psql -c 'SELECT 1'" >/dev/null 2>&1 || [ $n -ge 60 ];
 cat >/tmp/pg.sql <<'SQL'
 CREATE USER amavis PASSWORD 'it''s "old"';
 CREATE DATABASE maia OWNER amavis ENCODING 'UTF8' TEMPLATE template0;
+CREATE USER postfix PASSWORD 'sword "fish'' 2';
+CREATE DATABASE postfix TEMPLATE template0;
+\c postfix
+CREATE TABLE transport (domain varchar(80) PRIMARY KEY, transport varchar(80), active boolean);
+INSERT INTO transport VALUES ('example.org', 'smtp:[10.0.0.9]', true), ('Example.com', 'smtp:[10.0.0.20]:2525', true), ('off.example', 'x', false), ('plain.example', NULL, true);
+GRANT SELECT ON transport TO postfix;
 SQL
 chmod 644 /tmp/pg.sql
 su postgres -c "psql -q -f /tmp/pg.sql" || { cat /tmp/pg.log; fail "PostgreSQL"; exit 1; }
@@ -173,6 +183,11 @@ for db in mysql pgsql; do
         sed -i 's/DBI:mysql:maia:localhost/DBI:Pg:dbname=maia;host=localhost/' /etc/maia.conf /etc/amavisd.conf
         sed -i 's,mysql://,pgsql://,' /var/www/maia/config.php
     fi
+    # Postfix asks that server for domains and routes, too (one map in the form
+    # that Postfix had before 2.2)
+    printf 'hosts = localhost\nuser = postfix\npassword = sword "fish'"'"' 2\ndbname = postfix\nquery = SELECT transport FROM transport WHERE lower(domain) = lower('"'%%s'"')\n  AND active LIMIT 1\n' >/etc/postfix/routes.cf
+    printf 'hosts = localhost\nuser = postfix\npassword = sword "fish'"'"' 2\ndbname = postfix\ntable = transport\nselect_field = domain\nwhere_field = domain\nadditional_conditions = AND active\n' >/etc/postfix/domains.cf
+    postconf -e "transport_maps = $db:/etc/postfix/routes.cf, hash:/etc/postfix/transport" "relay_domains = example.org, proxy:$db:/etc/postfix/domains.cf"
     find / -xdev -type f -not -path '/proc/*' -not -path '/var/lib/*' -not -path '/var/log/*' -not -path '/var/spool/postfix/*' -not -path '/tmp/*' \
         -not -path '/files/*' -not -path '/var/run/*' -not -path '/sys/*' | sort | xargs cksum >/tmp/before 2>/dev/null
     if ( cd /files/$db && sh /repo/maia-export --yes --dump ) >/tmp/said 2>&1 && file=$(ls /files/$db/maia-export-mail.example.org-*.tar.gz); then
@@ -190,6 +205,12 @@ for db in mysql pgsql; do
         ok "all five parts are found, with their files"
     else
         fail "the parts:"; cat /tmp/said; cat $in/manifest
+    fi
+    if [ "$(sort $in/postfix/files/etc/postfix/routes.cf.list | tr '\t\n' ' |')" = 'Example.com smtp:[10.0.0.20]:2525|example.org smtp:[10.0.0.9]|' ] \
+            && [ "$(cut -f 1 $in/postfix/files/etc/postfix/domains.cf.list | sort | tr '\n' ' ')" = 'Example.com example.org plain.example ' ] && ! grep -r 'sword "fish' $in /tmp/said >/dev/null; then
+        ok "the domains and routes that Postfix asks $db for are listed, without its password"
+    else
+        fail "the lists from Postfix's database:"; cat /tmp/said; cat $in/postfix/files/etc/postfix/*.list
     fi
     if [ "$(value type database)" = $db ] && [ "$(value schema database)" = 9 ] && [ "$(value mails database)" = 3 ] && [ -n "$(value version database)" ] \
             && [ -n "$(value size_mb database)" ] && [ -n "$(value listens database)" ]; then
