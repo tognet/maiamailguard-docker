@@ -14,7 +14,7 @@
 #      something else
 #   7  it stops cleanly
 #   8  through Docker Compose, with compose.freebsd.yaml: healthy, and
-#      "podman compose exec maia-database mariadb" works as the README says
+#      "podman compose exec maia-database mariadb" works as the documentation says
 #
 # ok or FAIL for each check; the exit status is the number of FAILs.
 set -u
@@ -262,7 +262,7 @@ echo "     restart policy: $(podman inspect -f '{{.HostConfig.RestartPolicy.Name
     && ok "restart: always, from compose.freebsd.yaml" || fail "the restart policy is not always"
 got=$(cd "$work/compose" && timeout -k 5 60 podman compose exec -T maia-database mariadb --batch --skip-column-names \
     -e 'SELECT COUNT(*) FROM maia.maia_config' 2>/dev/null | sed "s/$(printf '\033')\\[[0-9;]*m//g" | tail -n 1)
-[ "$got" = 1 ] && ok "podman compose exec maia-database mariadb works, as the README says" \
+[ "$got" = 1 ] && ok "podman compose exec maia-database mariadb works, as the documentation says" \
     || fail "compose exec mariadb: '$got'"
 (cd "$work/compose" && timeout -k 10 120 podman compose down -v) >/dev/null 2>&1
 

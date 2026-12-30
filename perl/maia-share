@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # maia-share: the settings and files the hosts of one Maia share, kept in its
-# database, encrypted (README, "Adding a host").
+# database, encrypted (docs/several-hosts.md, "Adding a host").
 #
 # One host shares them: the one that runs maia-cron. maia-setup --share
 # switches it on there, with a passphrase it keeps in

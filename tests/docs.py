@@ -3,14 +3,14 @@
 
 Compares the documentation with the code, so that they stay in step:
 
-  - links within and between README.md, ARCHITECTURE.md and the others lead
+  - links within and between README.md, ARCHITECTURE.md, docs/ and the others lead
     somewhere, and so do the sections that messages and comments point to
-    ("Message size" in the README);
+    ("Message size" in docs/mail.md), on the page they name;
   - every setting named in the documentation is read by something, and every
     one that Docker Compose or an image reads is documented, or is in INTERNAL;
   - every option of maia-setup and maia-export is in their help, and every one
     that the documentation gives them is known to them;
-  - every section of the README's part 3 is in the list at its start;
+  - every page is in the README's list of pages;
   - every file and program of this repository that is named is there.
 
 Needs only Python 3 and Git.
@@ -98,16 +98,31 @@ for page in pages:
             wrong.append(f"{page}: {target}")
 report("links lead somewhere", wrong)
 
-known = {re.sub(r"\s+", " ", h.replace("`", "")).lower() for page in pages for h in headings[page]}
+def plain(heading):
+    return re.sub(r"\s+", " ", heading.replace("`", "").replace("\\", "")).strip().rstrip(".,").lower()
+
+
+# "SECTION" in PAGE, and PAGE, "SECTION". Either can go over two lines, with a
+# comment's mark between, so a look around each page's name has to do.
+known = {page: {plain(h) for h in headings[page]} for page in pages}
 wrong = []
 for name, content in text.items():
-    # A name can go over two lines, with a comment's mark between.
+    if name in ("tests/docs.py", "tests/env-comments.txt"):
+        continue
+    # (Comments that maia-setup wrote into .env in earlier versions, as they were.)
+    content = re.sub(r"(?s)\nown_comments\(\) \{.*?\n\}", "", content)
     flat = re.sub(r"\n[ \t]*(?:#|//|;|\*|echo \")?[ \t]*", " ", content).replace('\\"', '"')
-    for one, two in re.findall(r'"([A-Z][^"]{3,70})"\s*(?:in|of) (?:the )?(?:README|ARCHITECTURE)|(?:README|ARCHITECTURE)(?:\.md)?(?:\'s|,|:| \()?\s*(?:under )?\(?"([A-Z][^"]{3,70})"', flat):
-        section = re.sub(r"\s+", " ", one or two).rstrip(".,")
-        if section.lower() not in known:
-            wrong.append(f'{name}: "{section}"')
-report("sections that messages and comments name are there", wrong)
+    for found in re.finditer(r"(?<![\w/.-])(?<!\]\()(README|ARCHITECTURE|(?:docs|tests|examples)/[a-zA-Z-]+)(\.md)?(?![\w/])", flat):
+        page = found.group(1) + ".md"
+        if found.group(1) not in ("README", "ARCHITECTURE") and not found.group(2):
+            continue
+        before, after = flat[max(0, found.start() - 120):found.start()], flat[found.end():found.end() + 120]
+        section = re.search(r'"([^"]{3,90})" (?:in|of) (?:the )?$', before) or re.match(r"""(?:'s|,|:)? \(?"([^"]{3,90})\"""", after)
+        if page not in known:
+            wrong.append(f"{name}: {page} is not there")
+        elif section and plain(section.group(1)) not in known[page]:
+            wrong.append(f'{name}: "{section.group(1)}" in {page}')
+report("pages and sections that messages and comments name are there", wrong)
 
 # --- settings ------------------------------------------------------------------
 setting = re.compile(r"\bMAIA_[A-Z0-9_]*[A-Z0-9]\b")
@@ -126,11 +141,9 @@ report("settings that something reads are documented",
         if s not in named and s not in INTERNAL and s not in PLANNED and not s.startswith(("MAIA_SETUP_", "MAIA_OLD_DB_"))])
 report("the lists of settings in this file are not out of date",
        [s for s in INTERNAL + PLANNED if s not in read or s in named] + [s for s in ELSEWHERE if s not in named])
-part4 = text["README.md"].split("## 4. Reference", 1)[1].split("### Tests", 1)[0] \
-    + re.search(r"(?s)### Outgoing mail\n.*?\n###? ", text["README.md"]).group(0) \
-    + re.search(r"(?s)### Building\n.*?\n####? ", text["README.md"]).group(0)
-report("settings in .env.example are in the README's reference",
-       [s for s in set(setting.findall(text[".env.example"])) if s not in part4])
+everywhere = "".join(text[p] for p in ("docs/settings.md", "docs/building.md", "docs/mail.md"))
+report("settings in .env.example are in docs/settings.md, docs/building.md or docs/mail.md",
+       [s for s in set(setting.findall(text[".env.example"])) if s not in everywhere])
 
 # --- options -------------------------------------------------------------------
 for program, manual in (("maia-setup", text["setup/help.txt"]), ("maia-export", text["maia-export"].split("\n\n", 1)[0])):
@@ -147,18 +160,17 @@ for program, manual in (("maia-setup", text["setup/help.txt"]), ("maia-export", 
            [o for o in given if o not in labels and o not in ("--help",) and program == "maia-setup"
             or program == "maia-export" and o not in labels and o != "--help"])
 
-# --- the README's part 3 -------------------------------------------------------
-part3 = without_code("README.md").split("## 3. Customizing", 1)[1].split("## 4. Reference", 1)[0]
-listed = set(re.findall(r"\]\(#([^)]+)\)", part3.split("### ", 1)[0]))
-report("part 3 of the README lists its sections",
-       [h for h in re.findall(r"(?m)^### (.*)$", part3) if anchor(h) not in listed])
+# --- the README's list of pages ------------------------------------------------
+listed = re.findall(r"\]\(([^)#\s]+\.md)\)", text["README.md"].split("## 3. All pages", 1)[1])
+report("the README lists every page", [p for p in pages if p != "README.md" and p not in listed])
 
 # --- files and programs --------------------------------------------------------
 wrong = []
 folders = {f.split("/")[0] for f in files if "/" in f} - {"scan", "web", "cron", "mx", "common"}
 for page in pages:
     for path in re.findall(r"`((?:%s)/[A-Za-z0-9_./-]+)`" % "|".join(sorted(folders)), text[page]):
-        if not os.path.exists(path):
+        # (docs/*.txt are Maia's own.)
+        if not os.path.exists(path) and not re.match(r"docs/.*\.txt$", path):
             wrong.append(f"{page}: {path}")
 report("files that are named are there", wrong)
 

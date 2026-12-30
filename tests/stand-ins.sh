@@ -110,7 +110,7 @@ case "$*" in
         [ "${SA_CLEAN:-0}" != fails ] || { echo "maia-sa-clean: it broke (stand-in)"; exit 1; }
         for a in "$@"; do case "$a" in *:/old) old=${a%:/old} ;; esac; done
         mkdir -p "$old/cleaned" && cp "$old"/*.cf "$old/cleaned/"
-        printf '%s\n' "maia-sa-clean (stand-in)" "" "For .env, from lines left out (see the README):" "  MAIA_BAYES_USER=vscan   (from local.cf)" "" "The rest" >"$old/cleaned/REPORT.txt"
+        printf '%s\n' "maia-sa-clean (stand-in)" "" "For .env, from lines left out (see docs/settings.md):" "  MAIA_BAYES_USER=vscan   (from local.cf)" "" "The rest" >"$old/cleaned/REPORT.txt"
         exit "${SA_CLEAN:-0}" ;;
     "compose run "*"maia-db-init") exit "${DB_INIT_STATUS:-0}" ;;
     "run "*"--entrypoint maia-share "*" fetch "*)

@@ -152,9 +152,9 @@ for _f in "$env_file".*; do
         ck_warn "other accounts on this host can read an old copy of it, $_f" "chmod 600 $_f, or delete it"
     fi
 done
-# The settings that something here reads: the README describes them all, and
+# The settings that something here reads: docs/settings.md describes them all, and
 # the Compose files and scripts name them.
-( cd "$self_dir" && for _f in .env.example README.md ARCHITECTURE.md compose*.yaml Dockerfile Containerfile.freebsd maia-setup common cron database mx perl scan web freebsd; do
+( cd "$self_dir" && for _f in .env.example README.md ARCHITECTURE.md docs compose*.yaml Dockerfile Containerfile.freebsd maia-setup common cron database mx perl scan web freebsd; do
     [ -e "$_f" ] && echo "$_f"
 done | xargs grep -r -h -o -E '\bMAIA_[A-Z0-9_]+' 2>/dev/null ) | sort -u >"$ck_tmp/known"
 sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:].*/\2/p' "$env_file" >"$ck_tmp/names"
@@ -177,7 +177,7 @@ if [ -s "$ck_tmp/known" ]; then
     done 3<"$ck_tmp/names"
 fi
 if [ -n "$_odd" ]; then
-    ck_warn "it has settings that nothing here reads:$_odd" "see how they are spelled (the README's \"Settings by container\"), or take them out"
+    ck_warn "it has settings that nothing here reads:$_odd" "see how they are spelled (docs/settings.md, \"Settings by container\"), or take them out"
 fi
 _twice=$(sort "$ck_tmp/names" | uniq -d | tr '\n' ' ')
 if [ -n "$_twice" ]; then

@@ -475,7 +475,7 @@ sub check_lines {
         $line->('bad', "the database ($r->{version}, $db->{user}\@$db->{host}/$db->{name}) "
             . ($r->{tables} eq 'none' ? "has none of Maia's tables" : "lacks some of Maia's tables: @$missing"));
         $line->('do', $r->{tables} eq 'none' ? 'docker compose run --rm maia-cron maia-db-init sets up an empty database; or .env names another database than the one in use'
-                                             : 'an earlier setup stopped half-way, or it is of a much older Maia; restore a backup of it, or see "A database of an older Maia" in the README');
+                                             : 'an earlier setup stopped half-way, or it is of a much older Maia; restore a backup of it, or see "A database of an older Maia" in docs/moving.md');
         return;
     }
     $line->('ok', "it answers: $r->{version}, $db->{user}\@$db->{host}/$db->{name}, " . int($r->{bytes} / 1048576 + 0.5) . ' MB');
@@ -483,7 +483,7 @@ sub check_lines {
         $line->('ok', "its layout is this version's");
     } elsif ($r->{layout} eq 'upgrade') {
         $line->('warn', 'its layout is an older one: mail with raw 8-bit text can be garbled, and mail stored encrypted not read');
-        $line->('do', './maia-setup offers the upgrade, after a backup ("A database of an older Maia" in the README)');
+        $line->('do', './maia-setup offers the upgrade, after a backup ("A database of an older Maia" in docs/moving.md)');
     } else {
         $line->('warn', 'its layout ' . ($r->{layout} eq 'blocked' ? 'is an older one, and something is in the way of upgrading it: ' : 'could not be checked: ')
             . (@$layout_lines ? $layout_lines->[-1] : 'no answer'));

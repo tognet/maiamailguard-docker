@@ -1,6 +1,6 @@
 # Settings and files shared with other hosts, on top of compose.yaml, on the
 # host that runs maia-cron: maia-setup --share adds it to COMPOSE_FILE when it
-# switches sharing on (README, "Adding a host").
+# switches sharing on (docs/several-hosts.md, "Adding a host").
 #
 # maia-cron publishes, encrypted, in Maia's database, what the other hosts
 # share: .env's settings, apart from the database's and those of one host,

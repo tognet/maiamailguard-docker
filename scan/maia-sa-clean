@@ -209,7 +209,7 @@ for my $name (@names) {
             next;
         }
         note_file($name, "copied as it is: a copy of KAM's rules, which go stale. Turn on KAM's update channel instead"
-                       . " (channel.d/KAM_channel.conf.example; README, \"Update channels: KAM and others\"), then take this out");
+                       . " (channel.d/KAM_channel.conf.example; docs/spamassassin.md, \"Update channels: KAM and others\"), then take this out");
         push @order, $name;
         $files{$name} = undef;
         next;
@@ -324,7 +324,7 @@ for my $name (@order) {
             my $setting = $option =~ /^bayes/ ? 'MAIA_BAYES_USER' : 'MAIA_TXREP_USER';
             env_line("$setting=$value", "from $name: $option") if $value ne 'maia' && $value =~ /^[A-Za-z0-9._\@-]+\z/;
             change($name, $i + 1, "left out: $line -- $setting in .env names it"
-                . ($value ne 'maia' ? " ($setting=$value; see \"Moving an existing Maia in\" in the README)" : ''));
+                . ($value ne 'maia' ? " ($setting=$value; see \"Moving an existing Maia in\" in docs/moving.md)" : ''));
         } elsif ($kind eq 'dns') {
             (my $resolver = $value) =~ s/^\[(.*)\](?::\d+)?\z/$1/;
             $resolver =~ s/:53\z// if $resolver !~ /:.*:/;
@@ -490,7 +490,7 @@ for my $round (1 .. 4) {
                 next;
             }
             my $hint = '';
-            $hint = "; the filter has no DCC: with a filter built with DCC (README, \"DCC\"), put the line back"
+            $hint = "; the filter has no DCC: with a filter built with DCC (docs/building.md, \"DCC\"), put the line back"
                 if $rule =~ /^DCC_/ && !grep { /::DCC\z/ } keys %stock_plugins;
             change($name, $i + 1, "left out: $line -- there is no rule $rule, in SpamAssassin's rules or yours$hint");
             $lines->[$i] = undef;
@@ -519,7 +519,7 @@ my %plugin_renamed = ('Mail::SpamAssassin::Plugin::WhiteListSubject' => 'Mail::S
 my @plugins_gone = grep { !$stock_plugins{$_} && !$stock_plugins{ $plugin_renamed{$_} // '' } } sort keys %old_plugins;
 my %plugin_why = (
     'Mail::SpamAssassin::Plugin::AWL'           => 'sender reputation is TxRep here, in the database',
-    'Mail::SpamAssassin::Plugin::DCC'           => 'a filter built with DCC loads it (README, "DCC")',
+    'Mail::SpamAssassin::Plugin::DCC'           => 'a filter built with DCC loads it (docs/building.md, "DCC")',
     'Mail::SpamAssassin::Plugin::RelayCountry'  => 'it needs a GeoIP database',
     'Mail::SpamAssassin::Plugin::TextCat'       => 'ok_languages needs it',
 );
@@ -555,7 +555,7 @@ if (defined $bayes_env) {
     @env = grep { !/^MAIA_TXREP_USER=\Q$value\E\s/ } @env;
 }
 if (@env) {
-    push @r, "", "For .env, from lines left out (see \"Settings by container\" in the README):";
+    push @r, "", "For .env, from lines left out (see \"Settings by container\" in docs/settings.md):";
     push @r, map { "  $_" } @env;
 }
 push @r, "";

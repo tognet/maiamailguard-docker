@@ -298,7 +298,7 @@ maia_check_image() {
         _maia_days=$((($(date +%s) - _maia_when) / 86400))
         if [ "$_maia_days" -gt 45 ]; then
             echo "warn its system packages are of $_maia_days days ago: security updates since then are not in it"
-            echo "do docker compose build --pull --no-cache, then docker compose up -d (README, \"Updating\")"
+            echo "do docker compose build --pull --no-cache, then docker compose up -d (docs/production.md, \"Updating\")"
         else
             echo "ok its system packages are of $([ "$_maia_days" -lt 1 ] && echo today || echo "$_maia_days days ago")"
         fi

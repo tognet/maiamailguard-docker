@@ -4,7 +4,7 @@
  *
  * Settings are layered:
  *   1. config.php.dist             upstream defaults (protection levels, auth_* ...)
- *   2. environment variables       MAIA_* (see the README)
+ *   2. environment variables       MAIA_* (see docs/settings.md)
  *   3. config.local.php            your own file, for anything else (e.g.
  *                                  LDAP settings, protection levels):
  *                                  /opt/maia/web/config.local.php on the host

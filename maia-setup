@@ -1214,7 +1214,11 @@ own_comments() {
         /^write_env\(\) \{/ { on = 1 }
         /^new_env=/ { on = 0 }
         on && /^ *echo "#.*"$/ { sub(/^ *echo "/, ""); sub(/"$/, ""); gsub(/\\"/, "\""); print }' "$self_dir/${0##*/}"
-    printf '%s\n' "$keep_note" "# The host that runs the mail filter."
+    printf '%s\n' "$keep_note" "# The host that runs the mail filter." \
+        "# containers. .env.example and the README describe every setting." \
+        "# ports in a firewall as well; see \"Ports: public and internal\" in the README." \
+        "# through to the published port in a firewall; see \"Ports: public and" \
+        "# internal\" in the README."
 }
 # without_own FILE: the lines of an .env of maia-setup's, without its comments.
 without_own() {
@@ -1496,7 +1500,7 @@ for _name in $cli_names; do
 done
 
 # --------------------------------------------------------------------------
-# Hosts that share their settings: --share and --join (README, "Adding a host")
+# Hosts that share their settings: --share and --join (docs/several-hosts.md)
 # --------------------------------------------------------------------------
 # The host that runs maia-cron shares; the others join. What they share is
 # in Maia's database, encrypted under a passphrase that each of them keeps in
@@ -1540,7 +1544,7 @@ write_share_conf() {
         umask 077
         {
             echo "# The passphrase of the settings Maia's hosts share through its database"
-            echo "# (maia-setup --share and --join; README, \"Adding a host\"). Keep it secret."
+            echo "# (maia-setup --share and --join; docs/several-hosts.md). Keep it secret."
             echo "host=$(host_label)"
             echo "passphrase=$2"
         } >"$1.new.$$"
@@ -1901,7 +1905,7 @@ The passphrase is kept on this host for root only, and given once on each host t
         else
             _text="Maia's database runs in a container on this host. The hosts that join reach it on this host's address, where $_ports_words are published for them (compose.multihost.yaml). It may be this host's public address. None of these connections is encrypted, which is fine between servers on a network you run yourself.
 
-Let only your server subnets through to $_ports_list in a firewall. Docker's published ports go around ufw; the README (\"Ports: public and internal\") shows a rule that works.
+Let only your server subnets through to $_ports_list in a firewall. Docker's published ports go around ufw; docs/production.md (\"Ports: public and internal\") shows a rule that works.
 
 Leave it empty to publish nothing now."
             while :; do
@@ -1957,11 +1961,11 @@ Maia's database runs in a container on this host, and other hosts cannot reach i
                         echo "# This host's address for the other hosts (maia-setup --share), and who"
                         echo "# may connect to ports 10024 and 10025 from there. Let only your server"
                         echo "# subnets through to the published ports in a firewall as well; see"
-                        echo "# \"Ports: public and internal\" in the README." ;;
+                        echo "# \"Ports: public and internal\" in docs/production.md." ;;
                     *)
                         echo "# This host's address for the other hosts (maia-setup --share). Let only"
                         echo "# your server subnets through to the published port in a firewall; see"
-                        echo "# \"Ports: public and internal\" in the README." ;;
+                        echo "# \"Ports: public and internal\" in docs/production.md." ;;
                 esac
             } >>"$env_file"
         fi
@@ -2042,7 +2046,7 @@ Other hosts reach the database once the containers start again: $compose_cmd up 
     fi
     [ "$_opened" = 1 ] && _db_note="$_db_note
 
-In a firewall, let only your server subnets reach $_addr on $_ports_list. Docker's published ports go around ufw: see \"Ports: public and internal\" in the README for a rule that works."
+In a firewall, let only your server subnets reach $_addr on $_ports_list. Docker's published ports go around ufw: see \"Ports: public and internal\" in docs/production.md for a rule that works."
     _db_note="$_db_note$_db_later"
 
     _type=$(old MAIA_DB_TYPE)
@@ -3454,7 +3458,7 @@ questions_mail() {
         if [ -n "$(get MAIA_MAIL_DOMAIN)" ]; then _default="mail.$(get MAIA_MAIL_DOMAIN)"; fi
         follows=MAIA_MAIL_DOMAIN
         ask MAIA_DELIVER_HOST ok_host "$_default" "Where filtered mail goes" "The mail server that holds the mailboxes. Filtered mail is delivered to it, and it is asked whether a recipient exists before mail is accepted."
-        ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; the README shows how to set one up."
+        ask MAIA_DELIVER_PORT ok_port 25 "Port on that server" "The port filtered mail is delivered to. 25 always works. Better is a port where that server takes mail from Maia without filtering it again, often 10025; docs/production.md shows how to set one up."
         settle MAIA_MESSAGE_SIZE_LIMIT ok_size 25M
         settle MAIA_MX_RBLS ok_rbls ""
         # Filters on other hosts. maia-scan is the name of the one on this host: it
@@ -3642,7 +3646,7 @@ Maia is then at https://mailcp.example.com${url_path:-/}, and links in the mail 
         if [ "$had_env" = 1 ]; then _default=127.0.0.1:6141; else _default=0.0.0.0:6141; fi
         choose MAIA_WEB_HTTPS_LISTEN "$_default" "The web interface on port 6141" "Maia's web interface can answer on port 6141 of this host by itself, over HTTPS, with a certificate it signs itself. Browsers warn about such a certificate; the connection is encrypted all the same.
 
-Open, it is the quick way in for a first look, with no reverse proxy to set up first. For daily use, put a reverse proxy with a real certificate in front and close this port again; the README shows how." \
+Open, it is the quick way in for a first look, with no reverse proxy to set up first. For daily use, put a reverse proxy with a real certificate in front and close this port again; docs/production.md shows how." \
             0.0.0.0:6141 "Open: for every machine that can reach this host" \
             127.0.0.1:6141 "Closed: from this host only"
         case "$(get MAIA_WEB_HTTPS_LISTEN)" in
@@ -3806,7 +3810,7 @@ Keep it so?" \
 
 $_these on it: $open_ports. $_none encrypted, which is fine between servers on a network you run yourself.
 
-$_firewall Docker's published ports go around ufw; the README shows a rule that works."
+$_firewall Docker's published ports go around ufw; docs/production.md shows a rule that works."
     fi
     if [ "$trusted" = 1 ]; then
         ask MAIA_TRUSTED_HOSTS ok_networks_or_empty "" "Who may connect" "The addresses or subnets of your other Maia hosts, separated by spaces. The mail filter (10024) and the mail server's unfiltered port (10025) accept mail from these and from nobody else. The database is not covered by this list: it is protected by its password, and its root account cannot be reached over the network at all.
@@ -4117,7 +4121,7 @@ write_env() {
     echo "# Written by maia-setup. To change an answer, run maia-setup again or edit"
     echo "# this file, then: $compose_cmd up -d --build"
     echo "# Docker Compose reads this file, and every line is also handed to the"
-    echo "# containers. .env.example and the README describe every setting."
+    echo "# containers. .env.example and docs/settings.md describe every setting."
     echo
     echo "# --- What runs on this host ---"
     put COMPOSE_PROFILES "$(get COMPOSE_PROFILES)$own_profiles"
@@ -4136,13 +4140,13 @@ write_env() {
     if [ "$trusted" = 1 ]; then
         echo "# This host's address for the other hosts, and who may connect to ports 10024"
         echo "# and 10025 from there. Let only your server subnets through to the published"
-        echo "# ports in a firewall as well; see \"Ports: public and internal\" in the README."
+        echo "# ports in a firewall as well; docs/production.md has rules that work."
         line MAIA_INTERNAL_ADDRESS
         line MAIA_TRUSTED_HOSTS
     elif [ "$publish" = 1 ]; then
         echo "# This host's address for the other hosts. Let only your server subnets"
-        echo "# through to the published port in a firewall; see \"Ports: public and"
-        echo "# internal\" in the README."
+        echo "# through to the published port in a firewall; docs/production.md has a rule"
+        echo "# that works."
         line MAIA_INTERNAL_ADDRESS
     fi
     echo
@@ -4892,7 +4896,7 @@ import_write() {
                 import_key_status=given
             else
                 import_key_status=missing
-                printf 'missing\tthe old files name %s, which is not in %s. Copy it to %s/keys/ and add MAIA_KEY_FILE=/etc/maia/keys/%s to .env (README, "Storing mail encrypted")\n' \
+                printf 'missing\tthe old files name %s, which is not in %s. Copy it to %s/keys/ and add MAIA_KEY_FILE=/etc/maia/keys/%s to .env (docs/mail.md, "Storing mail encrypted")\n' \
                     "$import_key" "$import_label" "$maia_dir" "$import_key_name" >"$import_out/key"
             fi
         elif [ -f "$_key" ]; then
@@ -4935,9 +4939,9 @@ import_write() {
     [ -z "$import_numbers" ] || { _dir=""; [ -z "$import_sa" ] || _dir=$(import_kept "$import_sa"); }
     if [ -n "$_dir" ] && [ -d "$_dir/spamassassin" ] && { here scan || here cron; }; then
         import_sa_dir=$_dir/spamassassin
-        _also="SpamAssassin's files: maia-sa-clean makes them ready, which needs the images. maia-setup does it when it starts Maia, or by hand (README, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
+        _also="SpamAssassin's files: maia-sa-clean makes them ready, which needs the images. maia-setup does it when it starts Maia, or by hand (docs/spamassassin.md, \"Files from an earlier installation\"):$nl  cd $dir && $compose_cmd run --rm --no-deps -v $import_sa_dir:/old maia-scan maia-sa-clean /old"
     elif [ -n "$_dir" ] && [ -f "$_dir/local.cf" ] && { here scan || here cron; }; then
-        _also="local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (README, \"Files from an earlier installation\")."
+        _also="local.cf: SpamAssassin's files go in a folder of their own; maia-sa-clean makes them ready (docs/spamassassin.md, \"Files from an earlier installation\")."
     fi
     [ -z "$import_keeps" ] || _also="$_also${_also:+$nl}The files of the old hosts are in $import_keeps, for root only. They hold passwords: delete that folder once the move is done."
     [ -n "$_also" ] && printf '%s\n' "$_also" >"$import_out/also"
@@ -5254,7 +5258,7 @@ Upgraded, mail with raw 8-bit text reads as it was sent, and mail can be stored 
             else
                 _layout=$(db_ask "An older layout" "$_text" upgrade \
                     upgrade "Back the database up, then upgrade it" \
-                    keep "Leave it as it is; upgrade it later (README)" \
+                    keep "Leave it as it is; upgrade it later (docs/moving.md)" \
                     stop "Stop here; nothing is started")
             fi
             [ "$_layout" = stop ] && db_stop "Stopped before upgrading the database."
@@ -5266,7 +5270,7 @@ Upgraded, mail with raw 8-bit text reads as it was sent, and mail can be stored 
             _text="Maia's tables in this database have an older layout, and something stands in the way of upgrading it (maiadbtool.pl --check-layout):
 $_lines
 
-Maia runs with it as it is. Once that is dealt with, the README's \"A database of an older Maia\" upgrades it."
+Maia runs with it as it is. Once that is dealt with, \"A database of an older Maia\" in docs/moving.md upgrades it."
             if [ "$(db_ask "An older layout" "$_text" keep \
                     keep "Start with it as it is" \
                     stop "Stop here; nothing is started")" != keep ]; then
@@ -5570,7 +5574,7 @@ Either is changed later: MAIA_MESSAGE_SIZE_LIMIT in .env, or \"Mail size limit\"
             db_backup_dir=""
             _text="No backup of the database could be made from here: $_why.
 
-With a backup of your own, the changes can go ahead. Without one, the database is left as it is: the names it has are used, and the README says how to upgrade the layout later."
+With a backup of your own, the changes can go ahead. Without one, the database is left as it is: the names it has are used, and docs/moving.md says how to upgrade the layout later."
             if [ "$want_db_own_backup" = 1 ]; then
                 _go=own
                 say "No backup could be made from here: $_why. Going on: you have one of your own (--db-own-backup)."
@@ -5723,7 +5727,7 @@ bring_domains() {
         # shellcheck disable=SC2086
         _found=$( cd "$dir" && $compose_cmd exec -T "$_with" maia-db-check --domains - <"$import_domains" 2>/dev/null )
     fi
-    case "$_found" in *"same$tab"*) ;; *) say "  That did not work; the README says how to add domains."; domains_result=failed; return 0 ;; esac
+    case "$_found" in *"same$tab"*) ;; *) say "  That did not work; docs/mail.md says how to add domains."; domains_result=failed; return 0 ;; esac
     _add=$(printf '%s\n' "$_found" | grep -c "^add$tab")
     _route=$(printf '%s\n' "$_found" | grep -c "^route$tab")
     _other=$(printf '%s\n' "$_found" | grep -c "^differs$tab")
@@ -5943,7 +5947,7 @@ fi
             echo "     cd $dir && $compose_cmd run --rm maia-cron maia-db-init"
             if [ "$(get MAIA_DB_TYPE)" = mysql ]; then
                 echo "     The server needs max_allowed_packet = 64M under [mysqld] for maiad"
-                echo "     to keep messages of up to 25 MB; see \"Message size\" in the README."
+                echo "     to keep messages of up to 25 MB; see \"Message size\" in docs/mail.md."
             fi
             _n=$((_n + 1))
         fi
@@ -6030,7 +6034,8 @@ fi
                 if printf '%s' "$other_lines" | grep -q '^MAIA_KEY_FILE=.'; then
                     echo "     - mail it stored encrypted: its key is in place (MAIA_KEY_FILE);"
                 else
-                    echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE (README);"
+                    echo "     - mail it stored encrypted needs its key: MAIA_KEY_FILE"
+                    echo "       (docs/mail.md, \"Storing mail encrypted\");"
                 fi ;;
         esac
         if [ "$sa_result" = used ]; then
@@ -6041,8 +6046,8 @@ fi
             # (That was --import's.)
             :
         else
-            echo "     - its SpamAssassin files: maia-sa-clean makes them ready (README,"
-            echo "       \"Files from an earlier installation\");"
+            echo "     - its SpamAssassin files: maia-sa-clean makes them ready"
+            echo "       (docs/spamassassin.md, \"Files from an earlier installation\");"
         fi
         echo "     - then send a test message, and find it in the web interface."
         if [ -n "$db_backup_dir" ]; then
@@ -6095,7 +6100,7 @@ fi
         echo "     - another host with the web interface or maia-cron on this database needs"
         echo "       MAIA_ADDRESS_REWRITING_TYPE=4 in its .env as well, before anyone logs"
         echo "       in there: with 0, a login gives the account its short name again;"
-        echo "     - the way back is in the README (\"The names of the accounts\")."
+        echo "     - the way back is in docs/web.md (\"The names of the accounts\")."
         _n=$((_n + 1))
     fi
     if [ -n "$db_packet_note" ]; then
@@ -6210,13 +6215,14 @@ fi
         esac
         echo "  $_n. In a firewall, let only your server subnets reach $(get MAIA_INTERNAL_ADDRESS) on"
         echo "     $_word $_list. Docker's published ports go around ufw:"
-        echo "     see \"Ports: public and internal\" in the README for a rule that works."
+        echo "     see \"Ports: public and internal\" in docs/production.md for a rule that"
+        echo "     works."
         _n=$((_n + 1))
     fi
     if here web && [ "$https_open" = 1 ]; then
         echo "  $_n. Before real use: put a reverse proxy with a real certificate in front"
         echo "     of the web interface, then close port $https_port by running this tool again."
-        echo "     The README has both, in its second part."
+        echo "     docs/production.md has both, and what else to do before that."
     fi
     # For someone who has not used containers before, too.
     _check="./maia-setup --check"
@@ -6243,7 +6249,7 @@ fi
     echo "      $compose_cmd up -d --build"
     echo "      $_check"
     echo
-    echo "Your own files (templates, extra settings) are in $maia_dir; the README"
-    echo "says what each one is for."
+    echo "Your own files (templates, extra settings) are in $maia_dir;"
+    echo "docs/setup.md says what each one is for."
 } >&2
 exit 0

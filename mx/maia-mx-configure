@@ -13,7 +13,7 @@
 # Mail comes in on port 25, goes to the mail filter (maia-scan) over LMTP,
 # comes back on port 10025 and is delivered to the final mail server.
 #
-# Settings (see the README for the full list):
+# Settings (see docs/settings.md for the full list):
 #   MAIA_MX_HOSTNAME     the name your MX record points to
 #   MAIA_DELIVER_HOST    final mail server for domains without a Transport
 #   MAIA_MX_TRUSTED      who may use port 10025: the other Maia containers
