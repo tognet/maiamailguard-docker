@@ -44,6 +44,7 @@
 # blocklists; empty: what this host uses.
 # blocklists; empty: what this host uses. Written to compose.dns.yaml.
 # compose.multihost.yaml publishes this host's ports for the other hosts.
+# containers. .env.example and docs/settings.md describe every setting.
 # containers. .env.example and the README describe every setting.
 # earlier installation left them. Every filter and maia-cron use the same.
 # email for accounts named by their address.
@@ -54,8 +55,11 @@
 # itself unless $(get MAIA_DIR)/web holds yours. 0.0.0.0:6141 opens it to every
 # machine that can reach this host; 127.0.0.1:6141 is this host only. Close
 # passwords of its own.
+# ports in a firewall as well; docs/production.md has rules that work.
 # ports in a firewall as well; see "Ports: public and internal" in the README.
 # starttls, ssl or none
+# that works.
 # this file, then: $compose_cmd up -d --build
+# through to the published port in a firewall; docs/production.md has a rule
 # through to the published port in a firewall; see "Ports: public and
 # under System Configuration in the web interface.

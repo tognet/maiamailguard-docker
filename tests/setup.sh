@@ -816,7 +816,7 @@ $(grep 'Left out of' "$host/out")"
     next=$(sed -n '/^What comes next/,$p' <<<"$out" | tr -s ' \n' '  ')
     if grep -q "let only your server subnets reach 10.0.0.2 on ports 10024 and 10025" <<<"$next" \
             && grep -q '"Ports: public and internal"' <<<"$next"; then
-        ok "mail host: the next steps ask for a firewall on 10024 and 10025 and point to the README"
+        ok "mail host: the next steps ask for a firewall on 10024 and 10025 and point to the page with the rules"
     else
         fail "mail host, next steps: $next"
     fi

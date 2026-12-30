@@ -409,7 +409,7 @@ if [ "$kind" = maia-database ]; then
         docker logs "$db2" 2>&1 | tail -n 10
     fi
 
-    # Backup and restore, as the README has them: a dump of the first
+    # Backup and restore, as docs/production.md has them: a dump of the first
     # database, loaded into this other one, must bring everything across.
     counts="SELECT (SELECT COUNT(*) FROM maia_domains), (SELECT COUNT(*) FROM policy), (SELECT COUNT(*) FROM users),
                    (SELECT spam_kill_level FROM policy WHERE policy_name = 'Default'),
@@ -3983,7 +3983,7 @@ if [ "$scan_up" = 1 ]; then
     # resolver for everything outside Maia's network. FreeBSD has no "dns:":
     # under Podman a container given one no longer finds the others by name.
     # There the containers read MAIA_DNS_RESOLVERS instead, and the mail
-    # server asks those resolvers through dnsmasq of its own (README: DNS
+    # server asks those resolvers through dnsmasq of its own (docs/mail.md: DNS
     # resolvers for the blocklists). The checks follow each system's way.
     if [ "$kind" = maia-database ]; then
         note "DNS resolvers of your own for the filter and the mail server"

@@ -47,16 +47,16 @@ start-up scripts.
   resolver.
 - **They can be spread over several hosts,** and `maia-database` can be left
   out if you run MariaDB, MySQL or PostgreSQL already. See
-  [Running part of it, or on several hosts](README.md#running-part-of-it-or-on-several-hosts).
+  [Running part of it, or on several hosts](docs/several-hosts.md#running-part-of-it-or-on-several-hosts).
 - **They talk to each other on a private network.** Only port 25 and the web
   interface are published on the host; see
-  [Ports: public and internal](README.md#ports-public-and-internal).
+  [Ports: public and internal](docs/production.md#ports-public-and-internal).
 - **What is yours is kept apart from the images,** in one folder,
   `/opt/maia`: your answers (`.env`) and your files. Each container puts
   starter files into its own subfolder at its first start, never overwrites
   one you edited, and names in its log every file of yours it uses. Of all
   that, an update changes only the mail templates nobody edited, to Maia's
-  current ones (`maia-install-templates`). See [Your own files](README.md#your-own-files).
+  current ones (`maia-install-templates`). See [Your own files](docs/setup.md#your-own-files).
 
 ## The mail server at the front: maia-mx
 
@@ -69,7 +69,7 @@ domains of its own: it looks them up in Maia's database.
   the moment it is added. Only the exact name counts, not its subdomains.
 - **Where they go.** To `MAIA_DELIVER_HOST`, unless the domain has a Transport
   of its own, such as `smtp:[mail.example.com]:10025`.
-  [More domains, and where a domain's mail goes](README.md#more-domains-and-where-a-domains-mail-goes)
+  [More domains, and where a domain's mail goes](docs/mail.md#more-domains-and-where-a-domains-mail-goes)
   has the steps.
 - **Which recipients.** Before accepting mail for an address, Postfix asks the
   final mail server whether it exists and remembers the answer (7 days for
@@ -84,7 +84,7 @@ domains of its own: it looks them up in Maia's database.
   for the filter and for `MAIA_DELIVER_HOST` alike.
 - **Inbound only.** Port 25, for mail from the Internet to your domains: no
   submission port, no relaying for your users, and Maia's own digests and
-  reminders do not go through it either (see [Outgoing mail](README.md#outgoing-mail)).
+  reminders do not go through it either (see [Outgoing mail](docs/mail.md#outgoing-mail)).
 - **One kind of database on FreeBSD.** Debian's Postfix can look the domains
   up in MariaDB, MySQL or PostgreSQL. FreeBSD's Postfix package reads MySQL
   and MariaDB, or PostgreSQL, not both, so there `maia-mx` is built for the
@@ -96,7 +96,7 @@ domains of its own: it looks them up in Maia's database.
   never makes up a certificate of its own for mail, because some senders
   refuse those. Mail it sends on is encrypted whenever the receiving server
   offers it. See
-  [Optional: a certificate for the mail server](README.md#optional-a-certificate-for-the-mail-server).
+  [Optional: a certificate for the mail server](docs/production.md#optional-a-certificate-for-the-mail-server).
 
 ## The mail filter: maia-scan
 
@@ -105,7 +105,7 @@ container.
 
 - **What is filtered** is decided in Maia's database, per address. A database
   set up by these images starts with spam and viruses quarantined; see
-  [Filtering from the first message](README.md#filtering-from-the-first-message). A
+  [Filtering from the first message](docs/mail.md#filtering-from-the-first-message). A
   database from an earlier installation keeps the policies it has.
 - **First start.** `freshclam` downloads a few hundred megabytes of
   signatures before `clamd` can start. The container reports healthy once
@@ -114,7 +114,7 @@ container.
   virus signatures twelve times a day, and SpamAssassin's rule updates are
   fetched at every start and every 24 hours: SpamAssassin's own, and those
   of any update channel you add, such as KAM's.
-  [Update channels: KAM and others](README.md#update-channels-kam-and-others)
+  [Update channels: KAM and others](docs/spamassassin.md#update-channels-kam-and-others)
 - **Chinese text in GB18030 is decoded in full.** SpamAssassin decodes a
   message's text to UTF-8 before its rules look at it (`normalize_charset`,
   on by default since 4.0). For GB18030 Perl needs `Encode::HanExtra`, which
@@ -200,11 +200,11 @@ container.
   resolvers as on Linux, and `maia-mx` asks them through dnsmasq of its own.
   At its start the container asks the test entries of Spamhaus and URIBL and
   says in its log whether they answer. See
-  [DNS resolvers for the blocklists](README.md#dns-resolvers-for-the-blocklists),
+  [DNS resolvers for the blocklists](docs/mail.md#dns-resolvers-for-the-blocklists),
   or set `MAIA_SA_LOCAL_TESTS_ONLY=1`.
 - **SpamAssassin:** your own rule files, Bayes, sender reputation, Razor,
   Pyzor and DCC are described under
-  [SpamAssassin: your own rules](README.md#spamassassin-your-own-rules).
+  [SpamAssassin: your own rules](docs/spamassassin.md#spamassassin-your-own-rules).
 
 ### SpamAssassin
 
@@ -252,7 +252,7 @@ package is current, and `Containerfile.freebsd` uses it. The filter and
 - **After a change of version** the filter scores with the rules in the image
   until its first rule update, minutes after the start: updates are kept in a
   folder per version, in the rules volume. The rules of
-  [your channels](README.md#update-channels-kam-and-others) follow in the same
+  [your channels](docs/spamassassin.md#update-channels-kam-and-others) follow in the same
   update. Bayes and sender reputation are in the database and stay.
 - **Attachments and ARC.** 4.0.3 also looks at the text and links in scripts,
   SVG pictures and calendar invitations, and checks ARC signatures, as its
@@ -399,7 +399,7 @@ connections from other containers, it:
 2. makes sure the database and the account exist, with the password from
    `MAIA_DB_PASSWORD`;
 3. runs `maia-db-init` on its own database, as described under
-   [A database server of your own](README.md#a-database-server-of-your-own).
+   [A database server of your own](docs/several-hosts.md#a-database-server-of-your-own).
 
 It reports healthy once the schema is in place; in `compose.yaml` the other
 containers wait for that. If the database holds only part of Maia's tables,
@@ -407,7 +407,7 @@ the container says which are missing and stops.
 
 - **A new database filters from the first message:** it starts with a policy
   that quarantines spam and viruses, and with your mail domain. See
-  [Filtering from the first message](README.md#filtering-from-the-first-message).
+  [Filtering from the first message](docs/mail.md#filtering-from-the-first-message).
 - **A database that holds Maia's tables already is used as it is.** The one
   thing added, if it is missing, is the table for SpamAssassin's sender
   reputation.
@@ -450,7 +450,7 @@ the layout is the current one and which names SpamAssassin's data is filed
 under, and on request backs the database up, upgrades the layout
 (`maiadbtool.pl --upgrade-layout`) or moves that data to one name. The
 filter's image has it too, for a host without this container. See
-[Moving an existing Maia in](README.md#moving-an-existing-maia-in).
+[Moving an existing Maia in](docs/moving.md#moving-an-existing-maia-in).
 
 **An old database, copied into a new one.** `maia-db-import`, in the same two
 images, reads an old Maia's database of either kind, from its server or from a
@@ -461,7 +461,7 @@ bytes where they were text, so each value is converted as it passes, by the
 same rules as `maiadbtool.pl --upgrade-layout`. That is also why it works from
 MySQL to PostgreSQL and back, and from servers that today's dump programs
 refuse. See
-[An old database, copied into a new one](README.md#an-old-database-copied-into-a-new-one).
+[An old database, copied into a new one](docs/moving.md#an-old-database-copied-into-a-new-one).
 
 ## Looking it over: maia-setup --check
 
@@ -487,7 +487,7 @@ the maintenance jobs ran, trouble in maiad's log, and the three messages of
 The programs print lines of a word (`ok`, `warn`, `bad`, `note`, or `do` for
 what helps) and a text; the host's half puts them together. An image without
 its program is an older one, and is named as that.
-[Logs and health](README.md#logs-and-health)
+[Logs and health](docs/production.md#logs-and-health)
 
 ## The web interface: maia-web
 
@@ -496,28 +496,28 @@ site:
 
 - **Port 8080, plain HTTP, on `127.0.0.1` only:** for a reverse proxy that
   holds a real certificate.
-  [A reverse proxy, replacing temporary port 6141](README.md#a-reverse-proxy-replacing-temporary-port-6141)
+  [A reverse proxy, replacing temporary port 6141](docs/production.md#a-reverse-proxy-replacing-temporary-port-6141)
 - **Port 6141, HTTPS, straight from the container:** with a certificate it
   signs itself at its first start and keeps in `/opt/maia/web`, or with yours
   if you put one there. Open on a new installation, for a first look; closed
   on one that was running before the port existed.
-  [The web interface on port 6141](README.md#the-web-interface-on-port-6141)
+  [The web interface on port 6141](docs/web.md#the-web-interface-on-port-6141)
 
 Three more things that differ from what one might expect:
 
 - **Logins are checked with your mail server,** over IMAP, unless you chose
   otherwise in the setup. Maia then keeps no passwords, and an account is
   made at a person's first login.
-  [Logging in, and the first administrator](README.md#logging-in-and-the-first-administrator)
+  [Logging in, and the first administrator](docs/web.md#logging-in-and-the-first-administrator)
 - **Mail that Maia writes itself** (digests, reminders) does not go through
   `maia-mx`, which only receives. It goes through the outgoing mail server you
   name. Mail released from the quarantine does go back through `maia-mx`.
-  [Outgoing mail](README.md#outgoing-mail)
+  [Outgoing mail](docs/mail.md#outgoing-mail)
 - **The PEAR modules Maia loads are installed by Composer,** from the lock
   file in Maia's own source, which names each one's version and Git commit,
   and not by PEAR's installer, which is discontinued. Both systems' images
   get the same files, and the same ones as a host Maia's installers set up.
-  [The PEAR modules](README.md#the-pear-modules)
+  [The PEAR modules](docs/building.md#the-pear-modules)
 
 ## On FreeBSD: Podman and the host
 
@@ -529,7 +529,7 @@ Docker, and `compose.freebsd.yaml` holds what changes for it.
 On Linux, Docker does a number of things by itself that on FreeBSD are the
 host's to do. `freebsd/host-setup.sh` sets them up, and `maia-setup` offers
 to run it. This section says what each one is for;
-[On FreeBSD](README.md#on-freebsd) in the README has the steps.
+[On FreeBSD](docs/freebsd.md) has the steps.
 
 ### The images
 

@@ -23,8 +23,7 @@
 #   podman build --format docker -f Containerfile.freebsd --target maia-database -t maia-database .
 #
 # freebsd/host-setup.sh prepares a FreeBSD host for these images, and
-# maia-setup builds and starts them with podman compose ("On FreeBSD" in the
-# README).
+# maia-setup builds and starts them with podman compose (docs/freebsd.md).
 
 # The FreeBSD release the images are of: a release FreeBSD publishes images
 # of (ghcr.io/freebsd/freebsd-notoolchain), 15.1 or 15.2. Through Compose it

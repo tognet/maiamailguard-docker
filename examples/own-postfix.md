@@ -89,12 +89,12 @@ sends filtered mail back there; Postfix has to listen on that address too.
 
 - **Mail for domains Maia does not know.** A database set up by these images
   starts with a default policy that filters
-  ([Filtering from the first message](../README.md#filtering-from-the-first-message)).
+  ([Filtering from the first message](../docs/mail.md#filtering-from-the-first-message)).
   If your Postfix hands the filter mail for domains that are not in Maia,
   that mail falls under the system default and is filtered too.
   `MAIA_START_FILTERING=0`, before the first start, leaves upstream's default
   policy in place, which lets everything through.
-- **Maia's own mail.** [Outgoing mail](../README.md#outgoing-mail) describes two routes:
+- **Maia's own mail.** [Outgoing mail](../docs/mail.md#outgoing-mail) describes two routes:
   one for the mail Maia writes itself, one for mail released from the
   quarantine. Upstream Maia sends both through the second, plain and without
   a login. To keep doing that, point `MAIA_SMTP_HOST` at your Postfix with

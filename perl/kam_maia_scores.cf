@@ -1,5 +1,5 @@
-# kam_maia_scores.cf: lower scores for two of the KAM rules (README, "Update
-# channels: KAM and others")
+# kam_maia_scores.cf: lower scores for two of the KAM rules
+# (docs/spamassassin.md, "Update channels: KAM and others")
 #
 # KAM's rules give 7.0 to mail that fails the DMARC policy of a domain that
 # wants such mail rejected, and 4.0 where it wants it quarantined. That is

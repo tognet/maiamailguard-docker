@@ -66,7 +66,7 @@
 #
 # DCC is a third such network. It is not in the images we publish, because of
 # its license. To have it, build your own with MAIA_BUILD_DCC=1 in .env; see
-# "DCC" in the README. These lines do nothing in an image without it.
+# "DCC" in docs/building.md. These lines do nothing in an image without it.
 #score DCC_CHECK 2.2               # default 1.1
 #use_dcc 0
 #

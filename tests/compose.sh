@@ -405,7 +405,7 @@ sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
-# A network shared with a reverse proxy, set up the way the README describes.
+# A network shared with a reverse proxy, set up the way docs/production.md describes.
 docker network rm maia-test-proxy >/dev/null 2>&1 || true
 docker network create maia-test-proxy >/dev/null
 cat >"$one/compose.override.yaml" <<'YAML'
@@ -923,7 +923,7 @@ else
     fail "port 10025 on $address answered: '$(banner "$address" 10025)'"
 fi
 
-# --- the firewall rules from the README ---------------------------------------
+# --- the firewall rules from docs/production.md ------------------------------
 # The block in "Ports: public and internal" is run here as it is printed, with
 # this runner's address and one allowed subnet. Two network namespaces stand
 # in for other servers: each is joined to this machine by a veth pair, so its
@@ -932,14 +932,14 @@ fi
 # through its proxy, not past DOCKER-USER.) The allowed one must still get
 # through, the other must not, and the host's own containers, which reach
 # each other by name, must not notice.
-note "the README's firewall rules for the published ports"
+note "docs/production.md's firewall rules for the published ports"
 if ! as_root iptables -S DOCKER-USER >/dev/null 2>&1 || ! as_root ip netns list >/dev/null 2>&1; then
-    echo "skip - no root iptables with a DOCKER-USER chain, or no ip netns, here; the README's rules are not tested"
+    echo "skip - no root iptables with a DOCKER-USER chain, or no ip netns, here; the documentation's rules are not tested"
 else
     block=$(awk '/<!-- firewall-example/ { found = 1; next } found && /^```sh/ { inside = 1; next }
-                 inside && /^```/ { exit } inside { print }' "$root/README.md")
+                 inside && /^```/ { exit } inside { print }' "$root/docs/production.md")
     if ! grep -q 'iptables -I DOCKER-USER' <<<"$block"; then
-        fail "the firewall block was not found in the README"
+        fail "the firewall block was not found in docs/production.md"
     else
         # stand_in NAME N: namespace maia-fw-NAME at 192.168.N.2, routed
         # through 192.168.N.1 on this machine.
@@ -969,7 +969,7 @@ else
         fi
         firewall_address=$address
         script=$(sed -e "s|^address=.*|address=$address|" -e 's|^subnets=.*|subnets="192.168.251.0/24"|' <<<"$block")
-        as_root bash -e <<<"$script" || fail "the README's firewall block failed"
+        as_root bash -e <<<"$script" || fail "docs/production.md's firewall block failed"
         echo "     DOCKER-USER now holds:"
         as_root iptables -S DOCKER-USER | sed 's/^/       /'
         for port in 3306 10025; do
