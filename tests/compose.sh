@@ -581,12 +581,22 @@ both_healthy() {
     done
 }
 wait_until 120 both_healthy || fail "maia-mx and maia-web are not healthy"
+# What is in the quarantine past its time, and the three messages of --mail, are
+# for Maia's own maia-check.pl to say. The source this checkout names has it; one
+# that was given to the run may not, and --check then leaves both out.
+from_maia=('the quarantine has nothing that is past its')
+if [ "${MAIA_TESTS_STRICT:-1}" != 1 ] && ! compose "$one" exec -T maia-cron test -s /usr/local/lib/maia/maia-check.pl; then
+    from_maia=()
+    # (In these words for the summary of einheit.yml.)
+    echo "left out, because this Maia source lacks what they test:"
+    echo "  - maia-setup --check: mail past its time in the quarantine, and the messages of --mail (there is no maia-check.pl)"
+fi
 look
 if [ "$look_status" = 2 ]; then ok "maia-setup --check ends with 2 where something does not work"; else fail "maia-setup --check ended with $look_status"; fi
 saw "it finds the containers, the database, the login page and the schedule as they should be" \
     'maia-database runs and is healthy' 'maia-web runs and is healthy' 'ok maia-cron runs' 'it answers: MariaDB' 'its layout is this version' \
     'the login page answers at /maia' "the schedule has all of Maia's jobs, and is in use as it is now" "the mail templates are Maia's current ones" \
-    'the quarantine has nothing that is past its' 'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
+    "${from_maia[@]}" 'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
 saw "it says that the filter and the mail server to deliver to do not answer" \
     'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
 # A run that was given another Maia source (MAIA_SOURCE, in build.yml: every
@@ -599,9 +609,13 @@ saw "and nothing that is not so: these images are of this checkout, and were sta
 
 # --mail, for an address that is not this Maia's: refused, as from outside.
 look --mail=joe@elsewhere.example
-saw "--check --mail sends its messages to the mail server, and says why it does not take them" \
-    'three messages are sent to joe@elsewhere.example' 'problem the clean message was not taken at port 25: .*Relay access denied' \
-    'this host has to take mail for that address'
+if [ "${#from_maia[@]}" -gt 0 ]; then
+    saw "--check --mail sends its messages to the mail server, and says why it does not take them" \
+        'three messages are sent to joe@elsewhere.example' 'problem the clean message was not taken at port 25: .*Relay access denied' \
+        'this host has to take mail for that address'
+else
+    saw "--check --mail says that it cannot send its messages with this Maia source" 'not sent: the image is older than this check .*, or its Maia source is'
+fi
 
 # Now the files are edited, one is deleted, and the containers restarted. The
 # folder is root's, so a container does the editing.

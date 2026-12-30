@@ -1,0 +1,24 @@
+name: docs
+
+# The documentation against the code (tests/docs.py), for a pull request that
+# changes Markdown: build.yml, which has this check as well, leaves those that
+# change nothing else alone. It builds nothing and takes seconds.
+on:
+  pull_request:
+    paths: ['**.md', 'tests/docs.py', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/docs.py

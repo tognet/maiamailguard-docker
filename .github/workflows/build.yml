@@ -12,7 +12,7 @@ name: build
 # whose tests to use.
 on:
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml', '.github/workflows/old-hosts.yml', 'tests/old-hosts.sh']
+    paths-ignore: ['**.md', 'LICENSE', 'tests/freebsd-oci/**', '.github/workflows/freebsd-oci.yml', 'Containerfile.freebsd', 'compose.freebsd.yaml', 'freebsd/**', 'tests/freebsd/**', '.github/workflows/freebsd.yml', '.github/workflows/einheit.yml', '.github/workflows/daily.yml', '.github/workflows/old-hosts.yml', '.github/workflows/docs.yml', 'tests/old-hosts.sh']
   workflow_dispatch:
     inputs:
       maia_ref:
