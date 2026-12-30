@@ -122,8 +122,10 @@ shutdown() {
         kill -TERM "$(cat "$run_dir/dccifd.pid" 2>/dev/null)" 2>/dev/null || true
     fi
     stop_maiad
-    # Give maiad a moment to finish the message it is working on.
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # maiad ends once its children have finished the messages they work on. One
+    # that takes more than 30 seconds it kills; the mail server then sends the
+    # message again. (Within the stop_grace_period of compose.yaml.)
+    for _ in {1..38}; do
         if [ -s "$maiad_pid_file" ] && kill -0 "$(cat "$maiad_pid_file")" 2>/dev/null; then sleep 1; else break; fi
     done
     if [ "${#pids[@]}" -gt 0 ]; then
@@ -284,7 +286,8 @@ maiad_left() {
         if [ -s "$restart_flag" ]; then
             reason=$(cat "$restart_flag")
             rm -f "$restart_flag"
-            # Its children get ten seconds to go, then they are made to.
+            # An older maiad leaves its children behind: they get ten seconds to
+            # go, then they are made to.
             for _ in 1 2 3 4 5 6 7 8 9 10; do
                 if [ -z "$(maiad_left)" ]; then break; fi
                 sleep 1

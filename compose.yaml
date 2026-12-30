@@ -146,6 +146,9 @@ services:
       context: .
       target: maia-scan
       args: *maia-build-args
+    # It finishes the messages it works on first; more than half a minute for
+    # one, and that one is cut off and sent again by the mail server.
+    stop_grace_period: 1m
     environment:
       <<: *maia-environment
       # Who may hand mail to the filter: Maia's own containers and hosts.
