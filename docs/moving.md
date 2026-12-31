@@ -20,6 +20,15 @@ ssh -t root@old-host sh maia-export
 scp 'root@old-host:maia-export-*.tar.gz' .
 ```
 
+Where root can log in over ssh, one line does all three. It goes by what it
+finds (`--yes`), so have a look first with `--show` in place of
+`--yes --stdout`:
+
+```sh
+( umask 077; ssh root@old-host "sh -c 'f=\$HOME/maia-export.tmp; cat >\$f && sh \$f --yes --stdout; rm \$f'" \
+    <maia-export >old-host.tar.gz )
+```
+
 It is written for the shells and tools that hosts of about 2008 and later have,
 and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It looks at what
 runs, what starts at boot, Postfix's settings, the web server's and the
@@ -204,6 +213,12 @@ PostgreSQL and back works too. Rows are copied, not a dump loaded, as today's
   and offers that. With `--yes`, `--keep-routes` does; without it, the old
   database's take their place. Domains that only the new database had go, and
   are named.
+- **Digests and reminders** of the quarantine wait on this host, as the old
+  hosts go on sending them, and people would get each of them twice. Their lines
+  in `/opt/maia/cron/crontab` have `#held: ` in front until you say that this
+  host takes over: `maia-setup` asks, and `--take-over` says so with `--yes`.
+  What the old hosts did not send stays off. Where `maia-cron` runs on another
+  host, put `#held: ` in front of these lines there yourself, and restart it.
 - **Then** what the copy holds is looked at like any database in use: the
   names SpamAssassin's data is filed under, the accounts' names, the largest
   message, and the old mail server's domains and routes. After that Maia
@@ -213,7 +228,9 @@ What the old Maia does after the copy is not in it. So copy when this host is
 about to take over: stop the old mail server, copy, and point the MX record
 here. A copy made earlier, to try things out, can be made again then; it takes
 the place of the first (`--replace` with `--yes`), after a backup in
-`/opt/maia/backups`.
+`/opt/maia/backups`. Say then that this host takes over, and stop the old
+`maiad` and its cron jobs too. Until that is done, `maia-setup --check` says
+that digests and reminders wait.
 
 Two things are refused before anything is touched: a copy of the database onto
 itself, whatever name leads to it; and, on a MySQL or MariaDB server of your

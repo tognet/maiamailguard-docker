@@ -947,7 +947,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_keep_routes=0 want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_keep_routes=0 want_take_over=0 want_db_own_backup=0 want_db_check=1
 import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -1021,6 +1021,7 @@ while [ "$#" -gt 0 ]; do
         --import-db) want_import_db=1 ;;
         --replace) want_replace=1 ;;
         --keep-routes) want_keep_routes=1 ;;
+        --take-over) want_take_over=1 ;;
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --import)
@@ -1099,6 +1100,7 @@ if [ "$want_import_db" = 1 ]; then
 fi
 [ "$want_replace" = 0 ] || [ "$want_import_db" = 1 ] || die "--replace goes with --import-db"
 [ "$want_keep_routes" = 0 ] || [ "$want_import_db" = 1 ] || die "--keep-routes goes with --import-db"
+[ "$want_take_over" = 0 ] || [ "$want_import_db" = 1 ] || die "--take-over goes with --import-db"
 for _name in $cli_names; do
     case "$_name" in
         MAIA_OLD_DB_TYPE | MAIA_OLD_DB_HOST | MAIA_OLD_DB_PORT | MAIA_OLD_DB_NAME | MAIA_OLD_DB_USER | MAIA_OLD_DB_PASSWORD)
@@ -2440,6 +2442,40 @@ old_db_run() {
         | ( cd "$dir" && $compose_cmd run --rm --no-deps -T "$@" )
 }
 old_db_value() { printf '%s\n' "$old_db_report" | sed -n "s/^report $1=//p" | head -n 1; }
+# Digests and reminders of the quarantine in maia-cron's schedule. While an old
+# Maia sends them as well, they wait there, with "#held: " in front.
+cron_mails_re='maia-cron-run[ \t]+send-quarantine-(digests|reminders)[.]pl'
+cron_mails_words='# (Digests and reminders wait until this host takes over from the old Maia, which
+# sends them too: ./maia-setup --import-db asks. By hand: take "#held: " off.)'
+# cron_mails FILE: "on", "held", "on held", or nothing where it has neither
+cron_mails() {
+    [ -f "$1" ] || return 0
+    LC_ALL=C awk -v re="$cron_mails_re" '
+        $0 !~ re { next }
+        /^#held: / { held = 1; next }
+        /^[ \t]*#/ { next }
+        { on = 1 }
+        END { print (on ? "on" : "") (on && held ? " " : "") (held ? "held" : "") }' "$1"
+}
+# cron_mails_change hold|release: in this host's schedule
+cron_mails_change() {
+    _cf=$maia_dir/cron/crontab
+    if [ ! -f "$_cf" ]; then
+        [ "$1" = hold ] || return 0
+        ( umask 022; mkdir -p "$maia_dir/cron" && cp "$self_dir/opt-maia/cron/crontab" "$_cf" ) 2>/dev/null || return 1
+    fi
+    cp -p "$_cf" "$_cf.new.$$" 2>/dev/null && printf '%s\n' "$cron_mails_words" | LC_ALL=C awk -v re="$cron_mails_re" -v act="$1" '
+        NR == FNR { words[++n] = $0; is_word[$0] = 1; next }
+        $0 in is_word { next }
+        act == "release" { sub(/^#held: /, ""); print; next }
+        $0 ~ re && (/^#held: / || !/^[ \t]*#/) {
+            if (!said++) for (i = 1; i <= n; i++) print words[i]
+            if (!/^#held: /) $0 = "#held: " $0
+        }
+        { print }' - "$_cf" >"$_cf.new.$$" && [ -s "$_cf.new.$$" ] && mv -f "$_cf.new.$$" "$_cf" && return 0
+    rm -f "$_cf.new.$$"
+    return 1
+}
 import_db_main() {
     [ "$had_env" = 1 ] || die "--import-db: this host is not set up yet. Do that first (./maia-setup --import FILE...); its database is then filled from the old one."
     command -v "${compose_cmd%% *}" >/dev/null 2>&1 || die "--import-db needs $compose_name, which was not found on this host"
@@ -2573,6 +2609,24 @@ A domain without a route here gets the old one either way." keep \
             [ "$_go" != keep ] || want_keep_routes=1
         fi
     fi
+    # The old hosts send digests and reminders until their cron jobs stop.
+    _mails="" _tab=$maia_dir/cron/crontab
+    case ",$_profiles," in *,cron,*)
+        [ -f "$_tab" ] || _tab=$self_dir/opt-maia/cron/crontab
+        _mails=$(cron_mails "$_tab") ;;
+    esac
+    if [ -n "$_mails" ] && [ "$want_take_over" = 0 ]; then
+        if [ "$mode" = none ]; then
+            say "  Digests and reminders of the quarantine wait on this host, as the old hosts send them (--take-over has them sent from here)"
+        else
+            _go=$(ui_menu "Does this host take over now?" "Accounts can have digests and reminders of their quarantine sent to them. The old hosts go on with that until their cron jobs are stopped: if this host does it too, people get each of them twice.
+
+So they can wait here, while the copy is for trying things out. The next --import-db asks again." later \
+                later "Not yet: digests and reminders wait here" \
+                now "Yes: the old hosts are stopped, or will be now") || leave
+            [ "$_go" != now ] || want_take_over=1
+        fi
+    fi
     [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
 
     # Nothing of this host may use the database meanwhile.
@@ -2601,6 +2655,10 @@ A domain without a route here gets the old one either way." keep \
         *) die "The old database was not copied (above); this one is as it was. Start the containers again: cd $dir && $compose_cmd up -d" ;;
     esac
     [ -z "$old_db_dump" ] || rm -f "$old_db_dump"
+    if [ -n "$_mails" ]; then
+        if [ "$want_take_over" = 1 ]; then _do=release; else _do=hold; fi
+        cron_mails_change "$_do" || die "The database is copied, but $maia_dir/cron/crontab could not be written. $(if [ "$_do" = hold ]; then echo "Put a # in front of its lines with send-quarantine-digests.pl and send-quarantine-reminders.pl, or people get each digest and reminder twice"; else echo "Take \"#held: \" off its lines, or no digests and reminders are sent"; fi). Then: cd $dir && ./maia-setup --up"
+    fi
 
     # On with the start, as with any database that a Maia has used.
     say ""
@@ -4819,8 +4877,15 @@ import_more_files() {
     if [ -s "$import_out/crontab" ]; then
         if ! here cron; then
             echo "  For the host that runs maia-cron: run maia-setup --import there too" >>"$import_out/jobs"
-        elif import_own "$maia_dir/cron/crontab" "$import_out/crontab" "$self_dir/opt-maia/cron/crontab"; then
+        else
+            # (Digests and reminders that wait since --import-db go on waiting.)
+            _held=$(cron_mails "$maia_dir/cron/crontab")
+            [ "$_held" != held ] || cron_mails_change release || true
+            _target=""
+            import_own "$maia_dir/cron/crontab" "$import_out/crontab" "$self_dir/opt-maia/cron/crontab" || _target=""
+            [ "$_held" != held ] || cron_mails_change hold || true
             case "$_target" in
+                "") ;;
                 *.imported) echo "  Written to $_target, beside your own crontab: copy over what you want" >>"$import_out/jobs" ;;
                 *) echo "  Written to $_target" >>"$import_out/jobs" ;;
             esac
@@ -6116,12 +6181,34 @@ fi
     elif [ "$db_in_use" = 1 ] && { ! here database || [ "$after_import_db" = 1 ]; } && { here scan || here cron; }; then
         # An earlier installation used this database.
         if [ "$after_import_db" = 1 ]; then
+            _mails=""
+            ! here cron || _mails=$(cron_mails "$maia_dir/cron/crontab")
             echo "  $_n. The old Maia, whose database was copied:"
-            echo "     - what it does from now on is not in the copy. Once this host is to"
-            echo "       take over, stop its mail server, run maia-setup --import-db once"
-            echo "       more (--replace, with --yes), and then point the MX record here;"
-            echo "     - stop its maiad and its cron jobs then: with both, every digest and"
-            echo "       reminder goes out twice;"
+            case "$_mails" in
+                on*)
+                    echo "     - this host takes over: digests and reminders of the quarantine are"
+                    echo "       sent from here now. Stop its maiad and its cron jobs, or people get"
+                    echo "       each of them twice;"
+                    echo "     - what its mail server took in after this copy is not here. If it still"
+                    echo "       runs, stop it and run maia-setup --import-db once more (--replace and"
+                    echo "       --take-over, with --yes). Then point the MX record here;" ;;
+                *)
+                    echo "     - what it does from now on is not in the copy. Once this host is to"
+                    echo "       take over, stop its mail server, run maia-setup --import-db once"
+                    echo "       more (--replace, with --yes), and then point the MX record here;"
+                    if [ "$_mails" = held ]; then
+                        echo "     - digests and reminders of the quarantine wait here until then, as it"
+                        echo "       still sends them. That --import-db asks whether this host takes over"
+                        echo "       (--take-over, with --yes), and turns them on;"
+                    elif ! here cron; then
+                        echo "     - digests and reminders of the quarantine are sent by the host that"
+                        echo "       runs maia-cron, and by the old Maia too. Until that is stopped, put"
+                        echo "       \"#held: \" in front of the lines with send-quarantine-digests.pl and"
+                        echo "       send-quarantine-reminders.pl in /opt/maia/cron/crontab there, and"
+                        echo "       restart maia-cron. Take it off again once this one takes over;"
+                    fi
+                    echo "     - stop its maiad and its cron jobs then;" ;;
+            esac
         else
             echo "  $_n. If this replaces an earlier Maia that used this database:"
             echo "     - stop its maiad and its cron jobs once this host takes the mail:"
