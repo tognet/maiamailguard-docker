@@ -4625,6 +4625,11 @@ if [ "$kind" = maia-database ]; then
     else
         fail "the settings for .env: $(grep '^  MAIA_' <<<"$clean_report" | tr '\n' '|')"
     fi
+    if grep -q 'left out: bayes_sql_password (not shown) -- ' <<<"$clean_report" && ! grep -q 'old-password' <<<"$clean_report$clean_out"; then
+        ok "a password in a line that is left out is not shown"
+    else
+        fail "the database password in what maia-sa-clean says: $(grep password <<<"$clean_report")"
+    fi
     if [ "$(cd "$clean_dir/old" && cat local.cf dnswl.cf v310.pre | cksum)" = "$clean_before" ]; then
         ok "the old files are as they were"
     else

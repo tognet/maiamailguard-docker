@@ -1133,6 +1133,34 @@ $(grep 'Left out of' "$host/out")"
     else
         fail "--db-own-backup: $(calls); $(tail -n 8 "$host/out")"
     fi
+    # A server too old for this Maia: nothing starts, and the way out is named
+    sed -e 's/^report version=.*/report version=MySQL 5.1.73/' -e '/^report version=/a report needs=MySQL 5.5.3' "$old_db" >"$work/report-needs.txt"
+    if ! DB_REPORT=$work/report-needs.txt dbsetup db-needs --yes --up --database-in-use && tr '\n' ' ' <"$host/out" | tr -s ' ' | grep -q 'The database is on MySQL 5.1.73, and this Maia needs MySQL 5.5.3 or later' \
+            && grep -q './maia-setup --import-db$' "$host/out" && grep -q '^The database server is too old for this Maia.$' "$host/out" && ! grep -q 'compose up' "$host/calls"; then
+        ok "a database server that is too old for this Maia is said, with --import-db as the way out, and nothing starts"
+    else
+        fail "a server that is too old: $(calls); $(tail -n 20 "$host/out")"
+    fi
+    # What the database still has of the old host
+    sed -e '$a report smtp_server=localhost\nreport smtp_port=10025\nreport template_gone=E-mail reminder template file: /var/amavisd/maia/templates/reminder.tpl' "$old_db" >"$work/report-places.txt"
+    if DB_REPORT=$work/report-places.txt dbsetup db-places --yes --up --database-in-use \
+            && sed -n '/^What comes next/,$p' "$host/out" | tr '\n' ' ' | tr -s ' ' >"$work/flat" \
+            && grep -q 'Mail rescued from the quarantine goes through localhost, which in a container is that container itself. Once the old host is out of use, set "Downstream SMTP server" to one of your Maia mail servers, port 10025' "$work/flat" \
+            && grep -q 'E-mail reminder template file: /var/amavisd/maia/templates/reminder.tpl' "$work/flat"; then
+        ok "a mail server and templates of the old host in a database that stays in use are named in the next steps"
+    else
+        fail "the old host's settings in the database: $(sed -n '/^What comes next/,$p' "$host/out")"
+    fi
+    mkdir -p "$host/opt/import/mx1.example.net"
+    printf 'host\tmx1.example.net\n' >"$host/opt/import/mx1.example.net/manifest"
+    sed -i 's/^report smtp_server=.*/report smtp_server=mx1.example.net/; /template_gone/d' "$work/report-places.txt"
+    if DB_REPORT=$work/report-places.txt dbrun --yes --up --database-in-use && grep -q 'rescued mail goes through mx1.example.net, the old host; the next steps' "$host/out" \
+            && sed -i 's/^report smtp_server=.*/report smtp_server=mail.example.com/' "$work/report-places.txt" \
+            && DB_REPORT=$work/report-places.txt dbrun --yes --up --database-in-use && ! grep -q 'rescued mail goes\|settings of the old host' "$host/out"; then
+        ok "so is one that names the old host itself; any other mail server is left without a word"
+    else
+        fail "the old host as the mail server: $(grep -i 'rescued' "$host/out")"
+    fi
     if DB_REPORT=$old_db DB_UPGRADE_STATUS=1 dbsetup db-upfail --yes --up --database-in-use --db-layout upgrade --db-names migrate; then
         fail "a failed upgrade was reported as success"
     elif ! grep -q -e 'migrate-names' -e 'compose up' "$host/calls" && grep -q 'The upgrade did not finish' "$host/out"; then

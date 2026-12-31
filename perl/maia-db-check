@@ -11,7 +11,10 @@
 #       takes (maia_config.size_limit; with MySQL or MariaDB, also the
 #       server's max_allowed_packet, which caps it), and what the accounts are
 #       named by: the part before the @ of their address, or all of it
-#       (MAIA_ADDRESS_REWRITING_TYPE goes with that).
+#       (MAIA_ADDRESS_REWRITING_TYPE goes with that). Also whether the server
+#       is too old for this Maia, and what System Configuration still has of
+#       the host it was set up on: the mail server that rescued mail goes back
+#       through, and template files that are not here.
 #   maia-db-check --report
 #       The same, as "report NAME=VALUE" lines for maia-setup.
 #   maia-db-check --check
@@ -151,9 +154,41 @@ sub server_version {
 }
 
 sub server_major_pg {
-    my ($n) = $dbh->selectrow_array("SHOW server_version_num");
-    return int($n / 10000);
+    my ($v) = $dbh->selectrow_array("SHOW server_version");
+    return $v =~ /^(\d+)/ ? $1 : 0;
 }
+
+# What this Maia needs, where the server is older than that; else undef. It
+# keeps subjects and names as utf8mb4, and maiadbtool.pl and the web interface
+# use what came with these versions.
+sub server_too_old {
+    my ($v) = $dbh->selectrow_array($is_mysql ? 'SELECT VERSION()' : 'SHOW server_version');
+    my @v = $v =~ /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/ or return undef;
+    my $n = sprintf('%03d%03d%03d', map { $_ || 0 } @v[0 .. 2]);
+    return $n lt '005005003' ? 'MySQL 5.5.3' : undef if $is_mysql;
+    return $n lt '009004000' ? 'PostgreSQL 9.4' : undef;
+}
+
+# What System Configuration names of the host Maia runs on: the mail server,
+# with its port, and each template file that is not in this container, as
+# [LABEL, PATH]. Only maia-cron has the site's templates.
+my $template_dir = '/var/lib/maia/templates';
+sub places {
+    my ($server, $port, $reminder, $newuser) = eval {
+        local $dbh->{PrintError} = 0;
+        $dbh->selectrow_array('SELECT smtp_server, smtp_port, reminder_template_file, newuser_template_file FROM maia_config WHERE id = 0');
+    };
+    my @gone;
+    if (find_program('maia-cron-run')) {
+        for my $t (['E-mail reminder template file', $reminder], ['Template file for e-mail sent to new users', $newuser]) {
+            my ($label, $path) = @$t;
+            next unless defined $path && $path ne '';
+            push @gone, [$label, $path] unless -f ($path =~ m{^/} ? $path : "$template_dir/$path");
+        }
+    }
+    return (defined $server && $server ne '' ? $server : undef, $port, @gone);
+}
+sub is_loopback { my ($h) = @_; return defined $h && $h =~ /^(?:localhost|127\.[0-9.]+|\[?::1\]?)\z/i; }
 
 sub database_bytes {
     my ($bytes) = $dbh->selectrow_array(
@@ -335,7 +370,9 @@ sub report {
     $r{bytes}   = database_bytes();
     $r{tables}  = !@missing ? 'all' : @missing == @expected ? 'none' : 'some';
 
-    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet, $named);
+    my $needs = server_too_old();
+
+    my (@layout_lines, $bayes, $accounts, $txrep, $limit, $packet, $named, $smtp, $smtp_port, @gone);
     if ($r{tables} eq 'all') {
         my $option = layout_option('check');
         if (!defined $option) {
@@ -356,6 +393,7 @@ sub report {
         ($limit, $packet) = size_limits();
         $txrep = $present{txrep} ? txrep_names() : {};
         $named = account_names();
+        ($smtp, $smtp_port, @gone) = places();
     }
     my ($bayes_user, $txrep_user) = sa_user_names();
     my ($tool, $why_not) = dump_tool();
@@ -365,12 +403,13 @@ sub report {
         && $dbh->selectrow_array("SELECT COUNT(*) FROM maia_docker_shared WHERE name = 'bundle'")) ? 1 : 0;
 
     if ($opt{check}) {
-        check_lines(\%r, \@missing, \@layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user);
+        check_lines(\%r, \@missing, \@layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user, $needs, $smtp, @gone);
         return 0;
     }
     if ($opt{report}) {
         print "report status=ok\n";
         print "report version=$r{version}\n";
+        print "report needs=$needs\n" if defined $needs;
         print "report size_mb=" . int($r{bytes} / 1048576 + 0.5) . "\n";
         print "report tables=$r{tables}\n";
         print "report missing=@missing\n" if $r{tables} eq 'some';
@@ -391,6 +430,9 @@ sub report {
                 print "report accounts_example=$named->{example}\n" if defined $named->{example};
             }
             print "report domains=" . domain_count() . "\n";
+            print "report smtp_server=" . one_line($smtp) . "\n" if defined $smtp;
+            print "report smtp_port=$smtp_port\n" if defined $smtp && defined $smtp_port;
+            print "report template_gone=" . one_line("$_->[0]: $_->[1]") . "\n" for @gone;
             if (my $plan = $named ? names_plan() : undef) {
                 print "report names_$_=$plan->{$_}\n" for qw(short migrate kept);
                 print "report names_differ=" . one_line($_) . "\n" for @{ $plan->{differs} };
@@ -410,6 +452,7 @@ sub report {
     my $size = $r{bytes} >= 1073741824 ? sprintf('%.1f GB', $r{bytes} / 1073741824)
                                         : sprintf('%d MB', $r{bytes} / 1048576 + 0.5);
     print "Database: $r{version}, $db->{user}\@$db->{host}/$db->{name}, $size\n";
+    print "  This server is too old for this Maia, which needs $needs or later\n" if defined $needs;
     if ($r{tables} eq 'none') {
         print "Maia's tables: none. maia-db-init sets up an empty database.\n";
         return 0;
@@ -460,6 +503,9 @@ sub report {
                 . "  (maia-cron-run maiadbtool.pl --check-account-names lists them)\n" if $plan->{migrate} || @{ $plan->{cannot} };
         }
     }
+    print "Rescued mail goes through: $smtp" . (defined $smtp_port ? " port $smtp_port" : '')
+        . (is_loopback($smtp) ? ', which in a container is that container' : '') . "\n" if defined $smtp;
+    print "Not here: $_->[1] (\"$_->[0]\" in System Configuration)\n" for @gone;
     print "These containers use: $bayes_user for Bayes (MAIA_BAYES_USER), "
         . "$txrep_user for the sender reputation (MAIA_TXREP_USER)\n";
     print "Backup before a change: " . ($tool ? "$tool, with --backup DIR" : "not from here: $why_not") . "\n";
@@ -468,7 +514,7 @@ sub report {
 
 # --- for maia-setup --check ----------------------------------------------------------
 sub check_lines {
-    my ($r, $missing, $layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user) = @_;
+    my ($r, $missing, $layout_lines, $bayes, $txrep, $limit, $packet, $named, $bayes_user, $txrep_user, $needs, $smtp, @gone) = @_;
     my $line = sub { my ($word, $text) = @_; print "$word " . one_line($text) . "\n"; };
     my $run = 'docker compose run --rm --no-deps maia-cron maia-db-check';
     if ($r->{tables} ne 'all') {
@@ -479,6 +525,10 @@ sub check_lines {
         return;
     }
     $line->('ok', "it answers: $r->{version}, $db->{user}\@$db->{host}/$db->{name}, " . int($r->{bytes} / 1048576 + 0.5) . ' MB');
+    if (defined $needs) {
+        $line->('bad', "$r->{version} is too old for this Maia, which needs $needs or later");
+        $line->('do', './maia-setup --import-db copies it into a newer server ("An old database, copied into a new one" in docs/moving.md)');
+    }
     if ($r->{layout} eq 'current') {
         $line->('ok', "its layout is this version's");
     } elsif ($r->{layout} eq 'upgrade') {
@@ -528,6 +578,16 @@ sub check_lines {
                 $line->('note', "$plan->{migrate} accounts still have the part before the \@ for a name; ./maia-setup offers to name them by their address, as new ones are");
             }
         }
+    }
+
+    # What it still has of the host it was set up on.
+    if (is_loopback($smtp)) {
+        $line->('warn', "mail rescued from the quarantine goes through $smtp, which in a container is that container: it would not get out");
+        $line->('do', 'name your Maia mail server as "Downstream SMTP server" in System Configuration (maia-mx, where it runs beside these)');
+    }
+    for my $t (@gone) {
+        $line->('warn', "System Configuration names a template that is not here: $t->[1] (\"$t->[0]\")");
+        $line->('do', "set it to $template_dir/" . ($t->[1] =~ m{([^/]+)\z} ? $1 : '') . ", and put a template of your own in /opt/maia/templates under that name");
     }
 
     # The largest message.

@@ -18,7 +18,7 @@ ok()   { printf 'ok   - %s\n' "$*"; }
 fail() { printf 'FAIL - %s\n' "$*"; failures=$((failures + 1)); }
 net=maia-dbimport-$$
 work=$(mktemp -d)
-trap 'docker rm -f "$net-new" "$net-newpg" "$net-mysql" "$net-pgsql" >/dev/null 2>&1; docker network rm "$net" >/dev/null 2>&1; rm -rf "$work"' EXIT
+trap 'docker rm -f "$net-new" "$net-newpg" "$net-mysql" "$net-pgsql" "$net-mysql8" >/dev/null 2>&1; docker network rm "$net" >/dev/null 2>&1; rm -rf "$work"' EXIT
 docker network create "$net" >/dev/null
 
 note "servers: maia-database, a PostgreSQL for a new database, and one of each kind with old ones"
@@ -62,6 +62,14 @@ old_password="it's \"old\""
 source_of() { printf 'type\t%s\nhost\t%s\nport\t\nname\tmaia\nuser\tmaia\npassword\t%s\n' "$1" "$net-$1" "${2:-$old_password}"; }
 within tool new maia-db-check </dev/null || { fail "maia-database did not come up"; docker logs "$net-new" 2>&1 | tail -n 10; exit 1; }
 set_up newpg maia-db-init </dev/null >"$work/init" 2>&1 || { fail "a new database on PostgreSQL"; cat "$work/init"; exit 1; }
+# in_new SQL, in_newpg SQL: what the new databases say, as one line
+in_new() { tool new sh -c 'MYSQL_PWD=$MAIA_DB_PASSWORD mariadb --skip-ssl-verify-server-cert -h "$MAIA_DB_HOST" -u maia -N -B maia' <<<"$1" | tr '\t\n' '||'; }
+in_newpg() { docker exec -i "$net-newpg" psql -X -q -A -t -U maia maia <<<"$1" | tr '\n' '|'; }
+if [ "$(in_newpg 'SELECT reminder_template_file, newuser_template_file FROM maia_config')" = '/var/lib/maia/templates/reminder.tpl|/var/lib/maia/templates/newuser.tpl|' ]; then
+    ok "a new database on PostgreSQL names the mail templates with their path, which maiad needs"
+else
+    fail "the templates of a new database on PostgreSQL: $(in_newpg 'SELECT reminder_template_file, newuser_template_file FROM maia_config')"
+fi
 # (maia-database has no SpamAssassin: the mail filter loads the rules' names.)
 set_up new maia-as-maia /var/lib/maia/scripts/load-sa-rules.pl </dev/null >"$work/init" 2>&1 || { fail "today's rules in maia-database"; tail -n 20 "$work/init"; }
 ok "they run"
@@ -83,7 +91,15 @@ if grep -q '^report status=ok$' "$work/report" && grep -q '^report source_schema
 else
     fail "--report:"; cat "$work/report"
 fi
-if source_of mysql | tool new maia-db-import --copy >"$work/copy" 2>&1; then arrived new mysql 1.0.2a "MySQL, the layout of 1.0.2a, into maia-database"; else fail "--copy from MySQL:"; cat "$work/copy"; fi
+if source_of mysql | tool new maia-db-import --copy >"$work/copy" 2>&1; then arrived new mysql 1.0.2a "MySQL, the layout of 1.0.2a, into maia-database"
+    if grep -q '^  size_limit: 26214400 (the old database has 1000000)$' "$work/copy" && grep -q '^  smtp_server: maia-mx (the old database has old.example.org)$' "$work/copy"; then
+        ok "the settings that stay are named, with what the old database has; its limit of 1 MB is not taken"
+    elif [ "$(in_new "SELECT column_default FROM information_schema.columns WHERE table_name = 'maia_config' AND column_name = 'size_limit'" | tr -dc 0-9)" = 1000000 ]; then
+        ok "(this source's own limit is 1 MB)"
+    else
+        fail "the settings that stay:"; cat "$work/copy"
+    fi
+else fail "--copy from MySQL:"; cat "$work/copy"; fi
 if tool new maia-db-check --check </dev/null 2>/dev/null | grep '^bad' >"$work/bad"; then fail "maia-db-check finds:"; cat "$work/bad"; else ok "maia-db-check has nothing against it"; fi
 set_up new maia-as-maia /var/lib/maia/scripts/maiadbtool.pl --check-layout </dev/null >"$work/layout" 2>&1 && ok "its layout is the current one" || { fail "the layout after the copy:"; cat "$work/layout"; }
 if tool new sh -c 'grep -q -- "--check-data" /var/lib/maia/scripts/maiadbtool.pl' </dev/null; then
@@ -98,6 +114,46 @@ if source_of pgsql | tool new maia-db-import --copy --replace >"$work/copy" 2>&1
 if source_of mysql | tool newpg maia-db-import --copy >"$work/copy" 2>&1; then arrived newpg mysql 1.0.2a "MySQL into a PostgreSQL database"; else fail "--copy into PostgreSQL:"; cat "$work/copy"; fi
 load pgsql 1.0.2a
 if source_of pgsql | tool newpg maia-db-import --copy --replace >"$work/copy" 2>&1; then arrived newpg pgsql 1.0.2a "PostgreSQL, the layout of 1.0.2a, into a PostgreSQL database"; else fail "--copy from PostgreSQL to PostgreSQL:"; cat "$work/copy"; fi
+
+note "routes, and domains that only the new database has"
+own="UPDATE maia_domains SET transport = 'smtp:[new-home.example.net]' WHERE domain = '@example.net'; INSERT INTO maia_domains (domain, routing_domain, transport) VALUES ('@only-here.example', 'only-here.example', 'smtp:[10.9.9.9]');"
+routes="SELECT CONCAT(domain, ' ', transport) FROM maia_domains WHERE domain <> '@.' ORDER BY domain"
+load pgsql 1.0
+for to in new newpg; do
+    source_of pgsql | tool "$to" maia-db-import --copy --replace >"$work/copy" 2>&1 || { fail "[$to] --copy:"; cat "$work/copy"; }
+    "in_$to" "$own" >/dev/null
+    source_of pgsql | tool "$to" maia-db-import --report 2>/dev/null | grep -q '^report target_routes=3$' || fail "[$to] --report does not count the routes"
+    if source_of pgsql | tool "$to" maia-db-import --copy --replace --keep-routes >"$work/copy" 2>&1 \
+            && [ "$("in_$to" "$routes")" = '@example.net smtp:[new-home.example.net]|@example.org smtp:[10.0.0.9]|' ] \
+            && grep -q '^Only the new database had the domain only-here.example, which is gone with this (its route: smtp:\[10.9.9.9\]).$' "$work/copy"; then
+        ok "[$to] --keep-routes: a domain with a route here keeps it, and one that only this database had is named"
+    else
+        fail "[$to] --keep-routes: $("in_$to" "$routes")"; cat "$work/copy"
+    fi
+    if source_of pgsql | tool "$to" maia-db-import --copy --replace >"$work/copy" 2>&1 && [ "$("in_$to" "$routes")" = '@example.net :|@example.org smtp:[10.0.0.9]|' ]; then
+        ok "[$to] without it, the old database's routes take their place"
+    else
+        fail "[$to] the old routes: $("in_$to" "$routes")"; cat "$work/copy"
+    fi
+done
+
+load pgsql 1.0.2a
+
+note "from MySQL 8.4, which lets a new account in with encryption only"
+docker run -d --name "$net-mysql8" --network "$net" -e MYSQL_ROOT_PASSWORD=root "${MYSQL_IMAGE:-mysql:8.4}" --max-allowed-packet=64M >/dev/null
+old_mysql8() { docker exec -i -e MYSQL_PWD=root "$net-mysql8" mysql --protocol=tcp -h 127.0.0.1 -uroot --default-character-set=latin1 "$@"; }
+if within old_mysql8 -e 'SELECT 1' \
+        && old_mysql8 -e "CREATE DATABASE maia CHARACTER SET latin1; CREATE USER maia IDENTIFIED BY 'it''s \"old\"'; GRANT SELECT ON maia.* TO maia" \
+        && perl "$root/tests/old-database.pl" mysql 1.0 | old_mysql8 --init-command="SET SESSION sql_mode=''" --max-allowed-packet=64M maia; then
+    if source_of mysql8 | sed 's/^type\tmysql8$/type\tmysql/' | tool new maia-db-import --copy --replace >"$work/copy" 2>&1; then
+        arrived new mysql 1.0 "$(sed -n 's/^Copied from .*, \(MySQL [0-9.]*\).*/\1/p' "$work/copy"), the layout of 1.0"
+    else
+        fail "--copy from MySQL 8.4:"; cat "$work/copy"
+    fi
+else
+    fail "MySQL 8.4 did not come up"; docker logs "$net-mysql8" 2>&1 | tail -n 5
+fi
+docker rm -f "$net-mysql8" >/dev/null 2>&1
 
 note "from dumps, with maia-export's options"
 docker exec -e MYSQL_PWD=root "$net-mysql" mariadb-dump --protocol=tcp -h 127.0.0.1 -uroot --skip-lock-tables --skip-add-locks --single-transaction --quick --hex-blob \
@@ -115,6 +171,29 @@ before=$(sums)
 status=0
 tool new maia-db-import --copy --replace --dump /work/half.gz </dev/null >"$work/copy" 2>&1 || status=$?
 if [ "$status" = 1 ] && grep -q -e 'is not a complete dump' -e 'cannot be read' "$work/copy" && [ "$(sums)" = "$before" ]; then ok "half a dump is refused"; else fail "half a dump: status $status"; cat "$work/copy"; fi
+# The new database as the old one, by its address where the other says its name
+for to in new newpg; do
+    kind=mysql; [ "$to" = new ] || kind=pgsql
+    status=0
+    there=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$net-$to")
+    was=$("in_$to" "SELECT COUNT(*), MAX(id) FROM maia_users")
+    printf 'type\t%s\nhost\t%s\nport\t\nname\tmaia\nuser\tmaia\npassword\tpw\n' "$kind" "$there" | tool "$to" maia-db-import --copy --replace >"$work/copy" 2>&1 || status=$?
+    if [ "$status" = 1 ] && grep -q 'is the one these containers use already' "$work/copy" && [ "$("in_$to" "SELECT COUNT(*), MAX(id) FROM maia_users")" = "$was" ]; then
+        ok "[$to] a database is not copied onto itself, whatever name leads to it"
+    else
+        fail "[$to] a copy onto itself: status $status"; cat "$work/copy"
+    fi
+done
+in_new 'ALTER TABLE maia_viruses_detected ENGINE=MyISAM' >/dev/null
+status=0
+source_of mysql | tool new maia-db-import --copy --replace >"$work/copy" 2>&1 || status=$?
+if [ "$status" = 1 ] && grep -q 'could not put back as they were: maia_viruses_detected (MyISAM)' "$work/copy"; then
+    ok "tables without transactions in the new database are refused"
+else
+    fail "MyISAM in the new database: status $status"; cat "$work/copy"
+fi
+in_new 'ALTER TABLE maia_viruses_detected ENGINE=InnoDB' >/dev/null
+before=$(sums)
 status=0
 source_of mysql wrong | tool new maia-db-import --copy --replace >"$work/copy" 2>&1 || status=$?
 if [ "$status" = 3 ] && grep -q 'does not answer' "$work/copy" && ! grep -q wrong "$work/copy"; then ok "a server that lets nobody in: status 3, and the password is not shown"; else fail "a wrong password: status $status"; cat "$work/copy"; fi

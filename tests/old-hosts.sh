@@ -28,7 +28,7 @@ case "${1:-}" in
         || { tail -n 20 /tmp/apt.log; fail "today's packages"; exit 1; }
     mkdir -p /usr/local/lib/maia /usr/share/maia/schema
     cp /repo/perl/MaiaDocker.pm /usr/local/lib/maia/
-    cp /schema/maia-mysql.sql /usr/share/maia/schema/
+    cp /schema/maia-mysql.sql /schema/maia-pgsql.sql /usr/share/maia/schema/
     service mariadb start >/dev/null 2>&1
     n=0; until mariadb-admin ping >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 1; n=$((n + 1)); done
     export MAIA_DB_TYPE=mysql MAIA_DB_HOST=127.0.0.1 MAIA_DB_PORT=3306 MAIA_DB_NAME=maia MAIA_DB_USER=maia MAIA_DB_PASSWORD=pw
@@ -55,6 +55,19 @@ case "${1:-}" in
             MAIA_TEST_RULES=no perl /repo/tests/old-database.pl --check $db 1.0.2a >/tmp/checked 2>&1 || failures=$((failures + 1))
             if grep '^FAIL' /tmp/checked >/dev/null; then grep -v '^ok' /tmp/checked; else ok "[$release, $db, $how] all of it arrived: $(grep -c '^ok' /tmp/checked) checks"; fi
         done
+    done
+    # Going on with the old database, on its old server: what maia-db-check says
+    # of it. Maia needs MySQL 5.5.3, which wheezy has, or PostgreSQL 9.4, which
+    # none of them has.
+    for db in mysql pgsql; do
+        case "$release:$db" in *:pgsql) needs="PostgreSQL 9.4" ;; wheezy:*) needs="" ;; *) needs="MySQL 5.5.3" ;; esac
+        if MAIA_DB_TYPE=$db MAIA_DB_HOST=old-host MAIA_DB_PORT="" MAIA_DB_USER=amavis MAIA_DB_PASSWORD="it's \"old\"" perl /repo/perl/maia-db-check --report >/tmp/report 2>&1 \
+                && grep '^report status=ok' /tmp/report >/dev/null && [ "$(sed -n 's/^report needs=//p' /tmp/report)" = "$needs" ] \
+                && grep '^report smtp_server=old.example.org' /tmp/report >/dev/null; then
+            ok "[$release, $db] maia-db-check: $(sed -n 's/^report version=//p' /tmp/report) $([ -z "$needs" ] && echo "can stay in use" || echo "is too old to stay in use")"
+        else
+            fail "[$release, $db] maia-db-check:"; cat /tmp/report
+        fi
     done
     [ "$failures" = 0 ]
     exit
@@ -85,7 +98,8 @@ case "${1:-}" in
     # The layout of the Maia source that the images are built from
     mkdir -p "$work/schema"
     repo=$(sed -n 's/^ARG MAIA_REPO=//p' "$root/Dockerfile" | head -n 1) ref=$(sed -n 's/^ARG MAIA_REF=//p' "$root/Dockerfile" | head -n 1)
-    if ( cd "$work" && git init -q source && cd source && git fetch -q --depth 1 "$repo" "$ref" && git show FETCH_HEAD:files/maia-mysql-linux.sql >"$work/schema/maia-mysql.sql" ); then
+    if ( cd "$work" && git init -q source && cd source && git fetch -q --depth 1 "$repo" "$ref" && git show FETCH_HEAD:files/maia-mysql-linux.sql >"$work/schema/maia-mysql.sql" \
+            && git show FETCH_HEAD:files/maia-pgsql.sql >"$work/schema/maia-pgsql.sql" ); then
         docker run --rm --network "$name" -v "$root:/repo:ro" -v "$work/files:/files:ro" -v "$work/schema:/schema:ro" debian:trixie-slim \
             sh /repo/tests/old-hosts.sh --today "$release" || failures=$((failures + 1))
     else
@@ -236,7 +250,7 @@ sed -i 's/^bind-address.*/bind-address = 0.0.0.0/' /etc/mysql/my.cnf
 n=0; until mysqladmin ping >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 1; n=$((n + 1)); done
 access=/tmp/un-mysql/maia-export-mail.example.org/database-access.txt
 mkdir /tmp/un-mysql; tar -xzf /files/mysql/maia-export-*.tar.gz -C /tmp/un-mysql
-sed -n -e '/^ *SET SESSION old_passwords/p' -e '/^ *GRANT SELECT/p' $access | sed -e 's/NEW-HOST/%/' -e "s/'its password'/'it''s \"old\"'/" >/tmp/grant.sql
+sed -n -e '/^ *SET SESSION old_passwords/p' -e '/^ *GRANT SELECT/p' -e '/^ *IDENTIFIED BY/p' $access | sed -e 's/NEW-HOST/%/' -e "s/'its password'/'it''s \"old\"'/" >/tmp/grant.sql
 if grep 'GRANT SELECT' /tmp/grant.sql >/dev/null && grep 'bind-address = 0.0.0.0' $access >/dev/null && mysql -uroot </tmp/grant.sql; then
     ok "MySQL lets the new host in with the lines that maia-export says"
 else

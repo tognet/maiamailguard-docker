@@ -20,11 +20,11 @@ ssh -t root@old-host sh maia-export
 scp 'root@old-host:maia-export-*.tar.gz' .
 ```
 
-It is written for the shells and tools that hosts of about 2008 and later
-have, and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It looks at what runs, what starts at
-boot, Postfix's settings, the web server's and the crontabs, says which parts
-of Maia this host seems to have, with the reason for each, and asks whether
-that is right. Then it packs what belongs to them:
+It is written for the shells and tools that hosts of about 2008 and later have,
+and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It looks at what
+runs, what starts at boot, Postfix's settings, the web server's and the
+crontabs, says which parts of Maia this host seems to have, with the reason for
+each, and asks whether that is right. Then it packs what belongs to them:
 
 | Part | What goes into the file |
 | --- | --- |
@@ -42,8 +42,12 @@ addresses.
 
 With it goes the key of mail stored encrypted, if there is one. Passwords
 for other mail servers (`smtp_sasl_password_maps`), those of Postfix's
-databases and TLS keys are left out, and named. The file holds the database's password, so it is written for root
-only: keep it that way, and delete it once the new host is set up.
+databases and TLS keys are left out, and named. The file holds the database's
+password, so it is written for root only: keep it that way, and delete it once
+the new host is set up.
+
+`maia-export` is the same file as in Maia Mailguard's own source, where
+`./install --import` reads what it packs on a host without containers.
 
 - `--show` says what it finds and writes nothing. `--yes` goes by what it
   finds without asking.
@@ -88,6 +92,8 @@ anything else; nothing in them is run, and they are not changed.
   `MAIA_SESSION_TIMEOUT`, `MAIA_ROUTING_DOMAIN`, the POP3 server. With the
   key in the folder, it is copied to `/opt/maia/keys`, for root only, and
   `MAIA_KEY_FILE` names it (see [Storing mail encrypted](mail.md#storing-mail-encrypted)).
+  A key that `maiad` would not start with, one that is not 56 bytes long or has
+  a zero byte in it, is not taken, and the list says so.
 - **Your own files.** What the site changed from Maia's own values goes into
   your files for the parts on this host: `scan/maiad.local.conf`,
   `cron/maia.local.conf` and `web/config.local.php`, after the comments of
@@ -121,7 +127,9 @@ From a file of `maia-export`'s, more comes along:
   answer that every server is listed, and would refuse all mail). Settings
   that `maia-mx` can have too, such as `header_checks` or access lists, go to
   `/opt/maia/mx/main.local.cf.imported`, each switched off, with their maps in
-  `/opt/maia/mx/imported`. The list says what became of the rest: networks and
+  `/opt/maia/mx/imported`. Where the filter was on another host, the list names
+  every host behind that name, with the `MAIA_SCAN_HOST` that does the same
+  here. It also says what became of the rest: networks and
   logins that sent mail out through the old host, for one, belong on your own
   mail server.
 - **Domains and routes.** `maia-mx` reads the domains it takes mail for, and
@@ -187,7 +195,15 @@ PostgreSQL and back works too. Rows are copied, not a dump loaded, as today's
   was.
 - **Kept from the new database:** where things are here (template files, the
   web interface's address, the mail server that rescued mail goes through, the
-  key file), the languages and the themes, and today's SpamAssassin rules.
+  key file), the languages and the themes, and today's SpamAssassin rules. The
+  old size limit is taken unless it is 1 MB, which every Maia before 1.0.6 had
+  without anyone choosing it. Settings that stay are listed, with what the old
+  database has.
+- **Routes:** where domains here have one already (Domain Transport), from the
+  old mail server's own maps or by hand, `maia-setup` asks whether they keep it,
+  and offers that. With `--yes`, `--keep-routes` does; without it, the old
+  database's take their place. Domains that only the new database had go, and
+  are named.
 - **Then** what the copy holds is looked at like any database in use: the
   names SpamAssassin's data is filed under, the accounts' names, the largest
   message, and the old mail server's domains and routes. After that Maia
@@ -198,6 +214,12 @@ about to take over: stop the old mail server, copy, and point the MX record
 here. A copy made earlier, to try things out, can be made again then; it takes
 the place of the first (`--replace` with `--yes`), after a backup in
 `/opt/maia/backups`.
+
+Two things are refused before anything is touched: a copy of the database onto
+itself, whatever name leads to it; and, on a MySQL or MariaDB server of your
+own, a new database with tables that have no transactions (MyISAM), as a copy
+that stops halfway could not put those back. `ALTER TABLE name ENGINE=InnoDB`
+changes one.
 
 By hand, the tool is `maia-db-import` in `maia-cron`; its `--report` only looks:
 
@@ -233,6 +255,13 @@ can lead to a few questions:
 - **The names of the accounts,** where they are the part before the @, and the
   login name that goes with them; see
   [The names of the accounts](web.md#the-names-of-the-accounts).
+- **A server that is too old:** Maia needs MySQL 5.5.3, any MariaDB of today,
+  or PostgreSQL 9.4. On an older one nothing is started; `--import-db`
+  [copies the database](#an-old-database-copied-into-a-new-one) to a newer one.
+- **The old host's own settings:** the mail server that rescued mail goes back
+  through, where it is `localhost` or the old host, and mail templates by paths
+  that are not here. Both stay as they are, for the old Maia may still use
+  them; the next steps say what to set in System Configuration, and to what.
 - **The largest message,** where this host runs the mail server: maiad's
   limit in the database against `MAIA_MESSAGE_SIZE_LIMIT`; see
   [Message size](mail.md#message-size).
@@ -262,6 +291,12 @@ docker compose run --rm --no-deps -v /opt/maia/backups:/backup \
 docker compose run --rm --no-deps maia-cron maia-db-check --migrate-names vscan --to maia
 docker compose up -d
 ```
+
+To put such a backup back, give it to `mariadb` or `psql`
+(`gunzip -c FILE | psql ...`). The image's `pg_dump` is newer than many servers:
+on PostgreSQL 16 and older, `psql` reports one error, that it does not know
+`transaction_timeout`, and goes on. All is there; only do not have it stop at the
+first error (`ON_ERROR_STOP`) or load it as one transaction (`-1`).
 
 `--migrate-names` takes several names, separated by commas. Without
 `--migrate-names`, keeping the old names is two lines in `.env`:

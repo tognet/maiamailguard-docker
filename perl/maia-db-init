@@ -244,6 +244,11 @@ if (defined(my $reinject_host = env_value('MAIA_REINJECT_HOST'))) {
     $seed{smtp_port}   = env_integer('MAIA_REINJECT_PORT', 10025);
 }
 
+# The mail templates, with their path: PostgreSQL's schema has the name alone,
+# which maiad, in a folder of its own, does not find.
+$dbh->do('UPDATE maia_config SET reminder_template_file = ?, newuser_template_file = ? WHERE id = 0', undef,
+         map { "/var/lib/maia/templates/$_.tpl" } qw(reminder newuser));
+
 if (%seed) {
     my @columns = sort keys %seed;
     $dbh->do("UPDATE maia_config SET " . join(', ', map { "$_ = ?" } @columns) . " WHERE id = 0",

@@ -433,18 +433,20 @@ def main():
     # Then --import-db there: the old database, as the old host's file says it,
     # with another server typed in, and the copy.
     log_before = open(log).read() if os.path.exists(log) else ""
+    os.environ["OLD_DB_ROUTES"] = "2"
     status, drawn, missing = drive([setup, "--import-db", "--dir", imported], [
         ("The old database", DOWN + DOWN + ENTER),          # the server
         ("Its name or address", BACKSPACE * 30 + "10.2.2.2" + ENTER),
         ("The old database", ENTER),
         ("Copy the old database?", ENTER),
+        ("Where the domains' mail goes", ENTER),            # keep the routes
         ("Check this Maia now?", ESC),
     ], seconds=30)
     asked = open(log).read()[len(log_before):] if os.path.exists(log) else ""
     if missing:
         fail(f"--import-db: the screen '{missing}' never came")
         print(drawn[-1500:])
-    elif status == 0 and "old database: host\t10.2.2.2" in asked and "maia-db-import --copy" in asked \
+    elif status == 0 and "old database: host\t10.2.2.2" in asked and "maia-db-import --copy --keep-routes" in asked \
             and asked.index("compose stop") < asked.index("maia-db-import --copy") < asked.index("maia-db-check --report") < asked.index("compose up -d (") \
             and "The old Maia, whose database was copied" in drawn:
         ok("--import-db through the menus: the old server as the file says it, another one typed in, the copy, and the start")

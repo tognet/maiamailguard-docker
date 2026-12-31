@@ -147,6 +147,8 @@ first, after a backup.
 
   --replace                    with --yes: this database has accounts or mail
                                already, which go
+  --keep-routes                domains here that have a route already (Domain
+                               Transport) keep it; without --yes it is asked
   MAIA_OLD_DB_HOST=...         another way to reach the old one than the file
                                says; also _TYPE (mysql, pgsql), _PORT, _NAME,
                                _USER and _PASSWORD

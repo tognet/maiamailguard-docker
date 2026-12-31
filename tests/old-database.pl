@@ -112,7 +112,7 @@ if (!$check) {
     print "INSERT INTO bayes_token (id, token, spam_count, ham_count, atime) VALUES " . join(', ', map { '(1, ' . $tok->($_) . ', 2, 1, 1262304000)' } @tokens) . ";\n";
     print "INSERT INTO bayes_seen (id, msgid, flag) VALUES (1, 'one\@sa_generated', 's');\n";
     print "INSERT INTO awl (username, email, ip, count, totscore) VALUES ('vscan', " . $data->('friend@example.com') . ", '10.1', 5, -3.25), ('vscan', " . $data->('odd@example.com') . ", 'none', 1, " . ($old && $mysql ? 'NULL' : 0) . ");\n";
-    print "UPDATE maia_config SET admin_email = 'postmaster\@example.org', banner_title = " . $text->("Filter f\xfcr alle") . ", reminder_template_file = 'old-reminder.tpl', smtp_server = 'old.example.org', size_limit = 1000000, key_file = '/old/key';\n";
+    print "UPDATE maia_config SET admin_email = 'postmaster\@example.org', banner_title = " . $text->("Filter f\xfcr alle") . ", reminder_template_file = 'old-reminder.tpl', smtp_server = 'old.example.org', size_limit = " . ($old ? 1000000 : 5000000) . ", key_file = '/old/key';\n";
     print "CREATE TABLE site_notes (id INT, note VARCHAR(20));\nINSERT INTO site_notes VALUES (1, 'not of Maia''s');\n";
     print "COMMIT;\n" if $mysql;
     exit 0;
@@ -166,7 +166,14 @@ is('every token of it', join('', sort map { $_->[0] } @{ $dbh->selectall_arrayre
 is('senders', one('SELECT username, email, ip, count, totscore, signedby FROM awl ORDER BY email'), 'vscan|friend@example.com|10.1|5|-3.25||vscan|odd@example.com|none|1|0|');
 is('a date of zero', one('SELECT expires FROM maia_tokens'), $mysql ? '1970-01-01 00:00:01' : '2010-02-03 04:05:06');
 my $config = one('SELECT admin_email, banner_title, size_limit, key_file, reminder_template_file, smtp_server FROM maia_config');
-is('settings: those of the site', $config =~ /^(.*?\|.*?\|.*?)\|/ ? $1 : $config, "postmaster\@example.org|Filter f\xc3\xbcr alle|1000000");
+# (1 MB was the limit that every old Maia had: the new one's own takes its place)
+my $limit = 5000000;
+if ($old) {
+    my ($default) = one("SELECT column_default FROM information_schema.columns WHERE LOWER(table_name) = 'maia_config' AND LOWER(column_name) = 'size_limit'"
+        . ($to_mysql ? ' AND table_schema = DATABASE()' : '')) =~ /(\d+)/;
+    $limit = $default;
+}
+is('settings: those of the site', $config =~ /^(.*?\|.*?\|.*?)\|/ ? $1 : $config, "postmaster\@example.org|Filter f\xc3\xbcr alle|$limit");
 is('and not those of the old host', $config =~ m{/old/key|old-reminder|old\.example\.org\z} ? $config : 'not there', 'not there');
 is('the schema version', one('SELECT MAX(version) FROM schema_info'), 15);
 # The next rows get numbers of their own.
