@@ -163,7 +163,7 @@ EOF
     ini_set('memory_limit', '128M');
 ?>
 EOF
-    printf 'not a real key\n' >"$dir/blowfish.key"
+    printf '%s\n' 'not a real key, but as long as one: 56 bytes, no zeros..' >"$dir/blowfish.key"
     ;;
 linux-1.05)
     cat >"$dir/maiad.conf" <<'EOF'
@@ -246,7 +246,7 @@ EOF
     $auth_imap_port = 143;
 ?>
 EOF
-    printf 'not a real key either\n' >"$dir/blowfish.key"
+    printf '%s\n' 'not a real key either, and as long as the others are too' >"$dir/blowfish.key"
     ;;
 syntax)
     # What the reader has to get right: strings and comments holding ; and #,

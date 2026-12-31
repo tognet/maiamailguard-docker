@@ -97,7 +97,7 @@ case "$*" in
             *--report*)
                 if [ -n "${OLD_DB_REPORT:-}" ]; then cat "$OLD_DB_REPORT"; else
                     printf '%s\n' "report source=amavis@mail.example.org:3306/maia" "report source_version=MySQL 5.0.51a" "report source_schema=9" "report source_mb=420" \
-                        "report source_mails=1234" "report source_accounts=56" "report source_domains=4" "report target_mails=0" "report target_accounts=0" "report status=ok"
+                        "report source_mails=1234" "report source_accounts=56" "report source_domains=4" "report target_mails=0" "report target_accounts=0" "report target_routes=${OLD_DB_ROUTES:-0}" "report status=ok"
                 fi ;;
             *) echo "Copied from the stand-in"; exit "${OLD_DB_COPY:-0}" ;;
         esac

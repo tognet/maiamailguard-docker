@@ -947,7 +947,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_keep_routes=0 want_db_own_backup=0 want_db_check=1
 import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -1020,6 +1020,7 @@ while [ "$#" -gt 0 ]; do
         --db-own-backup) want_db_own_backup=1 ;;
         --import-db) want_import_db=1 ;;
         --replace) want_replace=1 ;;
+        --keep-routes) want_keep_routes=1 ;;
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --import)
@@ -1097,6 +1098,7 @@ if [ "$want_import_db" = 1 ]; then
     [ "$want_join$want_share$want_sync$want_print" = 0000 ] || die "--import-db does only that: run it by itself, on a host that is set up"
 fi
 [ "$want_replace" = 0 ] || [ "$want_import_db" = 1 ] || die "--replace goes with --import-db"
+[ "$want_keep_routes" = 0 ] || [ "$want_import_db" = 1 ] || die "--keep-routes goes with --import-db"
 for _name in $cli_names; do
     case "$_name" in
         MAIA_OLD_DB_TYPE | MAIA_OLD_DB_HOST | MAIA_OLD_DB_PORT | MAIA_OLD_DB_NAME | MAIA_OLD_DB_USER | MAIA_OLD_DB_PASSWORD)
@@ -2398,6 +2400,17 @@ $(cat "$_diff.settings")" yes; then
 # --------------------------------------------------------------------------
 # --import-db: what an old Maia's database holds, copied into this one's
 # --------------------------------------------------------------------------
+# key_wrong FILE: what keeps maiad from starting with this key for mail stored
+# encrypted; nothing where it is a good one: 56 bytes, none of them zero, and at
+# most a line's end after them.
+key_wrong() {
+    _bytes=$(wc -c <"$1" | tr -d ' ')
+    _whole=$(dd if="$1" bs=56 count=1 2>/dev/null | tr -d '\000' | wc -c | tr -d ' ')
+    _after=$(dd if="$1" bs=56 skip=1 2>/dev/null | head -c 9 | tr '\000\r\n' '0rn')
+    case "$_after" in "" | n | rn) ;; *) _whole=0 ;; esac
+    if [ "$_whole" = 56 ]; then return 0; fi
+    if [ "$_bytes" = 56 ]; then echo "it has a byte of zero in it"; else echo "it has $_bytes bytes"; fi
+}
 # import_fact FOLDER NAME: from the manifest that maia-export wrote
 import_fact() { sed -n "s/^$2$tab//p" "$1/manifest" 2>/dev/null | head -n 1; }
 # What maia-export wrote of the database in the folder $old_db_from
@@ -2545,6 +2558,21 @@ Meanwhile this host's containers are stopped, but for the database. The old Maia
             stop "Not now; nothing is changed") || leave
         [ "$_go" = copy ] || leave
     fi
+    # Domains here that have a route already, set by hand or from the old mail
+    # server's own maps: the copy brings the old database's.
+    _routes=$(old_db_value target_routes)
+    if [ "${_routes:-0}" -gt 0 ] && [ "$want_keep_routes" = 0 ]; then
+        if [ "$mode" = none ]; then
+            say "  $_routes of this database's domains have a route of their own (Domain Transport); the old database's take their place (--keep-routes keeps them)"
+        else
+            _go=$(ui_menu "Where the domains' mail goes" "$_routes of the domains in this database have a route of their own: where their mail goes once it is filtered (Domain Transport). The old database has routes too, and they may be from before the move.
+
+A domain without a route here gets the old one either way." keep \
+                keep "Keep the routes that domains have here" \
+                old "Take the old database's routes") || leave
+            [ "$_go" != keep ] || want_keep_routes=1
+        fi
+    fi
     [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
 
     # Nothing of this host may use the database meanwhile.
@@ -2563,7 +2591,10 @@ Meanwhile this host's containers are stopped, but for the database. The old Maia
             || die "the backup did not finish (above); nothing was changed. Start the containers again: cd $dir && $compose_cmd up -d"
     fi
     say "Copying: maia-db-import --copy, in $old_db_with. With much mail this takes a while."
-    if [ "$_used" = 1 ]; then old_db_run --copy --replace; else old_db_run --copy; fi
+    set -- --copy
+    [ "$_used" = 0 ] || set -- "$@" --replace
+    [ "$want_keep_routes" = 0 ] || set -- "$@" --keep-routes
+    old_db_run "$@"
     case $? in
         0) ;;
         2) say "Some rows were left out (above); the rest is copied." ;;
@@ -2960,12 +2991,15 @@ import_read() {
             printf '%s\t%s\t%s\n' "$_host" "$_system" "$(import_part_names "$_parts")"
         done >"$import_out/exports"
     fi
-    # The encryption key: MAIA_KEY_FILE, when the key is in the folder too.
+    # The encryption key: MAIA_KEY_FILE, when the key is in the folder too, and
+    # one that maiad starts with.
+    import_key_bad=""
     import_key=$(sed -n "s/^key_file$tab//p" "$import_out/facts" 2>/dev/null | head -n 1)
     import_key_name=""
     if [ -n "$import_key" ]; then
         import_key_name=${import_key##*/}
-        if [ -f "$import_dir/$import_key_name" ]; then
+        [ ! -f "$import_dir/$import_key_name" ] || import_key_bad=$(key_wrong "$import_dir/$import_key_name")
+        if [ -f "$import_dir/$import_key_name" ] && [ -z "$import_key_bad" ]; then
             # shellcheck disable=SC2034 # read through fget and fwhere
             f_MAIA_KEY_FILE=/etc/maia/keys/$import_key_name
             # shellcheck disable=SC2034
@@ -4906,7 +4940,11 @@ import_write() {
     # The key of the mail stored encrypted, beside the others' (MAIA_KEY_FILE)
     if [ -n "$import_key_name" ] && { here scan || here web || here cron; }; then
         _key=$maia_dir/keys/$import_key_name
-        if ! grep -q "^MAIA_KEY_FILE$tab" "$import_out/taken" 2>/dev/null; then
+        if [ -n "$import_key_bad" ]; then
+            import_key_status=bad
+            printf 'missing\t%s, which the old files name, is not a key that maiad starts with: %s. It needs 56 bytes, none of them zero. So it was not taken, and mail is not stored encrypted; mail that the old Maia did store with it stays unreadable. For a new key: docs/mail.md, "Storing mail encrypted"\n' \
+                "$import_key" "$import_key_bad" >"$import_out/key"
+        elif ! grep -q "^MAIA_KEY_FILE$tab" "$import_out/taken" 2>/dev/null; then
             if [ -f "$import_dir/$import_key_name" ]; then
                 import_key_status=given
             else
@@ -5089,7 +5127,7 @@ fi
 if { ! here database || [ "$after_import_db" = 1 ]; } && [ "$db_in_use" = 1 ] && [ "$want_db_check" = 1 ]; then
     if here cron; then db_check_with=maia-cron; elif here scan; then db_check_with=maia-scan; fi
 fi
-db_backup_dir="" db_moved_from="" db_packet_note="" db_renamed=0
+db_backup_dir="" db_moved_from="" db_packet_note="" db_place_note="" db_renamed=0
 
 # compose_run ARGS... SERVICE COMMAND...: a container of its own for one
 # command, without starting the others.
@@ -5171,6 +5209,25 @@ db_write_env() {
     say "Wrote $target${_changed:+: ${_changed% }}"
 }
 
+# old_host_name NAME: is this mail server one that containers cannot mean, or
+# the old host itself? Prints why.
+old_host_name() {
+    case "$1" in
+        localhost | 127.* | ::1 | "[::1]")
+            echo "which in a container is that container itself"
+            return 0 ;;
+    esac
+    for _d in "$(get MAIA_DIR)"/import/*; do
+        [ -f "$_d/manifest" ] || continue
+        _host=$(import_fact "$_d" host)
+        if [ -n "$_host" ] && { [ "$1" = "$_host" ] || [ "$1" = "${_host%%.*}" ]; }; then
+            echo "the old host"
+            return 0
+        fi
+    done
+    return 1
+}
+
 db_check() {
     say ""
     say "Building the images, then looking at the database before anything starts."
@@ -5218,6 +5275,23 @@ The containers can start all the same; run it yourself later:
         return 0
     fi
     say "  $(db_value version), $(db_value size_mb) MB, Maia's tables: $(db_value tables)"
+
+    # --- a server that this Maia cannot use
+    if [ -n "$(db_value needs)" ]; then
+        _text="The database is on $(db_value version), and this Maia needs $(db_value needs) or later: it does not work with that server.
+
+The server can stay as it is, for the old Maia. This one gets a new database, here (the part \"database\") or on a newer server: run maia-setup again and answer so, with --database-new. Then
+
+  cd $dir && ./maia-setup --import-db
+
+copies everything over. It reads servers this old."
+        if [ "$(db_ask "The database server is too old" "$_text" stop \
+                stop "Stop here; nothing is started" \
+                start "Start the containers all the same")" != start ]; then
+            [ "$mode" = none ] && show_text "$_text"
+            db_stop "The database server is too old for this Maia."
+        fi
+    fi
 
     # --- Maia's tables
     case "$(db_value tables)" in
@@ -5522,6 +5596,22 @@ With the part before the @ (0), every one of them logs in, by typing the full ad
                 full) say "  logins: by the full address; $_short accounts named by the part before the @ cannot log in" ;;
                 *) db_stop "Stopped before the login name was settled." ;;
             esac
+        fi
+    fi
+
+    # --- what System Configuration has of the host it was set up on
+    if here cron || here web; then
+        _smtp=$(db_value smtp_server)
+        if [ -n "$_smtp" ] && _why=$(old_host_name "$_smtp"); then
+            _here=$(get MAIA_REINJECT_HOST)
+            [ -n "$_here" ] || { here mx && _here=maia-mx; }
+            db_place_note="Mail rescued from the quarantine goes through $_smtp, $_why. Once the old host is out of use, set \"Downstream SMTP server\" to ${_here:-one of your Maia mail servers}, port 10025."
+            say "  rescued mail goes through $_smtp, $_why; the next steps say what to change"
+        fi
+        _gone=$(db_values template_gone)
+        if [ -n "$_gone" ]; then
+            db_place_note="$db_place_note${db_place_note:+ }Mail templates that are not in these containers: $(printf '%s\n' "$_gone" | awk '{ printf "%s%s", (NR > 1 ? "; " : ""), $0 }'). They are in /var/lib/maia/templates here, with your own from $(get MAIA_DIR)/templates among them."
+            say "  mail templates that are not here: $(printf '%s\n' "$_gone" | sed 's/^[^:]*: //' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }'); the next steps say what to change"
         fi
     fi
 
@@ -6045,6 +6135,7 @@ fi
         case "$import_key_status" in
             copied | same | given) echo "     - mail it stored encrypted: its key is in $maia_dir/keys (MAIA_KEY_FILE);" ;;
             differs) echo "     - mail it stored encrypted: its key could not be put in $maia_dir/keys (above);" ;;
+            bad) echo "     - mail it stored encrypted: its key is not one that maiad takes (above);" ;;
             *)
                 if printf '%s' "$other_lines" | grep -q '^MAIA_KEY_FILE=.'; then
                     echo "     - mail it stored encrypted: its key is in place (MAIA_KEY_FILE);"
@@ -6116,6 +6207,12 @@ fi
         echo "       MAIA_ADDRESS_REWRITING_TYPE=4 in its .env as well, before anyone logs"
         echo "       in there: with 0, a login gives the account its short name again;"
         echo "     - the way back is in docs/web.md (\"The names of the accounts\")."
+        _n=$((_n + 1))
+    fi
+    if [ -n "$db_place_note" ]; then
+        echo "  $_n. In the web interface, under Admin, System Configuration, this database"
+        echo "     still has settings of the old host:"
+        printf '%s\n' "$db_place_note" | fold -s -w 68 | sed -e 's/ *$//' -e 's/^/     /'
         _n=$((_n + 1))
     fi
     if [ -n "$db_packet_note" ]; then

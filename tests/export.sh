@@ -134,7 +134,17 @@ case " \$* " in *" --help "*) echo "  -W  force password prompt"; exit 0 ;; *" -
 if grep -q 'SELECT domain, transport' "$work/client/log"; then printf 'example.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525\nplain.example\t\n'
 else printf 'example.net\t1\nexample.com\t1\nplain.example\t1\n'; fi
 X
-    chmod 755 "$work/client/psql"
+    # The name of its filter: one host, or three with that name in the DNS
+    cat >"$work/client/host" <<X
+#!/bin/sh
+[ -e "$work/client/pool" ] || { echo "Host filter.example.net not found: 3(NXDOMAIN)"; exit 1; }
+case " \$* " in *" mx filter.example.net "*)
+    echo "filter.example.net mail is handled by 20 mx7.example.net."
+    echo "filter.example.net mail is handled by 10 mx5.example.net."
+    echo "filter.example.net mail is handled by 30 mx8.example.net." ;;
+esac
+X
+    chmod 755 "$work/client/psql" "$work/client/host"
     if PATH=$work/client:$PATH MAIA_EXPORT_ASK=1 export_from freebsd-sqlmx mx5.example.net --yes && unpack mx5.example.net \
             && [ "$(cat "$unpacked/postfix/files/usr/local/etc/postfix/routes.cf.list")" = $'example.net\tsmtp:[mail.example.net]\nexample.com\tsmtp:[10.0.0.20]:2525' ] \
             && [ "$(grep -c . "$unpacked/postfix/files/usr/local/etc/postfix/relaydomains.cf.list")" = 3 ] \
@@ -183,7 +193,20 @@ X
     else
         fail "a database that is away:"; cat "$work/said"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sqlaway/out"
     fi
-    rm -f "$files"/maia-export-mx5* "$files"/maia-export-mx6*
+    rm -f "$files"/maia-export-mx5* "$files"/maia-export-mx6* "$work/client/away"
+    touch "$work/client/pool"
+    new_host pool
+    if PATH=$work/client:$PATH MAIA_EXPORT_ASK=1 export_from freebsd-sqlmx mx5.example.net --yes && unpack mx5.example.net \
+            && [ "$(sed -n 's/^filter_host\tamavis:filter.example.net:10024\t//p' "$unpacked/manifest" | tr '\t\n' ' |')" = 'mx5.example.net here|mx7.example.net other|mx8.example.net other|' ] \
+            && import pool --import "$files"/maia-export-mx5* COMPOSE_PROFILES=mx,scan,web,cron MAIA_BASE_URL=https://maia.example.com/ \
+            && flat=$(tr '\n' ' ' <"$work/pool/out" | tr -s ' ') \
+            && grep -q 'filter.example.net:10024, is a name for several hosts: mx5.example.net (this host), mx7.example.net, mx8.example.net' <<<"$flat" \
+            && grep -q 'MAIA_SCAN_HOST="maia-scan mx7.example.net mx8.example.net" in .env' <<<"$flat"; then
+        ok "the hosts behind the name of a filter are listed, with what MAIA_SCAN_HOST makes of them"
+    else
+        fail "a filter's name for several hosts:"; grep '^filter' "$unpacked/manifest"; cat "$work/said"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/pool/out"
+    fi
+    rm -f "$files"/maia-export-mx5*
 
     note "[${shell[*]}] maia-export: what is asked and named"
     if printf '\n' | export_from freebsd-mxscan mx3.example.net && unpack mx3.example.net && parts_are scan,mx && said "Is that right?"; then
@@ -250,6 +273,19 @@ X
         ok "the key is in its place, and the old hosts' files are kept for root only"
     else
         fail "what is kept:"; ls -laR "$work/three/opt/import"
+    fi
+    # A key that maiad does not start with
+    new_host badkey
+    rm -rf "$work/badkey-file"
+    mkdir "$work/badkey-file"
+    tar -xzf "$files"/maia-export-mail* -C "$work/badkey-file"
+    printf 'much too short\n' >"$work/badkey-file/maia-export-mail.example.org/blowfish.key"
+    ( cd "$work/badkey-file" && tar -czf ../badkey/old.tar.gz maia-export-mail.example.org )
+    if import badkey --import "$work/badkey/old.tar.gz" && ! grep -q '^MAIA_KEY_FILE=.' "$work/badkey/opt/.env" && [ ! -e "$work/badkey/opt/keys/blowfish.key" ] \
+            && tr '\n' ' ' <"$work/badkey/out" | tr -s ' ' | grep -q 'is not a key that maiad starts with: it has 15 bytes'; then
+        ok "a key that maiad would not start with is not taken, and the list says why"
+    else
+        fail "a bad key:"; grep KEY "$work/badkey/opt/.env"; tail -n 60 "$work/badkey/out"
     fi
     new_host folder
     if import folder --import "$files" && cmp -s <(grep -v '^#\|PASSWORD' "$work/three/opt/.env" | sed 's,/three/,/folder/,') <(grep -v '^#\|PASSWORD' "$work/folder/opt/.env"); then
@@ -448,6 +484,19 @@ X
     else
         fail "a server that does not answer:"; cat "$work/filled/out"
     fi
+    # Domains here that have routes of their own
+    if OLD_DB_ROUTES=3 import_db filled --yes </dev/null && grep -q "3 of this database's domains have a route of their own .*(--keep-routes keeps them)" "$work/filled/out" && grep -q 'maia-db-import --copy (in' "$work/filled/log" \
+            && OLD_DB_ROUTES=3 import_db filled --yes --keep-routes </dev/null && ! grep -q 'have a route of their own' "$work/filled/out" && grep -q 'maia-db-import --copy --keep-routes (in' "$work/filled/log"; then
+        ok "with --yes, --keep-routes keeps the routes that domains have here, and without it that is said"
+    else
+        fail "--keep-routes:"; cat "$work/filled/out"; grep maia-db-import "$work/filled/log"
+    fi
+    if printf '%s\n' "" "" "" "" "" "" "" "" | OLD_DB_ROUTES=3 import_db filled --plain && grep -q "Where the domains' mail goes" "$work/filled/out" && grep -q -e '--copy --keep-routes (in' "$work/filled/log" \
+            && printf '%s\n' "" "" "" "" "" "" "" "2" "" | OLD_DB_ROUTES=3 import_db filled --plain && grep -q -e '--copy (in' "$work/filled/log"; then
+        ok "without --yes it is asked, and to keep them is what is offered"
+    else
+        fail "the question about routes:"; cat "$work/filled/out"; grep maia-db-import "$work/filled/log"
+    fi
     # As plain text: another server, Enter for the rest, and the copy
     if printf '%s\n' "" db.example.org "" "" "" "" "" | import_db filled --plain && grep -q '^old database: host	db.example.org$' "$work/filled/log" && grep -q -e '--copy' "$work/filled/log" && grep -q 'Copy the old database?' "$work/filled/out"; then
         ok "as plain text: each answer is offered, and the copy is asked about"
@@ -479,6 +528,7 @@ X
     refused "--import-db with an answer of .env's" "changes no answers: MAIA_MX_HOSTNAME" --import-db --yes MAIA_MX_HOSTNAME=mx.example.com
     refused "MAIA_OLD_DB_HOST without --import-db" "goes with --import-db" --yes MAIA_OLD_DB_HOST=x
     refused "--replace without --import-db" "--replace goes with --import-db" --replace --yes
+    refused "--keep-routes without --import-db" "--keep-routes goes with --import-db" --keep-routes --yes
 
     # What is no file of maia-export's. (A fresh folder for each: tar's own
     # protections are not relied on.)

@@ -305,6 +305,13 @@ my %why = (
     expire   => "the image sets it: old Bayes data is removed by maia-cron at night, not while a message waits",
 );
 my %file_changes;   # name => { line => [ text ] }
+# shown LINE: as it can be printed, without the password in it
+sub shown {
+    my ($line) = @_;
+    $line =~ s/^(\s*\S*(?:passw|secret)\S*\s+)\S.*/$1(not shown)/i;
+    $line =~ s/(\bpassword=)[^;\s]+/$1(not shown)/gi;
+    return $line;
+}
 sub change { my ($name, $n, $text) = @_; push @{ $file_changes{$name}{$n} }, "line $n: $text"; }
 sub changes_of {
     my ($name) = @_;
@@ -334,7 +341,7 @@ for my $name (@order) {
             env_line("MAIA_TXREP_SQL=0", "from $name: use_txrep 0");
             change($name, $i + 1, "left out: $line -- MAIA_TXREP_SQL=0 in .env turns sender reputation off");
         } else {
-            change($name, $i + 1, "left out: $line -- $why{$kind}");
+            change($name, $i + 1, 'left out: ' . shown($line) . " -- $why{$kind}");
         }
         $lines->[$i] = undef;
     }
@@ -437,7 +444,7 @@ for my $round (1 .. 4) {
             if (defined $index) {
                 (my $why = $message) =~ s/ in \Q$lint_dir\E\/[^ ]+ \(line \d+\): .*//;
                 $why =~ s/^config: //;
-                change($name, $index + 1, "left out: $files{$name}[$index] -- SpamAssassin, with the filter's plugins, says: $why");
+                change($name, $index + 1, "left out: " . shown($files{$name}[$index]) . " -- SpamAssassin, with the filter's plugins, says: $why");
                 $files{$name}[$index] = undef;
                 $fixed++;
                 next;
@@ -561,6 +568,7 @@ if (@env) {
 push @r, "";
 if (@left) {
     push @r, "SpamAssassin, with the filter's plugins, still says this about the result:";
+    s/(\(line \d+\): )(.*)/$1 . shown($2)/e for @left;
     push @r, map { "  $_" } @left;
 } else {
     push @r, "SpamAssassin, with the filter's plugins, reads the result without a complaint (spamassassin --lint).";

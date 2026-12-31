@@ -4,10 +4,11 @@
 #
 #   maia-db-import --report [--dump FILE]
 #       Looks at both, and changes nothing: "report NAME=VALUE" lines.
-#   maia-db-import --copy [--dump FILE] [--replace]
+#   maia-db-import --copy [--dump FILE] [--replace] [--keep-routes]
 #       Copies everything. A new database, with nothing in it but what
 #       maia-db-init puts there, is filled; one with accounts or mail of its own
-#       only with --replace, which drops them.
+#       only with --replace, which drops them. With --keep-routes a domain that
+#       has a route (Domain Transport) of its own in the new database keeps it.
 #
 # The old database is a server that answers, MySQL 5.0 or later or PostgreSQL
 # 8.1 or later, or a dump of maia-export's (--dump). How to reach the server is
@@ -25,11 +26,19 @@
 #
 # Kept from the new database: its languages and themes; the settings that say
 # where things are here (the template files, the web interface's address, the
-# mail server that rescued mail goes back through, the key file); and the names
-# of SpamAssassin rules that the old one does not know.
+# mail server that rescued mail goes back through, the key file), and the size
+# limit where the old one is 1 MB, as every Maia before 1.0.6 had it; and the
+# names of SpamAssassin rules that the old one does not know. Settings that stay
+# are named, with what the old database has, and so are domains that only the
+# new one had.
 #
-# All of it happens in one transaction: it is done completely, or not at all.
-# Nothing else may use the new database meanwhile.
+# maia_scripts/maia-db-import.pl in Maia's source does the same for a Maia
+# without containers. What is mended in one of them belongs in the other.
+#
+# All of it happens in one transaction: it is done completely, or not at all. So
+# tables of a kind that has none (MyISAM) are refused in the new database, and
+# so is the new database as the old one. Nothing else may use the new database
+# meanwhile.
 #
 # Exit status: 0 done; 2 done, but rows were left out, each kind named; 1
 # failed, nothing changed; 3 a database could not be reached.
@@ -44,14 +53,14 @@ use Getopt::Long qw(GetOptionsFromArray);
 $| = 1;
 
 my %opt;
-GetOptionsFromArray(\@ARGV, \%opt, 'report', 'copy', 'replace', 'dump=s', 'help|h') or usage(1);
+GetOptionsFromArray(\@ARGV, \%opt, 'report', 'copy', 'replace', 'keep-routes', 'dump=s', 'help|h') or usage(1);
 usage(0) if $opt{help};
-usage(1) if @ARGV || !($opt{report} xor $opt{copy}) || ($opt{replace} && !$opt{copy});
+usage(1) if @ARGV || !($opt{report} xor $opt{copy}) || (($opt{replace} || $opt{'keep-routes'}) && !$opt{copy});
 
 sub usage {
     my ($status) = @_;
     my $text = "usage: maia-db-import --report [--dump FILE]\n"
-             . "       maia-db-import --copy [--dump FILE] [--replace]\n"
+             . "       maia-db-import --copy [--dump FILE] [--replace] [--keep-routes]\n"
              . "       (how to reach the old server is read from standard input)\n";
     if ($status) { print STDERR $text; } else { print $text; }
     exit $status;
@@ -180,9 +189,15 @@ sub open_it {
     my $password = defined $f->{password} ? $f->{password} : '';
     my $dbh;
     if ($mysql) {
-        # No encryption: these servers have none that a client of today takes.
-        $dbh = DBI->connect("DBI:mysql:database=$f->{name};host=$f->{host};port=$port;mysql_connect_timeout=20;mysql_ssl=0",
-                            $f->{user}, $password, { PrintError => 0, RaiseError => 0, AutoCommit => 1, mysql_enable_utf8 => 0 });
+        # Encrypted first, where both can: MySQL 8 lets nobody in otherwise who
+        # was not there before. Old servers have no encryption that a client of
+        # today takes: so without it then, and as the client has it by itself.
+        for my $how (';mysql_ssl=1;mysql_ssl_optional=1', ';mysql_ssl=0', '') {
+            $dbh = DBI->connect("DBI:mysql:database=$f->{name};host=$f->{host};port=$port;mysql_connect_timeout=20$how",
+                                $f->{user}, $password, { PrintError => 0, RaiseError => 0, AutoCommit => 1, mysql_enable_utf8 => 0 });
+            # (nothing answers there, or it answers and says no)
+            last if $dbh || $DBI::err =~ /^(?:2002|2003|2005|1044|1045|1049|1130)\z/;
+        }
     } else {
         local $ENV{PGCONNECT_TIMEOUT} = 20;
         $dbh = DBI->connect("DBI:Pg:dbname=$f->{name};host=$f->{host};port=$port", $f->{user}, $password,
@@ -437,6 +452,19 @@ my $db    = db_settings();
 my $mysql = $db->{type} eq 'mysql';
 my $dbh;
 my %to;    # {TABLE}{COLUMN}
+# the_very DBH MYSQL: which database this is, by what its server says of itself,
+# whatever name or address leads there
+sub the_very {
+    my ($h, $is_mysql) = @_;
+    my @r = eval {
+        local $h->{RaiseError} = 1;
+        local $h->{PrintError} = 0;
+        $is_mysql ? $h->selectrow_array('SELECT @@hostname, @@port, @@datadir, DATABASE()')
+                  : $h->selectrow_array('SELECT EXTRACT(EPOCH FROM pg_postmaster_start_time()), current_database(), (SELECT oid FROM pg_database WHERE datname = current_database())');
+    };
+    # (a server that will not say)
+    return @r && !grep({ !defined } @r) ? join("\t", $is_mysql ? 'mysql' : 'pgsql', @r) : undef;
+}
 sub open_target {
     my $where = "$db->{user}\@$db->{host}:$db->{port}/$db->{name}";
     my $deadline = time + env_integer('MAIA_DB_WAIT', 60);
@@ -452,6 +480,14 @@ sub open_target {
     stop(1, 'target-empty', "the new database $where does not have Maia's tables yet (missing: @missing)") if @missing;
     my $rows;
     if ($mysql) {
+        # A copy that stops has to leave everything as it was.
+        my $kinds = $dbh->selectall_arrayref('SELECT t.table_name, t.engine FROM information_schema.tables t LEFT JOIN information_schema.engines e ON e.engine = t.engine '
+            . "WHERE t.table_schema = DATABASE() AND t.table_type = 'BASE TABLE' AND COALESCE(e.transactions, 'NO') <> 'YES' ORDER BY t.table_name");
+        my %maias = map { $_ => 1 } schema_tables($db->{type}), 'txrep';
+        if (my @fixed = map { "$_->[0] (" . ($_->[1] || '?') . ')' } grep { $maias{ lc $_->[0] } } @$kinds) {
+            stop(1, 'target-engine', "the new database $where has tables that a copy which stops half-way could not put back as they were: @fixed. "
+                . 'ALTER TABLE name ENGINE=InnoDB on that server changes them');
+        }
         $rows = $dbh->selectall_arrayref('SELECT table_name, column_name, data_type, character_maximum_length, is_nullable, column_default, character_set_name '
             . 'FROM information_schema.columns WHERE table_schema = DATABASE()');
     } else {
@@ -479,7 +515,7 @@ sub target_count { my ($table, $where) = @_; my ($n) = $dbh->selectrow_array("SE
 # Rows go in by the dozen; a large one, and any that the many fail with, by
 # itself.
 my $most = 4 * 1024 * 1024;
-my (%copied, %refused, @waiting, $waiting_bytes, $waiting_for);
+my (%copied, %refused, @only_new, @stays, @waiting, $waiting_bytes, $waiting_for);
 $waiting_bytes = 0;
 sub insert_rows {
     my ($table, $columns, $rows) = @_;
@@ -543,6 +579,7 @@ sub look {
     report('target_mails',    $mails);
     report('target_accounts', $accounts);
     report('target_domains',  target_count('maia_domains', "domain <> '\@.'"));
+    report('target_routes',   target_count('maia_domains', "domain <> '\@.' AND transport IS NOT NULL AND transport NOT IN ('', ':')"));
     return ($mails, $accounts);
 }
 
@@ -569,6 +606,7 @@ sub copy_all {
     my %theme  = map { $_->[1] => $_->[0] } @{ $dbh->selectall_arrayref('SELECT id, path FROM maia_themes') };
     my ($plain_theme) = sort { $a <=> $b } values %theme;
     my (%old_theme, %old_config);
+    my $routes = $dbh->selectall_arrayref("SELECT domain, transport FROM maia_domains WHERE domain <> '\@.' ORDER BY domain");
 
     $dbh->begin_work;
     $dbh->do("DELETE FROM $_") for @tables;
@@ -611,10 +649,17 @@ sub copy_all {
     my %keep = map { $_ => 1 } @kept_settings;
     # (a logo's link to a site of Maia's that is no more)
     if (defined $old_config{logo_url} && $old_config{logo_url} =~ /renaissoft|maiamailguard\.(?:com|org)|sourceforge/) { $keep{$_} = 1 for qw(logo_url); }
+    # (the largest mail that is scanned: 1 MB until 1.0.6, which nobody chose.
+    # maia-mx takes 25 MB, and what is between the two would be bounced.)
+    if (defined $old_config{size_limit} && $old_config{size_limit} eq '1000000') { $keep{$_} = 1 for qw(size_limit); }
     my @settings = grep { !$keep{$_} && $to{maia_config}{$_} } sort keys %old_config;
     if (@settings) {
         $dbh->do('UPDATE maia_config SET ' . join(', ', map { qt($_) . ' = ?' } @settings) . ' WHERE id = 0', undef,
                  map { fitted($old_config{$_}, $there->{maia_config}{$_}, $to{maia_config}{$_}) } @settings);
+    }
+    if (my @own = grep { $_ ne 'id' && $keep{$_} && defined $old_config{$_} && $old_config{$_} ne '' && $to{maia_config}{$_} } sort keys %old_config) {
+        my $here = $dbh->selectrow_hashref('SELECT * FROM maia_config WHERE id = 0') || {};
+        @stays = map { [$_, $old_config{$_}, $here->{$_}] } grep { !defined $here->{$_} || $here->{$_} ne $old_config{$_} } @own;
     }
     # Themes go by their folder; one that is no more becomes the first there is.
     for my $id (sort { $a <=> $b } keys %old_theme) {
@@ -637,6 +682,14 @@ sub copy_all {
             if ($known{ $r->{rule_name} }) { $set->execute((map { $r->{$_} } @now), $r->{rule_name}) if $set; }
             else { $add->execute(++$next, $r->{rule_name}, 0, map { $r->{$_} } @now); }
         }
+    }
+    # The new one's routes
+    for my $r (@$routes) {
+        my ($domain, $route) = @$r;
+        my ($there_too) = $dbh->selectrow_array('SELECT COUNT(*) FROM maia_domains WHERE domain = ?', undef, $domain);
+        if (!$there_too) { push @only_new, $r; next; }
+        next if !$opt{'keep-routes'} || !defined $route || $route eq '' || $route eq ':';
+        $dbh->do('UPDATE maia_domains SET transport = ? WHERE domain = ?', undef, $route, $domain);
     }
     # PostgreSQL: the next number of each table comes after the highest copied.
     if (!$mysql) {
@@ -667,6 +720,11 @@ if (!defined $opt{dump}) { read_facts(); }
 open_target();
 my $source = eval { defined $opt{dump} ? Source::Dump->open_it($opt{dump}) : Source::Server->open_it(\%wanted_facts) };
 stop(1, 'no-source', $@ || 'the old database could not be opened') unless $source;
+if ($source->{dbh} && ($source->{mysql} ? 1 : 0) == ($mysql ? 1 : 0)) {
+    my ($old, $new) = (the_very($source->{dbh}, $mysql), the_very($dbh, $mysql));
+    stop(1, 'same', "the old database, $source->{where}, is the one these containers use already ($db->{user}\@$db->{host}/$db->{name}): there is nothing to copy")
+        if defined $old && defined $new && $old eq $new;
+}
 my ($mails, $accounts) = eval { look($source) };
 stop(1, 'source-unfit', $@) if $@;
 if ($opt{report}) {
@@ -686,6 +744,11 @@ printf "Copied from %s, %s:\n", $source->{where}, $source->{version};
 for my $table (@tables) {
     next unless $copied{$table} || $refused{$table};
     printf "  %-32s %12s rows%s\n", $table, grouped($copied{$table} || 0), $refused{$table} ? ', and ' . grouped($refused{$table}{n}) . ' left out' : '';
+}
+printf "Only the new database had the domain %s, which is gone with this (its route: %s).\n", substr($_->[0], 1), defined $_->[1] && $_->[1] ne '' && $_->[1] ne ':' ? $_->[1] : 'none' for @only_new;
+if (@stays) {
+    print "Settings that stay as they are here:\n";
+    printf "  %s: %s (the old database has %s)\n", $_->[0], defined $_->[2] && $_->[2] ne '' ? $_->[2] : 'none', $_->[1] for @stays;
 }
 print "Changed on the way:\n" if %notes;
 printf "  %s, in %s rows\n", $_, grouped($notes{$_}) for sort keys %notes;

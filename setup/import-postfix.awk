@@ -57,9 +57,14 @@ function read_settings(    line, at, name) {
     }
     close(base "/postconf-n")
 }
-# What maia-export could not pack, and why
-function read_manifest(    line, f) {
-    while ((getline line < (base "/../manifest")) > 0) if (split(line, f, "\t") >= 3 && f[1] == "left") why_left[f[2]] = f[3]
+# What maia-export could not pack, and why; and the hosts it found behind the
+# name of a filter (a name can stand for several, by its MX records)
+function read_manifest(    line, f, n) {
+    while ((getline line < (base "/../manifest")) > 0) {
+        n = split(line, f, "\t")
+        if (n >= 3 && f[1] == "left") why_left[f[2]] = f[3]
+        if (n >= 4 && f[1] == "filter_host") { fh_filter[++n_fh] = f[2]; fh_host[n_fh] = f[3]; fh_is[n_fh] = f[4] }
+    }
     close(base "/../manifest")
 }
 # there FILE: 1 when it is there; an empty one is, too
@@ -407,6 +412,27 @@ function folded(start, s, rest,    f, n, i, line, all, empty) {
 }
 function item(s) { p(folded("  - ", s, "    ")) }
 function para(s) { p(folded("  ", s, "  ")) }
+# filter_text: where its filter was, unless that was on the host itself
+function filter_text(    filter, name, short, i, n, others, list, same, own) {
+    filter = value("content_filter")
+    if (filter == "" && n_fh) filter = fh_filter[1]
+    name = filter; sub(/^[^:]*:/, "", name)
+    short = name; sub(/^\[/, "", short); sub(/\]?(:[0-9a-z]+)?$/, "", short)
+    own = "maia-mx hands mail to the maia-scan beside it, or to the hosts that MAIA_SCAN_HOST names, tried in that order"
+    for (i = 1; i <= n_fh; i++) {
+        if (fh_filter[i] != filter) continue
+        n++
+        if (fh_is[i] != "here") others++
+        list = list (list == "" ? "" : ", ") fh_host[i] (fh_is[i] == "here" ? " (this host)" : "")
+        same = same (same == "" ? "" : " ") (fh_is[i] == "here" ? "maia-scan" : fh_host[i])
+    }
+    # (On the host itself, the filter needs no word.)
+    if (n && !others) return
+    if (n > 1)
+        item("Its filter, " name ", is a name for several hosts: " list ". " own ". As before, with maia-scan for this host\047s own: MAIA_SCAN_HOST=\"" same "\" in .env. Each of them has to let this host in.")
+    else if (short != "" && short != "localhost" && short !~ /^127\./ && short != "::1" && tolower(short) != myname)
+        item("Its filter was on another host, " name ". " own ".")
+}
 function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
     p("Postfix on " host ":")
     para("Its main.cf and master.cf are not copied. maia-mx writes its own, for a server that takes mail from the Internet for Maia's domains: the way to the filter and back, STARTTLS, and the question to your mail server whether a recipient exists. What this host had beyond that:")
@@ -421,11 +447,7 @@ function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
         if (n_domains > 12) p("-    ... and " (n_domains - 12) " more")
     }
     if (sql_maps != "" && n_domains) item("Those lists were in a database that Postfix asked (" sql_maps "). maia-mx asks Maia's own, and needs that one no more.")
-    # (Beside it, the filter needs no word.)
-    w[1] = value("content_filter"); sub(/^[^:]*:/, "", w[1])
-    r = w[1]; sub(/^\[/, "", r); sub(/\]?(:[0-9a-z]+)?$/, "", r)
-    if (r != "" && r != "localhost" && r !~ /^127\./ && r != "::1" && tolower(r) != myname)
-        item("Its filter was on another host, " w[1] ". maia-mx hands mail to the maia-scan beside it, or to the hosts that MAIA_SCAN_HOST names, tried in that order.")
+    filter_text()
     if (dotted_list != "") item("Whole branches of names (" dotted_list "): maia-mx takes the exact names in Maia's list only. Add the ones in use, each as a domain.")
     if (per_address != "") item("Routes for single addresses (" per_address "): Maia has one for a domain only. Your mail server can pass these on.")
     if (value("relay_recipient_maps") != "" || value("smtpd_recipient_restrictions") ~ /reject_unverified_recipient/)
