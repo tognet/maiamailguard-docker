@@ -52,10 +52,10 @@ with nothing but the standard tools every Linux has.
   root, it also offers to prepare the host: Docker on Linux (see
   [Docker on Linux](linux.md)), Podman on FreeBSD (see
   [On FreeBSD](freebsd.md)).
-- **An earlier installation's configuration.** `maia-export`, run on each old
-  host, packs it into one file; `--import FILE...` reads these, offers what
-  they say as the answers, and puts the settings the site changed into your
-  own files. `--import-db` then copies what its database holds into a new one.
+- **An earlier installation's configuration.** `--import you@old-host...` logs
+  in on each old host and fetches it, or reads the files that `maia-export`
+  wrote there. It offers what they say as the answers, and puts the settings
+  the site changed into your own files. `--import-db` then copies what its database holds into a new one.
   Nothing is done to the old installation. See
   [The settings of an earlier installation](moving.md#the-settings-of-an-earlier-installation).
 - **Hosts that share their settings.** `--share`, on the host that runs

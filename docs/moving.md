@@ -2,13 +2,50 @@
 
 One of the pages of [maiamailguard-docker](../README.md).
 [Coming from an earlier Maia](../README.md#coming-from-an-earlier-maia) there
-has the five steps of a move. This page has what happens in them.
+has the four steps of a move. This page has what happens in them.
 
 ## The settings of an earlier installation
 
 Two tools bring them over from a Maia installed without containers, from
 1.0.2 on: `maia-export` packs them on the old host, and `maia-setup
 --import` reads them on the new one. Neither changes anything on the old host.
+
+### Over ssh
+
+On the new host, name every old host or jail that has a part of Maia, with an
+account that you log in with there:
+
+```sh
+./maia-setup --import you@web1 you@mx1
+```
+
+`ssh://you@web1:2222` has a port, and `ssh://web1` is a name from your
+`~/.ssh/config`. Files and folders of `maia-export` can be among them. On each
+of these hosts:
+
+1. `ssh` logs in, once. It asks for a password, or whether the host's key is
+   right, as it always does.
+2. `maia-export` is put into a folder of that account's own in `/var/tmp`, and
+   run as root. Where the account is not root's, `sudo` or `doas` is used, or `su`,
+   whichever works there. They ask for the password themselves, on your
+   terminal: `maia-setup` never sees it, and keeps none. (Many systems let
+   nobody log in as root over ssh, so name your own account.)
+3. It says what the host seems to do for Maia, and asks whether that is right.
+4. What it packed comes back over the same connection, and that folder is
+   removed. Nothing is changed on the old host, and nothing is left there.
+
+If you started `maia-setup` with `sudo` or `doas`, `ssh` runs as you, with your
+keys and your `~/.ssh/config`; otherwise as root, with root's. With `--yes`
+nobody is asked: that needs a key, a host key that is known, and a way to
+become root there without a password.
+
+An old host's ssh server may know only methods that `ssh` does not use by itself
+any more, as they are weak; those of Debian 5 and 6 do. `maia-setup` says so,
+and asks whether to allow them for this one connection (with `--yes`,
+`MAIA_IMPORT_OLD_SSH=1` in the environment does). Some systems allow them for
+nobody, such as Rocky Linux 9 and later as they come: use files then.
+
+### With files
 
 `maia-export` is one file, beside `maia-setup`. Old hosts can rarely fetch it
 from GitHub themselves, so copy it there, and run it on every old host or
@@ -29,11 +66,14 @@ finds (`--yes`), so have a look first with `--show` in place of
     <maia-export >old-host.tar.gz )
 ```
 
-It is written for the shells and tools that hosts of about 2008 and later have,
-and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It looks at what
-runs, what starts at boot, Postfix's settings, the web server's and the
-crontabs, says which parts of Maia this host seems to have, with the reason for
-each, and asks whether that is right. Then it packs what belongs to them:
+### What is packed
+
+`maia-export` is written for the shells and tools that hosts of about 2008 and
+later have, and tested on Debian 5, 6 and 7 and in jails of FreeBSD 15. It
+looks at what runs, what starts at boot, Postfix's settings, the web server's
+and the crontabs, says which parts of Maia this host seems to have, with the
+reason for each, and asks whether that is right. Then it packs what belongs to
+them:
 
 | Part | What goes into the file |
 | --- | --- |
@@ -67,12 +107,13 @@ the new host is set up.
   `--no-dump` does not ask. On the host that has the database, it also says
   what would let the new host read from the server itself.
 
-Then, on the new host, with the files of all the old ones, or the folder
-they are in:
+With files, name all of them on the new host, or the folder they are in:
 
 ```sh
 ./maia-setup --import maia-export-*.tar.gz
 ```
+
+### What becomes of it
 
 Several old hosts can have the same part, such as three mail servers with a
 filter each. Where their files differ, one host's count: `maia-setup` asks
@@ -199,6 +240,10 @@ PostgreSQL and back works too. Rows are copied, not a dump loaded, as today's
   and `maia-setup` shows them again when it does not answer.
 - **From a dump** that `maia-export --dump` put into the file, it works
   without the server.
+- **Over ssh,** where the server does not let this host in, as many listen for
+  their own host alone: `--dump-from you@old-host` logs in on an old host that
+  reaches the database, has a dump made there, fetches it, copies from it, and
+  removes it. If `--import` had a login, the menus offer that by themselves.
 - **Meanwhile** this host's containers are stopped, but for the database. The
   copy is one transaction: it is made completely, or this database stays as it
   was.
