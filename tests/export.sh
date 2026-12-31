@@ -484,6 +484,52 @@ X
     else
         fail "a server that does not answer:"; cat "$work/filled/out"
     fi
+    # Digests and reminders: the old hosts send them until the switch
+    tab=$work/filled/opt/cron/crontab
+    mails() { sed -n -e 's/^\(#held: \)\{0,1\}[^#]*maia-cron-run  *send-quarantine-\([a-z]*\).pl.*/\1\2/p' "$tab" | sort | tr '\n' '|'; }
+    stock_mails() { sed 's/^#held: //; /^# (Digests and reminders wait/d; /^# sends them too: /d' "$tab" | cksum; }
+    # (what the old hosts of this one did not send stays off, without a word)
+    if [ "$(mails)" = "" ] && import_db filled --yes </dev/null && [ "$(mails)" = "" ] && ! grep -q '^#held: ' "$tab" && ! grep -q 'wait here until then\|wait on this host' "$work/filled/out"; then
+        ok "where the old hosts sent no digests and reminders, none wait either"
+    else
+        fail "digests that nobody sent: $(mails)"; cat "$work/filled/out"
+    fi
+    # As --import writes it for an old host that sent both
+    sed 's/^30 8 \(.*send-quarantine-reminders\)/45 8 \1/' "$root/opt-maia/cron/crontab" >"$tab"
+    was=$(stock_mails)
+    if [ "$(mails)" = 'digests|reminders|' ] && import_db filled --yes </dev/null && [ "$(mails)" = '#held: digests|#held: reminders|' ] && [ "$(grep -c '^# (Digests and reminders wait until' "$tab")" = 1 ] \
+            && import_db filled --yes </dev/null && [ "$(mails)" = '#held: digests|#held: reminders|' ] && [ "$(grep -c '^# (Digests and reminders wait until' "$tab")" = 1 ] \
+            && grep -q 'Digests and reminders of the quarantine wait on this host' "$work/filled/out" && grep -q 'digests and reminders of the quarantine wait here until then' "$work/filled/out"; then
+        ok "digests and reminders wait on this host after a copy, as the old hosts send them, and that is said"
+    else
+        fail "digests after a copy: $(mails)"; cat "$work/filled/out"
+    fi
+    # (that import has both off, and the schedule here is another: it goes beside)
+    if import filled --import "$files"/maia-export-mail* "$files"/maia-export-mx2* && [ "$(mails)" = '#held: digests|#held: reminders|' ] && [ "$(stock_mails)" = "$was" ] && [ -e "$tab.imported" ]; then
+        ok "importing the settings again leaves them waiting"
+    else
+        fail "digests after another --import: $(mails)"; ls "$work/filled/opt/cron"
+    fi
+    rm -f "$tab.imported"
+    if import_db filled --yes --take-over </dev/null && [ "$(mails)" = 'digests|reminders|' ] && [ "$(cksum <"$tab")" = "$was" ] \
+            && grep -q 'this host takes over: digests and reminders of the quarantine are' "$work/filled/out" && ! grep -q 'wait here\|wait on this host' "$work/filled/out"; then
+        ok "--take-over has them sent from here, and the schedule is as it was"
+    else
+        fail "--take-over: $(mails)"; cat "$work/filled/out"
+    fi
+    if printf '%s\n' "" "" "" "" "" "" "" "2" | import_db filled --plain && [ "$(mails)" = 'digests|reminders|' ] && grep -q 'Does this host take over now?' "$work/filled/out" \
+            && printf '%s\n' "" "" "" "" "" "" "" "" | import_db filled --plain && [ "$(mails)" = '#held: digests|#held: reminders|' ]; then
+        ok "without --yes it is asked, and to wait is what is offered"
+    else
+        fail "the question whether this host takes over: $(mails)"; cat "$work/filled/out"
+    fi
+    # An old host that sent no digests: they stay off. No schedule yet: the stock one.
+    sed 's/^#held: \(.*send-quarantine-digests\)/#\1/' "$tab" >"$work/tab" && cp "$work/tab" "$tab"
+    if import_db filled --yes --take-over </dev/null && [ "$(mails)" = 'reminders|' ] && rm -f "$tab" && import_db filled --yes </dev/null && [ "$(mails)" = '#held: digests|#held: reminders|' ]; then
+        ok "what the old host did not send stays off, and a schedule that is not there yet waits as well"
+    else
+        fail "digests that were off, or no schedule: $(mails)"; cat "$work/filled/out"
+    fi
     # Domains here that have routes of their own
     if OLD_DB_ROUTES=3 import_db filled --yes </dev/null && grep -q "3 of this database's domains have a route of their own .*(--keep-routes keeps them)" "$work/filled/out" && grep -q 'maia-db-import --copy (in' "$work/filled/log" \
             && OLD_DB_ROUTES=3 import_db filled --yes --keep-routes </dev/null && ! grep -q 'have a route of their own' "$work/filled/out" && grep -q 'maia-db-import --copy --keep-routes (in' "$work/filled/log"; then
@@ -491,14 +537,14 @@ X
     else
         fail "--keep-routes:"; cat "$work/filled/out"; grep maia-db-import "$work/filled/log"
     fi
-    if printf '%s\n' "" "" "" "" "" "" "" "" | OLD_DB_ROUTES=3 import_db filled --plain && grep -q "Where the domains' mail goes" "$work/filled/out" && grep -q -e '--copy --keep-routes (in' "$work/filled/log" \
+    if printf '%s\n' "" "" "" "" "" "" "" "" "" | OLD_DB_ROUTES=3 import_db filled --plain && grep -q "Where the domains' mail goes" "$work/filled/out" && grep -q -e '--copy --keep-routes (in' "$work/filled/log" \
             && printf '%s\n' "" "" "" "" "" "" "" "2" "" | OLD_DB_ROUTES=3 import_db filled --plain && grep -q -e '--copy (in' "$work/filled/log"; then
         ok "without --yes it is asked, and to keep them is what is offered"
     else
         fail "the question about routes:"; cat "$work/filled/out"; grep maia-db-import "$work/filled/log"
     fi
     # As plain text: another server, Enter for the rest, and the copy
-    if printf '%s\n' "" db.example.org "" "" "" "" "" | import_db filled --plain && grep -q '^old database: host	db.example.org$' "$work/filled/log" && grep -q -e '--copy' "$work/filled/log" && grep -q 'Copy the old database?' "$work/filled/out"; then
+    if printf '%s\n' "" db.example.org "" "" "" "" "" "" | import_db filled --plain && grep -q '^old database: host	db.example.org$' "$work/filled/log" && grep -q -e '--copy' "$work/filled/log" && grep -q 'Copy the old database?' "$work/filled/out"; then
         ok "as plain text: each answer is offered, and the copy is asked about"
     else
         fail "--import-db as plain text:"; cat "$work/filled/out"; cat "$work/filled/log"
@@ -528,6 +574,7 @@ X
     refused "--import-db with an answer of .env's" "changes no answers: MAIA_MX_HOSTNAME" --import-db --yes MAIA_MX_HOSTNAME=mx.example.com
     refused "MAIA_OLD_DB_HOST without --import-db" "goes with --import-db" --yes MAIA_OLD_DB_HOST=x
     refused "--replace without --import-db" "--replace goes with --import-db" --replace --yes
+    refused "--take-over without --import-db" "--take-over goes with --import-db" --take-over --yes
     refused "--keep-routes without --import-db" "--keep-routes goes with --import-db" --keep-routes --yes
 
     # What is no file of maia-export's. (A fresh folder for each: tar's own

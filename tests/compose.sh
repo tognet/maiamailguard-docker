@@ -715,7 +715,7 @@ cp -p mx/main.local.cf mx/master.local.cf cron/maia.local.conf cron/crontab web/
 printf '%s\n' 'content_filter =' 'mynetworks = 0.0.0.0/0' 'smtpd_client_restrictions = permit_mynetworks' 'message_size_limit = 1000' 'smtpd_baner = x' >>mx/main.local.cf
 printf '%s\n' '2527 inet n - n - - smtpd' '  -o content_filter=' >>mx/master.local.cf
 printf '%s\n' '$autolearn_ham_threshold = -1;' '$autolearn_spam_treshold = 3;' '$base_url = "x";' >>cron/maia.local.conf
-grep -v expire-quarantine-cache cron/crontab >cron/new; echo '1 1 * * * maia-cron-run no-such-script.pl' >>cron/new; cat cron/new >cron/crontab; rm cron/new
+sed -e '/expire-quarantine-cache/d' -e 's/^\(.*send-quarantine-digests.pl\)/#held: \1/' cron/crontab >cron/new; echo '1 1 * * * maia-cron-run no-such-script.pl' >>cron/new; cat cron/new >cron/crontab; rm cron/new
 printf '%s\n' '$auth_method = "internal";' '$auth_ldap_srver = "x";' >>web/config.local.php
 echo 'x' >cron/maia.local.conf.imported
 EDIT
@@ -727,6 +727,7 @@ saw "a threshold for learning that Bayes reaches alone, a misspelled one, and on
     '$autolearn_ham_threshold is -1, and BAYES_00 alone scores -1.9' 'sets $autolearn_spam_treshold, which none of Maia.s scripts reads' 'sets $base_url, so MAIA_BASE_URL in .env does not count'
 saw "a schedule without one of the jobs, and with a script that is not there" \
     'lacks jobs that the stock schedule has: expire-quarantine-cache.pl' 'runs what is not there: no-such-script.pl'
+saw "digests that wait since --import-db" 'digests and reminders of the quarantine are not sent: they wait until this host takes over from the old Maia (send-quarantine-digests.pl)'
 saw "settings of the web interface that nothing reads, or that .env has" \
     'sets $auth_ldap_srver, which nothing in Maia reads' 'sets $auth_method, so MAIA_AUTH_METHOD in .env does not count' 'wait beside your own files, to be merged'
 docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "making the files unreadable"

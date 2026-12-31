@@ -7,7 +7,12 @@
 # It looks around, says what this host seems to do for Maia, and asks whether
 # that is right. Nothing on this host is changed; the one file is all it writes.
 #
-# Old hosts can rarely fetch it themselves. From where this file is:
+# Maia Mailguard's own installer fetches it by itself, over ssh:
+#
+#   ./install --import you@old-host you@other-old-host
+#
+# Otherwise it is taken there by hand, as old hosts can rarely fetch it. From
+# where this file is:
 #
 #   scp maia-export root@old-host:
 #   ssh -t root@old-host sh maia-export
@@ -27,6 +32,10 @@
 #   --web DIR          the web interface's folder
 #   --dump, --no-dump  with a dump of the database, or without, without asking
 #   --out DIR          where the file goes (default: the current folder)
+#   --stdout           the file goes to standard output, and nothing is written
+#                      here; what is said goes to standard error
+#   --owner UID        the file belongs to that user afterwards, and what comes
+#                      next is not said (./install --import you@old-host)
 #
 # What goes in, for the parts that are here:
 #   scan      maiad.conf or amavisd.conf, SpamAssassin's folder
@@ -68,7 +77,7 @@ processes() { if [ -n "${MAIA_EXPORT_PS:-}" ]; then cat "$MAIA_EXPORT_PS"; else 
 # --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------
-want_yes=0 want_show=0 want_parts="" want_dump=ask out_dir=$PWD
+want_yes=0 want_show=0 want_parts="" want_dump=ask out_dir=$PWD want_stdout=0 owner=""
 scan_conf="" maia_conf="" web_dir=""
 needs() { [ "$2" -ge 2 ] || die "$1 needs a value (see --help)"; }
 while [ "$#" -gt 0 ]; do
@@ -87,11 +96,19 @@ while [ "$#" -gt 0 ]; do
         --web=*) web_dir=${1#--web=} ;;
         --out) needs "$1" "$#"; out_dir=$2; shift ;;
         --out=*) out_dir=${1#--out=} ;;
+        --stdout) want_stdout=1 ;;
+        --owner) needs "$1" "$#"; owner=$2; shift ;;
+        --owner=*) owner=${1#--owner=} ;;
         -h | --help) sed -n '2,/^$/p' "$0" | sed -e '/^$/d' -e 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option '$1' (see --help)" ;;
     esac
     shift
 done
+case "$owner" in *[!0-9]*) die "--owner takes a user's number" ;; esac
+if [ "$want_stdout" = 1 ]; then
+    if [ -t 1 ]; then die "--stdout: standard output is the terminal; send it to a file or through a pipe"; fi
+    exec 3>&1 1>&2
+fi
 [ -d "$out_dir" ] || die "--out: there is no folder $out_dir"
 out_dir=$(cd "$out_dir" && pwd)
 for file in "$scan_conf" "$maia_conf"; do
@@ -107,6 +124,7 @@ esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/maia-export.XXXXXX") || die "could not make a temporary folder"
 trap 'rm -rf "$work"' 0
 trap 'exit 1' 1 2 15
+[ "$want_stdout" = 0 ] || out_dir=$work
 
 # --------------------------------------------------------------------------
 # Looking around
@@ -517,7 +535,7 @@ elif [ "$want_show" = 1 ] || [ "$want_yes" = 1 ]; then
 else
     found=$(the_parts)
     if [ -n "$found" ]; then
-        say "So this host is $(printf '%s' "$found" | sed 's/,/, /g'), and that is what would be exported."
+        say "So this host is $(printf '%s' "$found" | sed 's/,/, /g'), and that is what is exported."
     fi
     while :; do
         if [ -n "$found" ]; then
@@ -908,6 +926,7 @@ list_map() {
 if is_part mx; then
     pack "$postfix_dir/main.cf" postfix/main.cf "Postfix's settings"
     pack "$postfix_dir/master.cf" postfix/master.cf "Postfix's services"
+    mkdir -p "$box/postfix"
     postconf -n >"$box/postfix/postconf-n" 2>/dev/null
     printf 'file\tpostfix/postconf-n\t\tPostfix'"'"'s settings, as postconf -n says them\n' >>"$manifest"
     # The maps and lists that they name, as text. Not the passwords for other
@@ -992,6 +1011,8 @@ file=$out_dir/$name-$stamp.tar.gz
 gzip -dc <"$stage/file" >/dev/null 2>&1 || die "the file could not be made"
 mv -f "$stage/file" "$file" || die "could not write $file"
 chmod 600 "$file"
+[ -z "$owner" ] || chown "$owner" "$file" || die "could not give $file to the user $owner"
+if [ "$want_stdout" = 1 ]; then cat "$file" >&3 || die "the file could not be written to standard output"; fi
 
 # --------------------------------------------------------------------------
 # What it was, and what comes next
@@ -1007,8 +1028,10 @@ if grep "^left$tab" "$manifest" >/dev/null; then
     say "Left out:"
     sort -u "$manifest" | awk -F '\t' '$1 == "left" { print "  " $2 ": " $3 }'
 fi
+# (for ./install --import over ssh, which goes on by itself)
+[ -z "$owner" ] || exit 0
 say ""
-say "Written: $file"
+if [ "$want_stdout" = 1 ]; then say "Written to standard output."; else say "Written: $file"; fi
 say "It holds passwords: keep it for root only, and delete it once the new host is"
 say "set up."
 say ""

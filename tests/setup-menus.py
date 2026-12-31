@@ -434,12 +434,17 @@ def main():
     # with another server typed in, and the copy.
     log_before = open(log).read() if os.path.exists(log) else ""
     os.environ["OLD_DB_ROUTES"] = "2"
+    # (These old hosts sent no digests, and then there is no question about them.)
+    schedule = os.path.join(imported, "opt", "cron", "crontab")
+    os.makedirs(os.path.dirname(schedule), exist_ok=True)
+    shutil.copy(os.path.join(root, "opt-maia", "cron", "crontab"), schedule)
     status, drawn, missing = drive([setup, "--import-db", "--dir", imported], [
         ("The old database", DOWN + DOWN + ENTER),          # the server
         ("Its name or address", BACKSPACE * 30 + "10.2.2.2" + ENTER),
         ("The old database", ENTER),
         ("Copy the old database?", ENTER),
         ("Where the domains' mail goes", ENTER),            # keep the routes
+        ("Does this host take over now?", ENTER),           # not yet
         ("Check this Maia now?", ESC),
     ], seconds=30)
     asked = open(log).read()[len(log_before):] if os.path.exists(log) else ""
@@ -448,8 +453,8 @@ def main():
         print(drawn[-1500:])
     elif status == 0 and "old database: host\t10.2.2.2" in asked and "maia-db-import --copy --keep-routes" in asked \
             and asked.index("compose stop") < asked.index("maia-db-import --copy") < asked.index("maia-db-check --report") < asked.index("compose up -d (") \
-            and "The old Maia, whose database was copied" in drawn:
-        ok("--import-db through the menus: the old server as the file says it, another one typed in, the copy, and the start")
+            and "The old Maia, whose database was copied" in drawn and open(schedule).read().count("\n#held: ") == 2:
+        ok("--import-db through the menus: the old server as the file says it, another one typed in, the copy, digests that wait, and the start")
     else:
         fail(f"--import-db through the menus: status {status}")
         print(asked[-1500:], drawn[-1500:])

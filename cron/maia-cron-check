@@ -6,8 +6,8 @@
 #   - maia.local.conf: whether Maia's scripts can read it, settings none of
 #     them has, those that .env sets as well, and the thresholds for learning
 #     by itself, against what SpamAssassin's Bayes tests score
-#   - the schedule: that it has every job of the stock one, and names scripts
-#     that are there
+#   - the schedule: that it has every job of the stock one, names scripts that
+#     are there, and has none that still wait since --import-db
 #   - whether either has changed since the container started
 #   - what the database says of the jobs: that they did run, and whether Maia
 #     has an administrator
@@ -148,11 +148,18 @@ my $tab = slurp($tab_file) // '';
 # job LINE: the script a line of a schedule runs, with its options.
 sub jobs { return map { /maia-cron-run\s+(\S+\.pl)\s*(--expire-\w+)?/ ? "$1" . (defined $2 ? " $2" : '') : () } grep { !/^\s*#/ } split /\n/, $_[0]; }
 my %yours = map { $_ => 1 } jobs($tab);
-my @missing = grep { !$yours{$_} } jobs(slurp('/usr/share/maia/local/cron/crontab') // '');
+# (maia-setup --import-db has digests and reminders wait while an old Maia sends them)
+my @held = map { my $l = $_; $l =~ s/^#held: // ? jobs($l) : () } split /\n/, $tab;
+my %held = map { $_ => 1 } @held;
+my @missing = grep { !$yours{$_} && !$held{$_} } jobs(slurp('/usr/share/maia/local/cron/crontab') // '');
 my @no_such = grep { my ($s) = split / /; !-f "$scripts/$s" } sort keys %yours;
 if (@no_such) {
     line('bad', "$tab_name runs what is not there: " . join(', ', @no_such));
     line('do', 'ls /var/lib/maia/scripts in maia-cron has the names');
+}
+if (@held) {
+    line('warn', 'digests and reminders of the quarantine are not sent: they wait until this host takes over from the old Maia (' . join(', ', @held) . ')');
+    line('do', "./maia-setup --import-db asks whether it does, and copies once more; or take \"#held: \" off these lines in $tab_name, then: $restart");
 }
 if (@missing) {
     line('warn', "$tab_name lacks jobs that the stock schedule has: " . join(', ', @missing));
@@ -165,7 +172,7 @@ if ($installed =~ s/\s+\z//r ne $tab =~ s/\s+\z//r) {
     line('warn', "$tab_name has changed since maia-cron started, which goes by the old one");
     line('do', $restart);
 } elsif (!@missing && !@no_such) {
-    line('ok', "the schedule has all of Maia's jobs, and is in use as it is now");
+    line('ok', "the schedule has all of Maia's jobs" . (@held ? ', but for those' : '') . ', and is in use as it is now');
 }
 
 # --- whether the jobs ran, by what they leave in the database --------------------------------------
