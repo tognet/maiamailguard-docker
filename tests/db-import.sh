@@ -161,6 +161,8 @@ docker exec -e MYSQL_PWD=root "$net-mysql" mariadb-dump --protocol=tcp -h 127.0.
 docker exec -e PGPASSWORD=root "$net-pgsql" pg_dump -h 127.0.0.1 -U postgres -O -x maia | gzip >"$work/pgsql.gz"
 gzip -dc "$work/mysql.gz" | head -c 100000 | gzip >"$work/half.gz"
 chmod 755 "$work"; chmod 644 "$work"/*.gz
+# (A limit that this database has already stays, where the old one is 1 MB.)
+in_new 'UPDATE maia_config SET size_limit = DEFAULT WHERE id = 0' >/dev/null
 for kind in mysql pgsql; do
     if tool new maia-db-import --copy --replace --dump "/work/$kind.gz" </dev/null >"$work/copy" 2>&1; then arrived new "$kind" 1.0.2a "a dump of $kind"; else fail "--dump of $kind:"; cat "$work/copy"; fi
 done
