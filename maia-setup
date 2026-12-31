@@ -8,8 +8,8 @@
 # What it can do, and its options, are in setup/help.txt: ./maia-setup --help
 # prints them, and ./maia-setup --help TOPIC the details.
 #
-# Beside it in setup/: check.sh, for --check; import.awk and maia-defaults.txt,
-# for --import.
+# Beside it in setup/: check.sh, for --check; import.awk, maia-defaults.txt and
+# import-ssh.sh, for --import.
 set -u
 
 # FreeBSD runs Maia's images under Podman, through its Docker Compose API
@@ -92,6 +92,7 @@ here() {
 # They follow what the containers themselves accept at start.
 # --------------------------------------------------------------------------
 problem=""
+tab=$(printf '\t')
 nl='
 '
 need() {
@@ -947,7 +948,7 @@ settle() {
 # Command line
 # --------------------------------------------------------------------------
 want_plain=0 want_yes=0 want_up=ask want_print=0 want_host=ask want_db=ask
-want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_keep_routes=0 want_take_over=0 want_db_own_backup=0 want_db_check=1
+want_db_layout=ask want_db_names=ask want_db_accounts=ask want_db_domains=ask want_import_db=0 want_replace=0 want_keep_routes=0 want_take_over=0 want_dump_from="" want_db_own_backup=0 want_db_check=1
 import_dir="" import_sources="" want_check=0 check_mail="" want_join=0 want_share=0 want_sync=0 passphrase_file="" share_to="" share_from_file=""
 self_dir=$(cd "$(dirname "$0")" && pwd)
 dir=$self_dir
@@ -975,6 +976,18 @@ unset MAIA_SETUP_AFTER_IMPORT_DB
 # folder with some of these, or a folder with copies of the old files.
 # Status 1, and $problem, when it is none.
 import_add() {
+    # (a login on an old host, where there is no file of that name)
+    case "$1" in
+        ssh://*) _source=$1 ;;
+        */*) _source="" ;;
+        *@*) if [ -e "$1" ]; then _source=""; else _source=ssh://$1; fi ;;
+        *) _source="" ;;
+    esac
+    if [ -n "$_source" ]; then
+        problem=$(import_over_ssh login "$_source") || return 1
+        import_sources="$import_sources$_source$nl"
+        return 0
+    fi
     case "$1" in /*) _source=$1 ;; *) _source=$PWD/$1 ;; esac
     if [ -d "$_source" ]; then
         _source=$(cd "$_source" && pwd)
@@ -990,6 +1003,41 @@ import_add() {
         return 1
     fi
 }
+# import_over_ssh login LOGIN: is that a login? If not, it prints why.
+# import_over_ssh export LOGIN DIR OPTIONS: logs in on that old host, runs
+# maia-export there as root, with OPTIONS, and fetches its file into DIR: its
+# path is in DIR/got then, or DIR/problem says why there is none.
+#
+# setup/import-ssh.sh does it, which is the file of ./install in Maia's own
+# source (frontend/import-ssh.sh). What it uses of that installer is here, in a
+# shell of its own, as some of the names mean something else in maia-setup.
+# shellcheck disable=SC2034,SC2154 # read, and set, by that file
+import_over_ssh() (
+    set +u
+    import_tab=$tab import_home=${3:-/nonexistent} import_in=${3:-/nonexistent} problem=""
+    MAIA_INSTALL_UNATTENDED=0
+    [ "${mode:-none}" != none ] || MAIA_INSTALL_UNATTENDED=1
+    warn() { printf '%s\n' "$*"; }
+    ask() { printf '%s ' "$*"; }
+    behind() { printf '%s\n' "$1"; shift; "$@"; }
+    cd "$self_dir" || exit 1
+    # shellcheck source=setup/import-ssh.sh
+    . ./setup/import-ssh.sh
+    import_ssh_login "$2" || { printf '%s' "${problem%.}"; exit 1; }
+    [ "$1" = export ] || exit 0
+    # (.env can be what goes to standard output)
+    exec >&2
+    trap import_ssh_close EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '\nThe old host %s, over ssh\n' "$ssh_name"
+    if import_ssh_open && import_ssh_export "$3" "$4"; then
+        printf '%s\n' "$ssh_got" >"$3/got"
+        printf 'Fetched. Nothing was changed on that host, and nothing is left there.\n'
+        exit 0
+    fi
+    printf '%s\n' "$problem" | sed 's|docs/import\.txt|docs/moving.md|g' >"$3/problem"
+    exit 1
+)
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --plain) want_plain=1 ;;
@@ -1022,6 +1070,11 @@ while [ "$#" -gt 0 ]; do
         --replace) want_replace=1 ;;
         --keep-routes) want_keep_routes=1 ;;
         --take-over) want_take_over=1 ;;
+        --dump-from)
+            [ "$#" -ge 2 ] || die "--dump-from needs a login on an old host: you@old-host"
+            want_dump_from=$2
+            shift ;;
+        --dump-from=*) want_dump_from=${1#--dump-from=} ;;
         --no-db-check) want_db_check=0 ;;
         --print) want_print=1 ;;
         --import)
@@ -1029,8 +1082,8 @@ while [ "$#" -gt 0 ]; do
             shift
             import_add "$1" || die "--import: $problem"
             # Several can follow.
-            while [ "$#" -ge 2 ] && [ -e "$2" ]; do
-                case "$2" in -*) break ;; esac
+            while [ "$#" -ge 2 ]; do
+                case "$2" in -*) break ;; ssh://*) ;; *=*) [ -e "$2" ] || break ;; *@*) ;; *) [ -e "$2" ] || break ;; esac
                 shift
                 import_add "$1" || die "--import: $problem"
             done ;;
@@ -1101,6 +1154,10 @@ fi
 [ "$want_replace" = 0 ] || [ "$want_import_db" = 1 ] || die "--replace goes with --import-db"
 [ "$want_keep_routes" = 0 ] || [ "$want_import_db" = 1 ] || die "--keep-routes goes with --import-db"
 [ "$want_take_over" = 0 ] || [ "$want_import_db" = 1 ] || die "--take-over goes with --import-db"
+if [ -n "$want_dump_from" ]; then
+    [ "$want_import_db" = 1 ] || die "--dump-from goes with --import-db"
+    problem=$(import_over_ssh login "$want_dump_from") || die "--dump-from: $problem"
+fi
 for _name in $cli_names; do
     case "$_name" in
         MAIA_OLD_DB_TYPE | MAIA_OLD_DB_HOST | MAIA_OLD_DB_PORT | MAIA_OLD_DB_NAME | MAIA_OLD_DB_USER | MAIA_OLD_DB_PASSWORD)
@@ -1509,7 +1566,6 @@ done
 # The host that runs maia-cron shares; the others join. What they share is
 # in Maia's database, encrypted under a passphrase that each of them keeps in
 # MAIA_DIR/keys/maia-share.conf (maia-share in the images seals and opens it).
-tab=$(printf '\t')
 share_dir=$(old MAIA_DIR)
 has_cli MAIA_DIR && share_dir=$(cli MAIA_DIR)
 share_dir=${share_dir:-$default_dir}
@@ -2476,6 +2532,44 @@ cron_mails_change() {
     rm -f "$_cf.new.$$"
     return 1
 }
+# old_dump_over_ssh LOGIN [PARTS]: a dump of the old database, made on that old
+# host and fetched, as old_db_dump. It is as large as the quarantine, so it goes
+# where the database's backups go, and is removed after the copy. Status 1, with
+# $problem.
+old_dump_over_ssh() {
+    problem="could not make a folder in $maia_dir/import"
+    ( umask 077; mkdir -p "$maia_dir/import" ) 2>/dev/null && old_db_fetched=$(mktemp -d "$maia_dir/import/.dump.XXXXXX") || return 1
+    trap 'cleanup_all; rm -rf "$old_db_fetched"' EXIT
+    trap 'exit 1' HUP INT TERM
+    [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
+    say "A dump of the old database is made there, and fetched. With much mail this takes a while."
+    if ! import_over_ssh export "$1" "$old_db_fetched" "--dump --yes${2:+ --parts $2}"; then
+        problem=$(cat "$old_db_fetched/problem" 2>/dev/null)
+        problem=${problem:-it did not get through}
+        rm -rf "$old_db_fetched"
+        return 1
+    fi
+    _file=$(cat "$old_db_fetched/got")
+    _name=$(tar -tzf "$_file" 2>/dev/null | grep '^maia-export-[A-Za-z0-9.-]*/database\.sql\.gz$' | head -n 1)
+    if [ -z "$_name" ] || ! ( umask 077; tar -xzOf "$_file" "$_name" >"$old_db_fetched/database.sql.gz" ); then
+        problem="what came from there has no dump of a database in it"
+        rm -rf "$old_db_fetched"
+        return 1
+    fi
+    rm -f "$_file"
+    old_db_dump=$old_db_fetched/database.sql.gz
+}
+# old_db_login: a login on an old host that knows the old database, from
+# --import: the host the server is on, if there is one for it
+old_db_login=""
+old_db_find_login() {
+    for _d in "$old_db_from" "$maia_dir"/import/*; do
+        [ -n "$_d" ] && [ -f "$_d/database" ] && grep -q "^type$tab." "$_d/database" || continue
+        old_db_login=$(import_fact "$_d" login) old_db_parts=$(import_fact "$_d" parts)
+        [ -z "$old_db_login" ] || return 0
+    done
+    return 1
+}
 import_db_main() {
     [ "$had_env" = 1 ] || die "--import-db: this host is not set up yet. Do that first (./maia-setup --import FILE...); its database is then filled from the old one."
     command -v "${compose_cmd%% *}" >/dev/null 2>&1 || die "--import-db needs $compose_name, which was not found on this host"
@@ -2493,8 +2587,11 @@ import_db_main() {
             old_db_from=$_d
         fi
     done
-    old_db_dump=""
-    if [ -n "$old_db_from" ]; then
+    old_db_dump="" old_db_fetched=""
+    if [ -n "$want_dump_from" ]; then
+        old_dump_over_ssh "$want_dump_from" || die "--dump-from: $problem"
+    fi
+    if [ -n "$old_db_from" ] && [ -z "$old_db_dump" ]; then
         for _n in type:TYPE host:HOST port:PORT name:NAME user:USER password:PASSWORD; do
             _value=$(old_db_fact "${_n%%:*}")
             # "localhost" there is that host.
@@ -2560,12 +2657,21 @@ $(sed "s/NEW-HOST/$(old MAIA_INTERNAL_ADDRESS | grep . || echo NEW-HOST)/g" "$ol
         if [ "$mode" = none ] || [ -n "$old_db_dump" ] || [ "$_status" != unreachable ]; then
             say ""
             show_text "$_text"
+            [ -n "$old_db_dump" ] || [ "$_status" != unreachable ] || show_text "
+Or have a dump made on an old host that reaches it, over ssh: --dump-from you@old-host"
             rm -f "$_err"
             die "nothing was changed"
         fi
         printf '%s\n' "$_text" >"$_err"
         ui_textbox "The old database cannot be reached" "$_err"
-        ui_yesno "Try again?" "Once that is settled, try again: the answers are offered as they are." yes || { rm -f "$_err"; leave; }
+        if old_db_find_login; then
+            _go=$(ui_menu "The old database cannot be reached" "Once its server lets this host in, try again: the answers are offered as they are. Or have a dump made on ${old_db_login#ssh://}, which reaches it, and read that. It comes over ssh." again \
+                again "Try again" \
+                dump "Have a dump made there, over ssh") || { rm -f "$_err"; leave; }
+            if [ "$_go" = dump ] && ! old_dump_over_ssh "$old_db_login" "$old_db_parts"; then ui_note "No dump" "$problem"; fi
+        else
+            ui_yesno "Try again?" "Once that is settled, try again: the answers are offered as they are." yes || { rm -f "$_err"; leave; }
+        fi
     done
     rm -f "$_err"
 
@@ -2655,6 +2761,7 @@ So they can wait here, while the copy is for trying things out. The next --impor
         *) die "The old database was not copied (above); this one is as it was. Start the containers again: cd $dir && $compose_cmd up -d" ;;
     esac
     [ -z "$old_db_dump" ] || rm -f "$old_db_dump"
+    [ -z "$old_db_fetched" ] || rm -rf "$old_db_fetched"
     if [ -n "$_mails" ]; then
         if [ "$want_take_over" = 1 ]; then _do=release; else _do=hold; fi
         cron_mails_change "$_do" || die "The database is copied, but $maia_dir/cron/crontab could not be written. $(if [ "$_do" = hold ]; then echo "Put a # in front of its lines with send-quarantine-digests.pl and send-quarantine-reminders.pl, or people get each digest and reminder twice"; else echo "Take \"#held: \" off its lines, or no digests and reminders are sent"; fi). Then: cd $dir && ./maia-setup --up"
@@ -2674,6 +2781,40 @@ So they can wait here, while the copy is for trying things out. The next --impor
     exec sh "$self_dir/${0##*/}" "$@"
 }
 [ "$want_import_db" = 1 ] && import_db_main
+
+# --------------------------------------------------------------------------
+# What --import fetches over ssh
+# --------------------------------------------------------------------------
+import_in=""
+import_tmp() {
+    [ -z "$import_in" ] || return 0
+    import_in=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-import.XXXXXX") || die "could not make a temporary folder"
+    trap cleanup_all EXIT
+    trap 'exit 1' HUP INT TERM
+}
+# import_fetched LOGIN: the file that came from there
+import_fetched() { [ -z "$import_in" ] || awk -F '\t' -v l="$1" '$1 == l { print $2; exit }' "$import_in/logins" 2>/dev/null; }
+# import_fetch: from each old host among import_sources that is named by a
+# login, once. Status 1, with $problem.
+import_fetch() {
+    while IFS= read -r _login <&3; do
+        case "$_login" in ssh://*) ;; *) continue ;; esac
+        [ -z "$(import_fetched "$_login")" ] || continue
+        import_tmp
+        _to=$(mktemp -d "$import_in/ssh.XXXXXX") || die "could not make a temporary folder"
+        _with=--no-dump
+        [ "$mode" != none ] || _with="--yes --no-dump"
+        [ "$mode" != menus ] || clear >/dev/tty 2>/dev/null || true
+        if ! import_over_ssh export "$_login" "$_to" "$_with"; then
+            problem=$(cat "$_to/problem" 2>/dev/null)
+            problem=${problem:-nothing came from ${_login#ssh://}}
+            return 1
+        fi
+        printf '%s\t%s\n' "$_login" "$(cat "$_to/got")" >>"$import_in/logins"
+    done 3<<EOF
+$import_sources
+EOF
+}
 
 # --------------------------------------------------------------------------
 # How this host begins
@@ -2698,16 +2839,18 @@ case "$begin" in
         [ "$want_db" = ask ] && want_db=in-use
         if [ -z "$import_sources" ] && [ "$mode" != none ]; then
             while :; do
-                _from=$(ui_input "The earlier installation's files" "Run maia-export, which is beside maia-setup, on each of the old hosts: it packs what is needed into one file (maia-export --help says how). Copy these files here, and name them, or the folder they are in. Several are separated by spaces.
+                _from=$(ui_input "The earlier installation's files" "Name a login on each old host, such as you@old-host, and what is needed is fetched over ssh (as root there, with sudo, doas or su). Or run maia-export, which is beside maia-setup, on each of them yourself, and name the files that it writes, or their folder. Several are separated by spaces.
 
 A folder with copies of the old maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php will do as well. The questions then start from what they say. Leave it empty to answer the questions yourself." "" optional) || leave
                 [ -z "$_from" ] && break
                 problem=""
                 # (A pattern with * is filled in here, as a shell would.)
                 for _path in $_from; do import_add "$_path" || break; done
+                [ -n "$problem" ] || import_fetch || true
                 [ -n "$problem" ] || break
                 import_sources=""
-                ui_note "That cannot be used" "T${problem#t}."
+                case "$problem" in t*) problem="T${problem#t}" ;; esac
+                ui_note "That cannot be used" "${problem%.}."
             done
         fi
         ;;
@@ -2742,7 +2885,7 @@ import_has_settings() {
 # (import_in), and what they hold together, for import_read (import_dir). Each
 # host has a number N: ih_N its name, id_N the folder, ip_N its parts, is_N the
 # system, ia_N the file it came in, iu_N 1 when that has a dump of the database.
-import_in="" import_numbers="" import_label="" import_hosts="" import_first="" import_sa="" import_templates="" import_jobs=""
+import_numbers="" import_label="" import_hosts="" import_first="" import_sa="" import_templates="" import_jobs=""
 import_open() {
     # One folder of copies: read where it is.
     _count=$(printf '%s' "$import_sources" | grep -c .)
@@ -2751,17 +2894,17 @@ import_open() {
         import_dir=$_one import_label=$_one
         return 0
     fi
-    import_in=$(mktemp -d "${TMPDIR:-/tmp}/maia-setup-import.XXXXXX") || die "could not make a temporary folder"
-    trap cleanup_all EXIT
-    trap 'exit 1' HUP INT TERM
+    import_tmp
+    import_fetch || die "--import: $problem"
     _i=0
     while IFS= read -r _source <&3; do
         [ -n "$_source" ] || continue
         _i=$((_i + 1))
-        _file="" _dump=0
+        _file="" _dump=0 _login=""
         if [ -d "$_source" ]; then
             _folder=$_source
         else
+            case "$_source" in ssh://*) _login=$_source _source=$(import_fetched "$_login") ;; esac
             _file=$_source
             import_unpack "$_source" "$_i"
         fi
@@ -2784,7 +2927,7 @@ import_open() {
             eval "_other=\$ih_$_n"
             [ "$_other" != "$_host" ] || _host=$_host-$_i
         done
-        eval "ih_$_i=\$_host id_$_i=\$_folder ip_$_i=\$_parts is_$_i=\$_system ia_$_i=\$_file iu_$_i=\$_dump"
+        eval "ih_$_i=\$_host id_$_i=\$_folder ip_$_i=\$_parts is_$_i=\$_system ia_$_i=\$_file iu_$_i=\$_dump il_$_i=\$_login"
         import_numbers="$import_numbers${import_numbers:+ }$_i"
     done 3<<EOF
 $import_sources
@@ -5039,12 +5182,13 @@ import_write() {
     # by --import-db.
     import_keeps=""
     for _n in $import_numbers; do
-        eval "_file=\$ia_$_n _dir=\$id_$_n _dump=\$iu_$_n"
+        eval "_file=\$ia_$_n _dir=\$id_$_n _dump=\$iu_$_n _login=\$il_$_n"
         [ -n "$_file" ] || continue
         _to=$(import_kept "$_n")
         if ( umask 077; mkdir -p "$maia_dir/import" ) && chmod 700 "$maia_dir/import" && { [ ! -e "$_to" ] || rm -rf "$_to"; } \
                 && ( umask 077; cp -R "$_dir" "$_to" ); then
-            printf 'archive\t%s\ndump\t%s\n' "$_file" "$_dump" >>"$_to/manifest"
+            # (where it came from, for --import-db)
+            if [ -n "$_login" ]; then printf 'login\t%s\n' "$_login"; else printf 'archive\t%s\ndump\t%s\n' "$_file" "$_dump"; fi >>"$_to/manifest"
             import_keeps="$maia_dir/import"
         else
             say "Could not write $_to"

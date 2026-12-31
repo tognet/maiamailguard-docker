@@ -119,8 +119,17 @@ jobs:
       - name: Test maia-export
         run: tests/export.sh
 
-      # It is a copy of the one in Maia's source.
-      - name: Compare maia-export with Maia's own
+      # Logging in on an old host, with an ssh server on this runner. It makes
+      # accounts and sets root's password.
+      - name: Test --import over ssh
+        run: |
+          for p in tcsh openssh-server; do
+            dpkg -s $p >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends $p
+          done
+          sudo env MAIA_TEST_THROWAWAY=1 tests/import-login.sh
+
+      # They are copies of those in Maia's source.
+      - name: Compare maia-export and import-ssh.sh with Maia's own
         if: ${{ !inputs.maia_ref && !inputs.maia_repo }}
         run: tests/same-export.sh
 

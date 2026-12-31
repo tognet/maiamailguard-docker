@@ -152,35 +152,32 @@ A Maia installed without containers, 1.0.2 or later, on any system, can move
 in with its settings, its accounts and its quarantine. Nothing is changed on
 the old hosts, so this can be tried out beside them first.
 
-1. **Pack up the old hosts.** Copy `maia-export` from this checkout to each host
-   or jail that has a part of Maia, and run it there as root. It finds out what
-   the host does, asks whether that is right, and packs that into one file:
+1. **Set up the new host** with a login of yours on each old host or jail that
+   has a part of Maia:
 
    ```sh
-   scp maia-export root@old-host:
-   ssh -t root@old-host sh maia-export
-   scp 'root@old-host:maia-export-*.tar.gz' .
+   ./maia-setup --import you@web1 you@mx1
    ```
 
-2. **Set up the new host** with all of these files. The questions then come with
-   the old answers filled in:
-
-   ```sh
-   ./maia-setup --import maia-export-*.tar.gz
-   ```
+   It logs in there over ssh, finds out what the host does, asks whether that is
+   right, and fetches the settings. For this it has to be root there, with
+   `sudo`, `doas` or `su`. The questions then come with the old answers
+   filled in. Where the new host cannot log in, `maia-export` packs the same
+   into files that you
+   [copy yourself](docs/moving.md#the-settings-of-an-earlier-installation).
 
    The question of what runs here decides about the database: go on with the
    old server, or have a new one here, into which the old one is copied. To try
    things out first, take the copy: on the old server, both Maias would work on
    the same data.
-3. **Look it over** with `./maia-setup --check --mail=you@example.com`.
-4. **Switch over.** Stop the old mail server. For a new database, copy the old
+2. **Look it over** with `./maia-setup --check --mail=you@example.com`.
+3. **Switch over.** Stop the old mail server. For a new database, copy the old
    one into it now, with `./maia-setup --import-db`, also if you did so before
    to try things out. Then point the MX record at the new host, and stop the old
    filter and its cron jobs. Mail sent meanwhile is not lost: the servers that
    send it try again.
-5. **Clean up.** The packed files, and `/opt/maia/import`, hold passwords: delete
-   them once the move is done.
+4. **Clean up.** Files of `maia-export`, and `/opt/maia/import`, hold passwords:
+   delete them once the move is done.
 
 [The settings of an earlier installation](docs/moving.md#the-settings-of-an-earlier-installation)
 has what is brought over and how,

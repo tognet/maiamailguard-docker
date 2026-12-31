@@ -642,16 +642,22 @@ else
     fail "restart after editing the files"
     compose "$one" logs --no-color --tail 30 maia-web maia-cron maia-mx
 fi
-all_logs=$(compose "$one" logs --no-color 2>&1)
 
 # in_container SERVICE COMMAND...
 in_container() { local service=$1; shift; compose "$one" exec -T "$service" "$@" 2>&1; }
+# (maia-cron starts beside maia-web, and may be later with its templates)
+wait_until 60 in_container maia-cron grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl || true
+all_logs=$(compose "$one" logs --no-color 2>&1)
+
 if in_container maia-cron grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
         && in_container maia-web grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
         && grep -q "maia: using your $maia_dir/templates/digest.tpl" <<<"$all_logs"; then
     ok "an edited template is the one Maia uses, in both containers, and the log says so"
 else
     fail "the edited digest.tpl is not in use in maia-web and maia-cron"
+    in_container maia-cron ls -l /var/lib/maia/templates
+    in_container maia-web ls -l /var/lib/maia/templates
+    grep 'templates' <<<"$all_logs"
 fi
 if grep -q 'maia-test-marker' "$maia_dir/templates/digest.tpl" && [ -s "$maia_dir/templates/reminder.tpl" ]; then
     ok "the edited template was left as it is, and the deleted one was put back"
