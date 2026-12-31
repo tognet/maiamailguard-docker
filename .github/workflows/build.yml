@@ -119,6 +119,11 @@ jobs:
       - name: Test maia-export
         run: tests/export.sh
 
+      # It is a copy of the one in Maia's source.
+      - name: Compare maia-export with Maia's own
+        if: ${{ !inputs.maia_ref && !inputs.maia_repo }}
+        run: tests/same-export.sh
+
       - name: Build maia-database
         id: database
         run: docker build --target maia-database $MAIA_SOURCE -t maia-database:ci .

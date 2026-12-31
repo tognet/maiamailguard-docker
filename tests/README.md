@@ -88,7 +88,9 @@ and SpamAssassin's files among them, and that it refuses files that are not
 and wheezy themselves (2009, 2011 and 2013), in containers, with the Postfix,
 MySQL and PostgreSQL of that time and a dump of each database, and then
 copies each into a MariaDB of today with `maia-db-import`, from the server and
-from the dump (`.github/workflows/old-hosts.yml`).
+from the dump (`.github/workflows/old-hosts.yml`). `tests/same-export.sh` sees to it that
+`maia-export` is the file of the Maia source that `MAIA_REF` names: a change to
+it goes there first.
 
 `tests/db-import.sh` has the images copy old databases of both kinds and
 layouts, made up by `tests/old-database.pl` with the awkward things that old
