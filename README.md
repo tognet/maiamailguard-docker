@@ -159,6 +159,8 @@ the old hosts, so this can be tried out beside them first.
    ./maia-setup --import you@web1 you@mx1
    ```
 
+   A Maia in a FreeBSD jail is named behind its host: `you@bsdhost/JAIL`.
+
    It logs in there over ssh, finds out what the host does, asks whether that is
    right, and fetches the settings. For this it has to be root there, with
    `sudo`, `doas` or `su`. The questions then come with the old answers

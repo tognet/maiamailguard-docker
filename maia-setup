@@ -976,12 +976,13 @@ unset MAIA_SETUP_AFTER_IMPORT_DB
 # folder with some of these, or a folder with copies of the old files.
 # Status 1, and $problem, when it is none.
 import_add() {
-    # (a login on an old host, where there is no file of that name)
+    # (a login on an old host, where there is no file of that name; with a
+    # FreeBSD jail behind it: you@old-host/JAIL)
+    _source=""
     case "$1" in
         ssh://*) _source=$1 ;;
-        */*) _source="" ;;
-        *@*) if [ -e "$1" ]; then _source=""; else _source=ssh://$1; fi ;;
-        *) _source="" ;;
+        /* | */*/*) ;;
+        *@*) case "${1%%/*}" in *@*) [ -e "$1" ] || _source=ssh://$1 ;; esac ;;
     esac
     if [ -n "$_source" ]; then
         problem=$(import_over_ssh login "$_source") || return 1
@@ -1006,7 +1007,9 @@ import_add() {
 # import_over_ssh login LOGIN: is that a login? If not, it prints why.
 # import_over_ssh export LOGIN DIR OPTIONS: logs in on that old host, runs
 # maia-export there as root, with OPTIONS, and fetches its file into DIR: its
-# path is in DIR/got then, or DIR/problem says why there is none.
+# path is in DIR/got then, and the login to keep in DIR/name; or DIR/problem
+# says why there is none, in one line or several. A login can have a FreeBSD
+# jail behind it, ssh://you@old-host/JAIL: maia-export runs in that jail then.
 #
 # setup/import-ssh.sh does it, which is the file of ./install in Maia's own
 # source (frontend/import-ssh.sh). What it uses of that installer is here, in a
@@ -1029,9 +1032,13 @@ import_over_ssh() (
     exec >&2
     trap import_ssh_close EXIT
     trap 'exit 1' HUP INT TERM
-    printf '\nThe old host %s, over ssh\n' "$ssh_name"
+    if [ -n "$ssh_jail" ]; then printf '\nThe jail %s on %s, over ssh\n' "$ssh_jail" "$(import_ssh_at "$ssh_name")"
+    else printf '\nThe old host %s, over ssh\n' "$ssh_name"; fi
     if import_ssh_open && import_ssh_export "$3" "$4"; then
         printf '%s\n' "$ssh_got" >"$3/got"
+        # (a jail by its name now, whatever it was called by: its number is
+        # another one after each start)
+        printf 'ssh://%s\n' "$ssh_name" >"$3/name"
         printf 'Fetched. Nothing was changed on that host, and nothing is left there.\n'
         exit 0
     fi
@@ -2794,6 +2801,8 @@ import_tmp() {
 }
 # import_fetched LOGIN: the file that came from there
 import_fetched() { [ -z "$import_in" ] || awk -F '\t' -v l="$1" '$1 == l { print $2; exit }' "$import_in/logins" 2>/dev/null; }
+# import_login_kept LOGIN: the login to keep for it
+import_login_kept() { awk -F '\t' -v l="$1" '$1 == l { print ($3 == "" ? l : $3); exit }' "$import_in/logins" 2>/dev/null; }
 # import_fetch: from each old host among import_sources that is named by a
 # login, once. Status 1, with $problem.
 import_fetch() {
@@ -2810,7 +2819,7 @@ import_fetch() {
             problem=${problem:-nothing came from ${_login#ssh://}}
             return 1
         fi
-        printf '%s\t%s\n' "$_login" "$(cat "$_to/got")" >>"$import_in/logins"
+        printf '%s\t%s\t%s\n' "$_login" "$(cat "$_to/got")" "$(cat "$_to/name" 2>/dev/null)" >>"$import_in/logins"
     done 3<<EOF
 $import_sources
 EOF
@@ -2839,7 +2848,7 @@ case "$begin" in
         [ "$want_db" = ask ] && want_db=in-use
         if [ -z "$import_sources" ] && [ "$mode" != none ]; then
             while :; do
-                _from=$(ui_input "The earlier installation's files" "Name a login on each old host, such as you@old-host, and what is needed is fetched over ssh (as root there, with sudo, doas or su). Or run maia-export, which is beside maia-setup, on each of them yourself, and name the files that it writes, or their folder. Several are separated by spaces.
+                _from=$(ui_input "The earlier installation's files" "Name a login on each old host, such as you@old-host, and what is needed is fetched over ssh (as root there, with sudo, doas or su). A FreeBSD jail is named behind its host: you@old-host/JAIL. Or run maia-export, which is beside maia-setup, on each of them yourself, and name the files that it writes, or their folder. Several are separated by spaces.
 
 A folder with copies of the old maiad.conf (amavisd.conf in Maia 1.0), maia.conf and config.php will do as well. The questions then start from what they say. Leave it empty to answer the questions yourself." "" optional) || leave
                 [ -z "$_from" ] && break
@@ -2904,7 +2913,7 @@ import_open() {
         if [ -d "$_source" ]; then
             _folder=$_source
         else
-            case "$_source" in ssh://*) _login=$_source _source=$(import_fetched "$_login") ;; esac
+            case "$_source" in ssh://*) _login=$(import_login_kept "$_source") _source=$(import_fetched "$_source") ;; esac
             _file=$_source
             import_unpack "$_source" "$_i"
         fi

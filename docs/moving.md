@@ -20,16 +20,27 @@ account that you log in with there:
 ```
 
 `ssh://you@web1:2222` has a port, and `ssh://web1` is a name from your
-`~/.ssh/config`. Files and folders of `maia-export` can be among them. On each
-of these hosts:
+`~/.ssh/config`. Files and folders of `maia-export` can be among them.
+
+A Maia in a FreeBSD jail, which often has no ssh server of its own, is named
+behind its host: `you@bsdhost/mailfilter`, or
+`ssh://you@bsdhost:2222/mailfilter`. The jail goes by its name, its number or
+its host name, as `jls` on that host shows them. `maia-setup` logs in on the
+host, becomes root there, and runs `maia-export` inside that jail. No other
+jail is looked into. If the jail is not there, is stopped, or has no Maia, it
+says so and lists those that run; and a host that has no Maia itself, but
+jails, is answered with how to name one.
+
+On each of these hosts:
 
 1. `ssh` logs in, once. It asks for a password, or whether the host's key is
    right, as it always does.
-2. `maia-export` is put into a folder of that account's own in `/var/tmp`, and
-   run as root. Where the account is not root's, `sudo` or `doas` is used, or `su`,
-   whichever works there. They ask for the password themselves, on your
-   terminal: `maia-setup` never sees it, and keeps none. (Many systems let
-   nobody log in as root over ssh, so name your own account.)
+2. `maia-export` is put into a folder of that account's own in `/var/tmp` (for
+   a jail, also into one inside it), and run as root. Where the account is not
+   root's, `sudo` or `doas` is used, or `su`, whichever works there. They ask
+   for the password themselves, on your terminal: `maia-setup` never sees it,
+   and keeps none. (Many systems let nobody log in as root over ssh, so name
+   your own account.)
 3. It says what the host seems to do for Maia, and asks whether that is right.
 4. What it packed comes back over the same connection, and that folder is
    removed. Nothing is changed on the old host, and nothing is left there.
@@ -245,7 +256,8 @@ PostgreSQL and back works too. Rows are copied, not a dump loaded, as today's
 - **From a dump** that `maia-export --dump` put into the file, it works
   without the server.
 - **Over ssh,** where the server does not let this host in, as many listen for
-  their own host alone: `--dump-from you@old-host` logs in on an old host that
+  their own host alone: `--dump-from you@old-host` (or `you@old-host/JAIL`)
+  logs in on an old host that
   reaches the database, has a dump made there, fetches it, copies from it, and
   removes it. If `--import` had a login, the menus offer that by themselves.
 - **Meanwhile** this host's containers are stopped, but for the database. The

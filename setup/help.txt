@@ -82,13 +82,15 @@ Reads the configuration of an earlier Maia installation, 1.0.2 or later, and
 offers what it says as the answers. It works on copies: nothing is done to the
 old installation, which goes on running until you stop it.
 
-Name every old host or jail that has a part of Maia, with an account that you
-log in with there: you@web1, ssh://you@web1:2222, or ssh://web1 for a name from
-your ~/.ssh/config. maia-setup logs in, runs maia-export there as root (with
-sudo, doas or su, which ask for their passwords themselves), and fetches what
-it packs. With --yes that needs a key, and root without a password. If the
-server only knows methods that are too weak for ssh today, it asks whether to
-allow them this once (with --yes: MAIA_IMPORT_OLD_SSH=1 in the environment).
+Name every old host that has a part of Maia, with an account that you log in
+with there: you@web1, ssh://you@web1:2222, or ssh://web1 for a name from your
+~/.ssh/config. A FreeBSD jail is named behind its host, by its name, number or
+host name: you@bsdhost/JAIL. maia-setup logs in, runs maia-export there as
+root (with sudo, doas or su, which ask for their passwords themselves), and
+fetches what it packs. With --yes that needs a key, and root without a
+password. If the server only knows methods that are too weak for ssh today, it
+asks whether to allow them this once (with --yes: MAIA_IMPORT_OLD_SSH=1 in the
+environment).
 
 Or run maia-export, beside this script, on each of them yourself. It finds out
 what that host does, asks whether that is right, and packs the configuration
