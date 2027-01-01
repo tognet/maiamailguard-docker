@@ -190,7 +190,11 @@ From a file of `maia-export`'s, more comes along:
   lacks and the routes that are missing or cannot be used. A route that works
   is never changed. A database in use is compared before the start, and with
   `--yes` only changed with `--db-domains add`; a new one gets them once it is
-  up. By hand:
+  up. A domain that had no route on the old host went to whatever its MX record
+  names, where `maia-mx` would send it to `MAIA_DELIVER_HOST`. So it is offered
+  the Domain Transport `smtp:DOMAIN`, which asks for the MX record as before,
+  and the list names these domains. If such a record names the new host itself,
+  give the domain a real route instead. By hand:
 
   ```sh
   docker compose exec -T maia-cron maia-db-check --domains - --write \

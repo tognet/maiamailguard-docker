@@ -207,6 +207,7 @@ function domains(    i, k, n, w, d, p, t) {
         if (t == "" && class_of[d] == "relay" && value("relay_transport") != "" && value("relay_transport") != "relay") t = value("relay_transport")
         if (t == "" && class_of[d] == "relay" && value("relayhost") != "") t = "smtp:" value("relayhost")
         went[d] = normal(t, class_of[d])
+        if (went[d] == "" && note_of == "by its MX record") { n_by_mx++; by_mx = by_mx (by_mx == "" ? "" : ", ") d }
         print d "\t" went[d] "\t" note_of > (out "/domains")
     }
     if (n_domains) close(out "/domains")
@@ -433,7 +434,7 @@ function filter_text(    filter, name, short, i, n, others, list, same, own) {
     else if (short != "" && short != "localhost" && short !~ /^127\./ && short != "::1" && tolower(short) != myname)
         item("Its filter was on another host, " name ". " own ".")
 }
-function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
+function text(    i, d, r, shown, n, w, k, nets, certs, left, name, one) {
     p("Postfix on " host ":")
     para("Its main.cf and master.cf are not copied. maia-mx writes its own, for a server that takes mail from the Internet for Maia's domains: the way to the filter and back, STARTTLS, and the question to your mail server whether a recipient exists. What this host had beyond that:")
     if (n_domains) {
@@ -445,6 +446,11 @@ function text(    i, d, r, shown, n, w, k, nets, certs, left, name) {
             p((i > 12 ? "+" : "") "    " d sprintf("%" (length(d) < 30 ? 30 - length(d) : 1) "s", "") " " r)
         }
         if (n_domains > 12) p("-    ... and " (n_domains - 12) " more")
+    }
+    # (maia-setup hands these on with that route: "by its MX record" in the list)
+    if (n_by_mx) {
+        one = n_by_mx == 1
+        item((n_domains == 1 ? "It had no route there" : n_by_mx == n_domains ? "None of them had a route there" : n_by_mx " of them had no route there") ": Postfix sent " (one ? "its" : "their") " mail to the host that " (one ? "the" : "each") " domain\047s MX record names. maia-mx sends a domain without a Domain Transport to MAIA_DELIVER_HOST, whose server may not know " (one ? "it" : "them") ". So that " (one ? "it goes" : "they go") " on as before, maia-setup offers the Domain Transport smtp:DOMAIN" (one ? "" : " for each") ", which asks for the MX record. Where that record names this host now, the mail would come back: give such a domain a route to its mailboxes, or leave its Transport empty if MAIA_DELIVER_HOST has them." (n_by_mx < n_domains ? " " (one ? "It is" : "They are") ": " by_mx "." : ""))
     }
     if (sql_maps != "" && n_domains) item("Those lists were in a database that Postfix asked (" sql_maps "). maia-mx asks Maia's own, and needs that one no more.")
     filter_text()

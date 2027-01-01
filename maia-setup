@@ -5084,14 +5084,17 @@ import_more_files() {
     done
     [ "$_how" = 0 ] || chmod 644 "$_to"
     # The domains, for Maia's database: without a route where the mail goes to
-    # MAIA_DELIVER_HOST anyway.
+    # MAIA_DELIVER_HOST anyway; and with smtp:DOMAIN where the old mail server
+    # went by the domain's MX record, which that Transport does as well.
     if [ -s "$import_out/domains" ] && [ -n "$import_keeps" ]; then
         import_domains=$import_keeps/domains
         ( umask 077
           awk -F '\t' -v host="$(get MAIA_DELIVER_HOST)" -v port="$(get MAIA_DELIVER_PORT)" '
               BEGIN { port = port == "" ? "25" : port; a = tolower("smtp:[" host "]:" port); b = tolower("smtp:" host ":" port)
                       if (port == "25") { c = tolower("smtp:[" host "]"); d = tolower("smtp:" host) } }
-              { r = $2; l = tolower(r); if (r == "here" || l == a || l == b || (c != "" && (l == c || l == d))) r = ""; print $1 "\t" r }' \
+              { r = $2; l = tolower(r); if (r == "here" || l == a || l == b || (c != "" && (l == c || l == d))) r = ""
+                if (r == "" && $3 == "by its MX record") r = "smtp:" $1
+                print $1 "\t" r }' \
               "$import_out/domains" >"$import_domains" ) || import_domains=""
     fi
 }
@@ -6052,9 +6055,10 @@ bring_domains() {
     fi
     _deliver=$(get MAIA_DELIVER_HOST)
     _lines=$(printf '%s\n' "$_found" | awk -F '\t' -v d="${_deliver:-the server that MAIA_DELIVER_HOST names}" '
-        $1 == "add" { print "  " $2 ": not in Maia; its mail goes to " ($3 != "" ? $3 : d) }
-        $1 == "route" { print "  " $2 ": sent to " ($3 != "" ? $3 : d) " there; in Maia " ($4 != "" ? "it says " $4 ", which maia-mx cannot use" : "it has no route, so it would go to " d) }
-        $1 == "differs" { print "  " $2 ": sent to " $3 " there; in Maia it goes to " $4 ", and that stays" }')
+        { to = $3 != "" ? $3 : d; if ($3 == "smtp:" $2) to = "the host its MX record names (" $3 ")" }
+        $1 == "add" { print "  " $2 ": not in Maia; its mail goes to " to }
+        $1 == "route" { print "  " $2 ": sent to " to " there; in Maia " ($4 != "" ? "it says " $4 ", which maia-mx cannot use" : "it has no route, so it would go to " d) }
+        $1 == "differs" { print "  " $2 ": sent to " to " there; in Maia it goes to " $4 ", and that stays" }')
     _go=add
     if [ "$1" = before ]; then
         [ "$mode" != none ] || _go=keep
