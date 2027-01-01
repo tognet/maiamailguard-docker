@@ -174,6 +174,14 @@ X
     else
         fail "--import of domains from a database:"; grep '^MAIA_DEL' "$work/sql/opt/.env"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sql/out"
     fi
+    # A domain without a route there went by its MX record; here it would go to
+    # MAIA_DELIVER_HOST, unless its Transport says the same as before.
+    if tr '\n' ' ' <"$work/sql/out" | tr -s ' ' | grep -q '1 of them had no route there: Postfix sent its mail to the host that the domain.s MX record names. maia-mx sends .* offers the Domain Transport smtp:DOMAIN, .* It is: plain.example\.' \
+            && grep -q -x $'plain.example\tsmtp:plain.example' "$work/sql/opt/import/domains" && grep -q -x $'example.net\t' "$work/sql/opt/import/domains"; then
+        ok "a domain that went by its MX record is named, and keeps doing so by its Transport; one that went to MAIA_DELIVER_HOST has none"
+    else
+        fail "--import of domains from a database:"; grep '^MAIA_DEL' "$work/sql/opt/.env"; sed -n '/^Postfix on/,/^SpamAssassin/p' "$work/sql/out"
+    fi
     if flat=$(tr '\n' ' ' <"$work/sql/out" | tr -s ' ') && grep -q 'Its filter was on another host, filter.example.net:10024' <<<"$flat" \
             && grep -q 'virtual_alias_maps asks a database (pgsql:/usr/local/etc/postfix/aliases.cf): not taken' <<<"$flat" \
             && grep -q 'canonical_maps = hash:/usr/local/etc/postfix/canonical: not taken; only its table is there' <<<"$flat" \
