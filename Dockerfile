@@ -31,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # fixes that are being sent upstream to einheit/maia_mailguard a few at a
 # time. It goes back to einheit's repository once that has all of them.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=260a3edd20a84b3a17145779a1a4d5de5ab18aa1
+ARG MAIA_REF=330f60742c6ae7622e03f9c229261c5c3f4dc49a
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its

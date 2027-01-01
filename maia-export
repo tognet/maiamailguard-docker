@@ -19,7 +19,12 @@
 #   scp 'root@old-host:maia-export-*.tar.gz' .
 #
 # Run it on every old host or jail that has a part of Maia, put all the files
-# into one folder on the new host, and give --import that folder.
+# into one folder on the new host, and give --import that folder. In a FreeBSD
+# jail that has no ssh server, ./install --import you@host/JAIL runs it. By
+# hand, on the jail's host (jls says where the jail's folder is):
+#
+#   cp maia-export /jails/JAIL/root/
+#   jexec JAIL sh /root/maia-export --out /root
 #
 #   sh maia-export                ask
 #   sh maia-export --show         say what it finds, and write nothing
@@ -36,6 +41,9 @@
 #                      here; what is said goes to standard error
 #   --owner UID        the file belongs to that user afterwards, and what comes
 #                      next is not said (./install --import you@old-host)
+#
+# Its status is 0 when the file was written, 3 when nothing of Maia's was found
+# here, and 1 when something else went wrong.
 #
 # What goes in, for the parts that are here:
 #   scan      maiad.conf or amavisd.conf, SpamAssassin's folder
@@ -72,7 +80,14 @@ tab=$(printf '\t')
 # MAIA_EXPORT_HOST is the host's name. Databases are not asked then, unless
 # MAIA_EXPORT_ASK is set.
 R=${MAIA_EXPORT_ROOT:-}
-processes() { if [ -n "${MAIA_EXPORT_PS:-}" ]; then cat "$MAIA_EXPORT_PS"; else ps axww 2>/dev/null || ps -ef; fi; }
+processes() {
+    if [ -n "${MAIA_EXPORT_PS:-}" ]; then cat "$MAIA_EXPORT_PS"
+    elif [ "$(sysctl -n security.jail.jailed 2>/dev/null)" = 0 ]; then
+        # (FreeBSD's shows what runs in this host's jails too, with a J in its
+        # state: that is not this host's)
+        ps axww | awk '$3 !~ /J/'
+    else ps axww 2>/dev/null || ps -ef; fi
+}
 
 # --------------------------------------------------------------------------
 # Command line
@@ -523,6 +538,11 @@ answer() {
 
 say "maia-export, on $host ($system)"
 say ""
+if [ -z "$want_parts$scan_conf$maia_conf$web_dir$postfix_dir$db_server" ]; then
+    say "Nothing of Maia's is on this host: none of its files, no Postfix, and no"
+    say "database server that runs. Nothing was written."
+    exit 3
+fi
 say "What this host does for Maia, as far as it can be seen:"
 say ""
 show_parts
@@ -543,7 +563,7 @@ else
             case "$reply" in "" | [Yy] | [Yy][Ee][Ss]) break ;; [Nn] | [Nn][Oo]) reply="" ; say "Then name them, separated by spaces: scan, mx, web, cron, database."; continue ;; esac
         else
             answer "Nothing of Maia's is in use here, it seems. Name the parts it has, or press Enter to leave: "
-            [ -n "$reply" ] || { say "Nothing was written."; exit 1; }
+            [ -n "$reply" ] || { say "Nothing was written."; exit 3; }
         fi
         if set_parts "$reply"; then break; fi
         say "$problem."
@@ -555,7 +575,7 @@ find_database
 if [ -z "$parts" ]; then
     say "Nothing of Maia's is in use on this host. If that is wrong, name what it has:"
     say "--parts, with --maiad-conf, --maia-conf or --web for a file in an unusual place."
-    exit 1
+    exit 3
 fi
 is_part() { case ",$parts," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 

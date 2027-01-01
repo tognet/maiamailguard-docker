@@ -4,8 +4,9 @@
 # maia-setup --import you@old-host, and --import-db --dump-from you@old-host:
 # with an ssh server of this machine's own as the old hosts, on a port of its
 # own. Its accounts become root with sudo and su, with a password and without,
-# with sh and csh; the old hosts are folders (tests/old-host.sh). Docker is a
-# stand-in (tests/stand-ins.sh).
+# with sh and csh; the old hosts are folders (tests/old-host.sh). One of them
+# is a FreeBSD host with jails, by stand-ins for jls, jexec and uname. Docker is
+# a stand-in too (tests/stand-ins.sh).
 #
 # It makes accounts, writes sudo's settings and sets root's password: only on a
 # machine that is thrown away afterwards. Run as root, with
@@ -26,7 +27,8 @@ work=$(mktemp -d /tmp/maia-login-test.XXXXXX)
 chmod 755 "$work"
 at_end() {
     [ ! -s "$work/sshd.pid" ] || kill "$(cat "$work/sshd.pid")"
-    for u in old-key old-sudo old-su; do pkill -u "$u"; done
+    for u in old-key old-sudo old-su old-jails; do pkill -u "$u"; done
+    [ ! -e "$work/jails/list" ] || rm -f /usr/local/bin/jls /usr/sbin/jexec /usr/local/bin/uname
     rm -rf "${work:?}"
 } 2>/dev/null
 trap at_end EXIT
@@ -43,6 +45,7 @@ account() { useradd -m -s "$2" "$1" && printf '%s:%s\n' "$1" "$3" | chpasswd || 
 account old-sudo "$(command -v tcsh)" sudo-pw
 account old-key /bin/sh key-pw
 account old-su /bin/sh su-pw
+account old-jails /bin/sh jails-pw
 account new-admin /bin/sh admin-pw
 echo root:root-pw | chpasswd
 # (what the server says of the old host has to get through)
@@ -50,6 +53,7 @@ cat >/etc/sudoers.d/maia-test <<'S'
 Defaults env_keep += "MAIA_EXPORT_ROOT MAIA_EXPORT_PS MAIA_EXPORT_HOST"
 old-sudo ALL=(ALL) ALL
 old-key ALL=(ALL) NOPASSWD: ALL
+old-jails ALL=(ALL) NOPASSWD: ALL
 S
 chmod 440 /etc/sudoers.d/maia-test
 for kind in debian-webcron debian-all freebsd-mxscan; do sh "$root/tests/old-host.sh" "$work/$kind" "$kind"; done
@@ -62,7 +66,7 @@ printf 'Host old-web\n  HostName 127.0.0.1\n  Port %s\n  User old-key\nHost *\n 
 chown -R new-admin "$admin/.ssh"
 chmod 700 "$admin/.ssh"
 chmod 600 "$admin/.ssh"/*
-for u in old-key old-su; do
+for u in old-key old-su old-jails; do
     home=$(eval "echo ~$u")
     mkdir -p "$home/.ssh"
     cp "$admin/.ssh/id_ed25519.pub" "$home/.ssh/authorized_keys"
@@ -78,7 +82,11 @@ done
         IFS=: read -r u kind name <<<"$old"
         printf 'Match User %s\n    SetEnv MAIA_EXPORT_ROOT=%s MAIA_EXPORT_PS=%s MAIA_EXPORT_HOST=%s\n' "$u" "$work/$kind" "$work/$kind/ps" "$name"
     done
+    # (the host of the jails has no Maia itself)
+    printf 'Match User old-jails\n    SetEnv MAIA_EXPORT_ROOT=%s MAIA_EXPORT_PS=%s\n' "$work/no-maia" "$work/no-maia/ps"
 } >"$work/sshd_config"
+mkdir "$work/no-maia"
+: >"$work/no-maia/ps"
 mkdir -p /run/sshd
 "$(command -v sshd || echo /usr/sbin/sshd)" -f "$work/sshd_config" -E "$work/sshd.log" || { fail "sshd"; cat "$work/sshd.log"; exit 1; }
 
@@ -212,6 +220,76 @@ if at_keyboard "*The old database cannot be reached>Number [=2|*Copy the old dat
     ok "without --yes, it is offered where --import had a login"
 else
     fail "the dump in the questions:"; cat "$work/asked-for"; tail -n 60 "$work/said"
+fi
+nothing_left
+
+note "a Maia in a FreeBSD jail"
+# jls, jexec and uname as FreeBSD 15 has them, for two jails that run:
+# mailfilter, number 3, which is mx2.example.net, and www, without a Maia. (The
+# stand-ins are as in Maia's own tests, tests/import/jail-host.sh.)
+jails=$work/jails
+mkdir -p "$jails/www" /usr/local/bin
+sh "$root/tests/old-host.sh" "$jails/mailfilter" freebsd-mxscan
+printf '3|mailfilter|mx2.example.net|disable|127.0.0.5|inherit\n4|www|www.example.net|inherit||inherit\n' >"$jails/list"
+printf '#!/bin/sh\nif [ "$1" = -r ]; then echo 15.1-RELEASE; else exec %s "$@"; fi\n' "$(command -v uname)" >/usr/local/bin/uname
+{
+    printf '#!/bin/sh\nlist=%s\n' "$jails/list"
+    cat <<'J'
+j=
+if [ "$1" = -j ]; then j=$2; shift 2; fi
+case "$1" in jid) n=1 ;; name) n=2 ;; host.hostname) n=3 ;; ip4) n=4 ;; ip4.addr) n=5 ;; vnet) n=6 ;; *) echo "jls: unknown parameter: $1" >&2; exit 1 ;; esac
+awk -F '|' -v j="$j" -v n="$n" 'j == "" || $1 == j || $2 == j { print ($n == "" ? "\"\"" : $n) }' "$list"
+J
+} >/usr/local/bin/jls
+{
+    printf '#!/bin/sh\nlist=%s\njails=%s\n' "$jails/list" "$jails"
+    cat <<'J'
+name=$(awk -F '|' -v j="$1" '$1 == j { print $2 }' "$list")
+[ -n "$name" ] || { echo "jexec: jail \"$1\" not found" >&2; exit 1; }
+shift
+MAIA_EXPORT_ROOT=$jails/$name MAIA_EXPORT_PS=$jails/$name/ps
+MAIA_EXPORT_HOST=$(awk -F '|' -v n="$name" '$2 == n { print $3 }' "$list")
+export MAIA_EXPORT_ROOT MAIA_EXPORT_PS MAIA_EXPORT_HOST
+[ -f "$MAIA_EXPORT_PS" ] || : >"$MAIA_EXPORT_PS"
+exec "$@"
+J
+} >/usr/sbin/jexec
+chmod 755 /usr/local/bin/uname /usr/local/bin/jls /usr/sbin/jexec
+bsd=old-jails@127.0.0.1:$port
+new_host jailed
+# shellcheck disable=SC2086
+keyed "$root/maia-setup" --yes --no-up --dir "$work/jailed" --import "ssh://$bsd/3" $answers MAIA_DIR="$work/jailed/opt" >"$work/said" 2>&1 </dev/null
+status=$?
+kept=$work/jailed/opt/import/mx2.example.net
+if [ "$status" = 0 ] && [ -f "$kept/maiad.conf" ] && [ "$(sed -n 's/^login\t//p' "$kept/manifest")" = "ssh://$bsd/mailfilter" ] && said "The jail 3 on $bsd, over ssh"; then
+    ok "a jail by its number: maia-export runs in it, and the login is kept with the jail's name"
+else
+    fail "a jail by its number: status $status"; cat "$work/said"; cat "$kept/manifest"
+fi
+nothing_left
+new_host jailed
+# shellcheck disable=SC2086
+if keyed "$root/maia-setup" --yes --print --dir "$work/jailed" --import "$bsd/mx2.example.net" $answers MAIA_DIR="$work/jailed/opt" >"$work/env" 2>"$work/said" </dev/null \
+        && grep -q '^MAIA_SCAN_PROCESSES=' "$work/env" && said "The jail mx2.example.net on $bsd, over ssh" && said "maia-export runs in the jail mailfilter on"; then
+    ok "a jail by its host name, and without ssh:// in front"
+else
+    fail "a jail by its host name:"; cat "$work/said"
+fi
+# shellcheck disable=SC2086
+if ! keyed "$root/maia-setup" --yes --no-up --dir "$work/jailed" --import "$bsd" $answers MAIA_DIR="$work/jailed/opt" >"$work/said" 2>&1 </dev/null \
+        && said "No Maia Mailguard was found on $bsd itself. If it is in a jail there, name that too: ssh://$bsd/JAIL." && said "3 mailfilter (mx2.example.net)" && [ ! -e "$work/jailed/opt" ]; then
+    ok "the host alone: it says to name the jail, how, and which ones run there"
+else
+    fail "the host of the jails alone:"; cat "$work/said"
+fi
+# shellcheck disable=SC2086
+if ! keyed "$root/maia-setup" --yes --no-up --dir "$work/jailed" --import "$bsd/mailfliter" $answers MAIA_DIR="$work/jailed/opt" >"$work/said" 2>&1 </dev/null \
+        && said 'There is no running jail "mailfliter"' && said "4 www" \
+        && ! keyed "$root/maia-setup" --yes --no-up --dir "$work/jailed" --import "$bsd/www" $answers MAIA_DIR="$work/jailed/opt" >"$work/said" 2>&1 </dev/null \
+        && said 'No Maia Mailguard was found in the jail "www"'; then
+    ok "a jail that is not there, and one without a Maia: both are said, with the jails that run"
+else
+    fail "a wrong jail:"; cat "$work/said"
 fi
 nothing_left
 
