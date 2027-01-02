@@ -137,9 +137,10 @@ On FreeBSD the same line does it, and the command is `podman compose up -d
 
 ## Building from a fork or another commit
 
-The images are built from Maia Mailguard at one pinned commit: for now the
-`maiad-hardening` branch of the tognet fork, until its fixes are all in
-einheit's repository. To build from another fork or commit, name both in
+The images are built from Maia Mailguard at one pinned commit, of the
+`1.1.0-dev` branch of the tognet fork: Maia 1.0.6 as released, with what has
+been added for 1.1.0 since. einheit's repository, where Maia comes from, has
+1.0.6. To build from another fork or commit, name both in
 `.env`; `.env.example` has the two lines, commented out, with the values used
 otherwise:
 

@@ -27,9 +27,9 @@ ARG DEBIAN_TAG=trixie-slim
 # MAIA_REPO and MAIA_REF in .env when building through Docker Compose. The same
 # two values are shown, commented out, in .env.example: change them together.
 #
-# For now this is the maiad-hardening branch of the tognet fork, which holds
-# fixes that are being sent upstream to einheit/maia_mailguard a few at a
-# time. It goes back to einheit's repository once that has all of them.
+# This is a commit of the 1.1.0-dev branch of the tognet fork: Maia 1.0.6 as
+# released, with what has been added for 1.1.0 since, such as Bayes data for
+# each account. einheit/maia_mailguard, where Maia comes from, has 1.0.6.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
 ARG MAIA_REF=330f60742c6ae7622e03f9c229261c5c3f4dc49a
 
