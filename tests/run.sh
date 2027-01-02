@@ -723,7 +723,10 @@ if [ "$kind" = maia-database ]; then
     docker rm -f -v "$web2" >/dev/null 2>&1 || true
 fi
 
-for denied in config.php.dist themes/common/templates/login.tpl locale/en/smtp.php; do
+# (a template of the redesigned pages, or of the old ones in a source without them)
+login_tpl=themes/common/templates/login.tpl
+docker exec "$web" test -e "/var/www/maia/$login_tpl" || login_tpl=themes/ocean_surf/templates/login.tpl
+for denied in config.php.dist "$login_tpl" locale/en/smtp.php; do
     got=$(status "$base/mail/$denied")
     case "$got" in
         403*) ok "/mail/$denied is not served" ;;
