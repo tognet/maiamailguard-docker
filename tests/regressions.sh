@@ -1156,7 +1156,7 @@ fi
 
 # --- quarantine processing, digests, reminders, the lists in the web interface ---------
 note "regressions: quarantine processing, digests, reminders and lists"
-admin_id=$(echo "SELECT id FROM maia_users WHERE user_name = '$admin';" | sql | tr -d '[:space:]')
+admin_id=$(echo "SELECT id FROM maia_users WHERE id = $admin_user_id;" | sql | tr -d '[:space:]')
 # A second account, on the administrator's policy and domain, as tests/run.sh
 # makes one further on.
 other=regress-other@example.com
@@ -1650,6 +1650,7 @@ if has_fix maia_db/util.php '" OFFSET "'; then
     echo "UPDATE maia_mail_recipients SET type = 'Q' WHERE recipient_id = $admin_id AND type = 'B';" | sql
     empty_list=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
         "$base/hosted-mail/list-cache.php?cache_type=header" || true)
+    empty_page=$(curl -s -b "$list_jar" "$base/hosted-mail/list-cache.php?cache_type=header" || true)
     paging_ids=""
     for n in 1 2 3 4 5; do
         paging_ids="$paging_ids $(put_item "Maia regression paging $n" paging@example.net 300 0 x B "$admin_id")"
@@ -1689,10 +1690,24 @@ SQL
     else
         fail "page 9 of 3 lists ${rows9:-nothing}; the last page lists ${rows3:-nothing}"
     fi
-    case "$empty_list" in
-        "302 "*/hosted-mail/welcome.php*) ok "a list with nothing in it goes to the Welcome page" ;;
-        *) fail "a list with nothing in it answered: $empty_list" ;;
-    esac
+    # (In sources with the redesigned themes the list shows its page instead,
+    # saying it is empty, with the other lists as tabs; the legacy themes keep
+    # the redirect, which the legacy themes' test below checks.)
+    if has_fix themes/common/templates/list-cache.tpl 'text_list_empty'; then
+        case "$empty_list" in
+            "200 "*) if grep -q -F 'There is nothing in this list.' <<<"$empty_page"; then
+                         ok "a list with nothing in it shows its page, saying the list is empty"
+                     else
+                         fail "a list with nothing in it shows a page that does not say it is empty"
+                     fi ;;
+            *) fail "a list with nothing in it answered: $empty_list" ;;
+        esac
+    else
+        case "$empty_list" in
+            "302 "*/hosted-mail/welcome.php*) ok "a list with nothing in it goes to the Welcome page" ;;
+            *) fail "a list with nothing in it answered: $empty_list" ;;
+        esac
+    fi
 else
     skipped "this Maia source's quarantine lists show every item on one page"
 fi
@@ -1762,6 +1777,37 @@ else
     skipped "this Maia source's first-run setup page sends you to /maia/index.php"
 fi
 
+# Files an upgrade leaves behind from before the redesign: Ocean Surf and
+# Desert Sand take every page from themes/common, and an old page left in
+# the theme's templates/ was looked up first, bringing the old look back.
+# Now such a theme does not read its own templates/ (nor code/smarty.php),
+# and admin/configtest.php names what is left so it can be deleted. (The
+# administrator sees Ocean Surf for the test; a real page is never touched.)
+if has_fix maia_db/util.php 'function theme_takes_shared_pages'; then
+    lo_theme_was=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
+    lo_theme=$(echo "SELECT id FROM maia_themes WHERE path = 'ocean_surf';" | sql | tr -d '[:space:]')
+    echo "UPDATE maia_users SET theme_id = $lo_theme WHERE id = $admin_id;" | sql
+    lo_dir=/var/www/maia/themes/ocean_surf
+    lo_made=$(docker exec "$web" sh -c "test ! -e '$lo_dir/templates/welcome.tpl' && mkdir -p '$lo_dir/templates' \
+                  && printf '%s\n' 'MAIA-LEFTOVER-PAGE' > '$lo_dir/templates/welcome.tpl' && echo made" || true)
+    lo_page=$(curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" || true)
+    lo_test=$(curl -s "$base/mail/admin/configtest.php" | tr -d '\n' || true)
+    if [ "$lo_made" = made ]; then
+        docker exec "$web" sh -c "rm -f '$lo_dir/templates/welcome.tpl'; rmdir '$lo_dir/templates' 2>/dev/null || true"
+    fi
+    lo_clean=$(curl -s "$base/mail/admin/configtest.php" | tr -d '\n' || true)
+    echo "UPDATE maia_users SET theme_id = $lo_theme_was WHERE id = $admin_id;" | sql
+    if [ "$lo_made" = made ] && ! grep -q 'MAIA-LEFTOVER-PAGE' <<<"$lo_page" && grep -q 'common/css/base.css' <<<"$lo_page" \
+       && grep -q 'Old theme files.*NOTE.*themes/ocean_surf: templates/' <<<"$lo_test" \
+       && grep -q 'Old theme files</td>[^<]*<td[^>]*><b>OK</b>' <<<"$lo_clean"; then
+        ok "an old page left in a redesigned theme's templates/ is not used, and admin/configtest.php names it"
+    else
+        fail "an old page left in themes/ocean_surf/templates (made: '$lo_made'): used $(grep -c 'MAIA-LEFTOVER-PAGE' <<<"$lo_page" || true), configtest names it $(grep -c 'Old theme files.*NOTE' <<<"$lo_test" || true), OK without it $(grep -c 'Old theme files</td>[^<]*<td[^>]*><b>OK</b>' <<<"$lo_clean" || true)"
+    fi
+else
+    skipped "this Maia source looks up an old page left in a redesigned theme's templates/ before the shared one"
+fi
+
 # Admin > Themes: Install and Uninstall. Both stopped with a PHP error (the
 # queries were written for the old database library), so a theme could be
 # neither added nor removed there. Install now takes the plain name of a
@@ -1781,9 +1827,11 @@ if has_fix xadminthemes.php 'SELECT id FROM maia_themes WHERE path = ?'; then
         curl -s -o /dev/null -w '%{http_code}' -b "$list_jar" --data-urlencode "ufid=$themes_ufid" "${args[@]}" \
             "$base/hosted-mail/xadminthemes.php" || true
     }
-    # theme_rows: the themes installed besides the two Maia comes with, as "name=path;"
+    # theme_rows: the themes installed besides those Maia comes with (two, and the
+    # two legacy themes in sources that have them), as "name=path;"
     theme_rows() {
-        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes WHERE path NOT IN ('ocean_surf', 'desert_sand') ORDER BY id;" \
+        echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes
+              WHERE path NOT IN ('ocean_surf', 'desert_sand', 'ocean_surf_legacy', 'desert_sand_legacy') ORDER BY id;" \
             | sql | tr -d '\n'
     }
     theme_count() { echo "SELECT COUNT(*) FROM maia_themes;" | sql | tr -d '[:space:]'; }
@@ -2096,8 +2144,8 @@ fi
 # or "Custom". It compared the account's settings with each preset as text,
 # and PostgreSQL gives a level as "5.000" where MySQL gives "5": there no
 # preset ever matched, and the page said "Custom" whatever had been chosen.
-# Both themes Maia comes with are tested: Ocean Surf marks the level with a
-# radio button ("checked"), Desert Sand with the entry of a drop-down
+# The themes Maia comes with are all tested: most mark the level with a radio
+# button ("checked"), the old Desert Sand with the entry of a drop-down
 # ("selected").
 if has_fix welcome.php 'numbers compared as numbers'; then
     # welcome_marked: the levels the Welcome page shows as the one in use
@@ -2131,8 +2179,9 @@ if has_fix welcome.php 'numbers compared as numbers'; then
         policies_before="$policies_before$policy_id|${policy_set#, }"$'\n'
     done
     welcome_results=""
-    for welcome_theme_path in ocean_surf desert_sand; do
-        case $welcome_theme_path in ocean_surf) welcome_theme_name="Ocean Surf" ;; *) welcome_theme_name="Desert Sand" ;; esac
+    for welcome_theme_path in $(echo "SELECT path FROM maia_themes WHERE path IN ('ocean_surf', 'desert_sand', 'ocean_surf_legacy', 'desert_sand_legacy') ORDER BY id;" | sql); do
+        case $welcome_theme_path in ocean_surf*) welcome_theme_name="Ocean Surf" ;; *) welcome_theme_name="Desert Sand" ;; esac
+        case $welcome_theme_path in *_legacy) welcome_theme_name="$welcome_theme_name Legacy" ;; esac
         echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$welcome_theme_path')
               WHERE id = $admin_user_id;" | sql
         welcome_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/welcome.php" | grep -o 'name="ufid" value="[^"]*"' \
@@ -2272,13 +2321,22 @@ if has_fix locale/de/listcache.php "'button_ns_delete'" && has_fix view.php "ass
             --data-urlencode "ufid=$({ grep -o 'name="ufid" value="[^"]*"' "$lw_jar.page" | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)" \
             "$base/hosted-mail/$page" || true
     }
-    lw_said() { { grep -A 2 'class="messagebox"' "$lw_jar.page" | sed 's/<[^>]*>//g; s/^.*class="messagebox".*>//' | tr -d '\n'; } || true; }
+    # (what a page says after a form: in the old pages and in the redesigned ones)
+    lw_said() { { grep -A 2 -e 'class="messagebox"' -e '<div class="notice"' "$lw_jar.page" | sed 's/<[^>]*>//g; s/^.*class="messagebox".*>//' | tr -d '\n'; } || true; }
     lw_bad="" lw_pages=0 lw_themes="" lw_domain='@maia-test-words.example'
     lw_before=$(lw_errors | wc -l)
-    for lw_path in ocean_surf desert_sand; do
+    lw_delete=desert_sand
+    ! has_fix themes/desert_sand_legacy/name 'Legacy' || lw_delete=desert_sand_legacy
+    for lw_path in ocean_surf desert_sand ocean_surf_legacy desert_sand_legacy; do
         lw_id=$(echo "SELECT id FROM maia_themes WHERE path = '$lw_path';" | sql | tr -d '[:space:]')
         [ -n "$lw_id" ] || continue
         lw_themes="$lw_themes $lw_path"
+        # (the Settings page's tabs: parts of one page, or in the redesigned
+        # themes links to pages of their own)
+        lw_addresses='#addresslist_settings"' lw_transport='#transport"'
+        if docker exec "$web" test -e "/var/www/maia/themes/$lw_path/css/theme.css"; then
+            lw_addresses='tab=addresses"' lw_transport='tab=transport"'
+        fi
         echo "UPDATE maia_users SET theme_id = $lw_id WHERE id = $admin_id;" | sql
         for lw_lang in cs da de en fr hu it ja nl no pt ru sv; do
             lw_jar=$(mktemp)
@@ -2291,10 +2349,10 @@ if has_fix locale/de/listcache.php "'button_ns_delete'" && has_fix view.php "ass
                 curl -s -L -o "$lw_jar.page" -b "$lw_jar" "$base/hosted-mail/$1" || true
                 grep -q -F -- "$2" "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang ${1%%[?]*}: no '$2';"
             }
-            lw_get settings.php '#addresslist_settings"'
+            lw_get settings.php "$lw_addresses"
             lw_get "view.php?id=$lw_mail&cache_type=spam" 'words@sender.example'
-            # (Ocean Surf has links there, with words of their own)
-            [ "$lw_path/$lw_lang" != desert_sand/de ] || grep -q 'Unbestimmt - Löschen' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/de: the viewer's Delete button;"
+            # (the old Ocean Surf has links there, with words of their own)
+            [ "$lw_path/$lw_lang" != "$lw_delete/de" ] || grep -q 'Unbestimmt - Löschen' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/de: the viewer's Delete button;"
             lw_get "view.php?id=$lw_mail&cache_type=spam&raw=y" 'words@sender.example'
             grep -q 'Subject: words' "$lw_jar.page" || lw_bad="$lw_bad $lw_path/$lw_lang: the raw mail is not shown;"
             lw_get admindomains.php 'name="newdomain"'
@@ -2302,7 +2360,7 @@ if has_fix locale/de/listcache.php "'button_ns_delete'" && has_fix view.php "ass
             [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after adding a domain;"
             lw_user=$(echo "SELECT id FROM maia_users WHERE user_name = '$lw_domain';" | sql | tr -d '[:space:]')
             curl -s -o /dev/null -b "$lw_jar" "$base/hosted-mail/ximpersonate.php?id=$lw_user" || true
-            lw_get settings.php '#transport"'
+            lw_get settings.php "$lw_transport"
             lw_post xsettings.php "domain_id=$(echo "SELECT id FROM maia_domains WHERE domain = '$lw_domain';" | sql | tr -d '[:space:]')" \
                 'routing_domain=' 'transport=smtp:[mx.example.net]' 'set_transport=Set'
             [ -n "$(lw_said | tr -d '[:space:]')" ] || lw_bad="$lw_bad $lw_path/$lw_lang: nothing said after setting a transport;"
@@ -2387,14 +2445,21 @@ wblist_remove "*@$wb_domain"
 # the "#", and led nowhere; and Danish, Norwegian and Swedish lacked other
 # words of it. Each was a PHP warning too, but for the links. Danish lacked
 # the same words on the Statistics page. In every language, with icons on
-# and off, in each installed theme that has a Help page of its own.
+# and off, in each installed theme that has this Help page; and in the
+# redesigned themes, whose Help page is another one, for blank words and
+# warnings.
 if has_fix help.php '. $sid . "#mail_viewer"' && has_fix locale/da/display.php '"suspected_ham"'; then
     web_errors() { docker logs "$web" 2>&1 | grep -c -e 'PHP Warning' -e 'PHP Fatal' -e 'PHP Parse' || true; }
     hp_icons=$(echo "SELECT use_icons FROM maia_config WHERE id = 0;" | sql | tr -d '[:space:]')
     hp_theme=$(echo "SELECT theme_id FROM maia_users WHERE id = $admin_id;" | sql | tr -d '[:space:]')
     hp_bad="" hp_pages=0 hp_themes=""
     for hp_path in ocean_surf desert_sand ocean_surf_legacy desert_sand_legacy; do
-        has_fix "themes/$hp_path/templates/help.tpl" '[{$lang.menu_quarantine}]' || continue
+        hp_old=""
+        if has_fix "themes/$hp_path/templates/help.tpl" '[{$lang.menu_quarantine}]'; then
+            hp_old=1
+        else
+            docker exec "$web" test -e "/var/www/maia/themes/$hp_path/css/theme.css" || continue
+        fi
         hp_id=$(echo "SELECT id FROM maia_themes WHERE path = '$hp_path';" | sql | tr -d '[:space:]')
         [ -n "$hp_id" ] || continue
         hp_themes="$hp_themes $hp_path"
@@ -2415,7 +2480,7 @@ if has_fix help.php '. $sid . "#mail_viewer"' && has_fix locale/da/display.php '
                 if [ "$hp_code" != 200 ] || [ "$hp_after" != "$hp_before" ] || [ "$hp_blank" != 0 ]; then
                     hp_bad="$hp_bad $hp_path/$hp_lang/icons $hp_icon (HTTP $hp_code, $((hp_after - hp_before)) PHP warnings, $hp_blank lines with blank words);"
                 fi
-                if [ "$hp_lang" = en ]; then
+                if [ "$hp_lang" = en ] && [ -n "$hp_old" ]; then
                     grep -q -F 'and press <b>Allow</b> or <b>Block</b>' "$hp_jar.page" || hp_bad="$hp_bad $hp_path/en: no Allow or Block button in the text;"
                     # (every link to the section ends with its name)
                     hp_links=$(grep -o 'help\.php[^"]*#mail_viewer[^"]*"' "$hp_jar.page" | sort -u | tr -d '\n' || true)
@@ -2489,6 +2554,112 @@ else
     skipped "this Maia source loads the files of any language code it is given (login.php?lang=.. stops with an error)"
 fi
 
+# The legacy themes: Ocean Surf and Desert Sand as they were before the web
+# interface was redesigned, kept as themes of their own (ocean_surf_legacy,
+# desert_sand_legacy). A new install has them; an account that chooses one
+# gets the old pages throughout. Where the redesign changed what a page does
+# afterwards, they keep the old way: the mail viewer goes back to the list
+# after an action, a list with nothing in it goes to the Welcome page, the
+# Settings page opens its tabs by number, and the allow/block list answers
+# the old pages' in-page requests (ajax=true) with the script they run.
+if has_fix themes/ocean_surf_legacy/name 'Ocean Surf Legacy'; then
+    legacy_rows=$(echo "SELECT CONCAT(name, '=', path, ';') FROM maia_themes
+                        WHERE path IN ('ocean_surf_legacy', 'desert_sand_legacy') ORDER BY path;" | sql | tr -d '\n')
+    if [ "$legacy_rows" = "Desert Sand Legacy=desert_sand_legacy;Ocean Surf Legacy=ocean_surf_legacy;" ]; then
+        ok "a new install has the two legacy themes"
+    else
+        fail "the legacy themes in maia_themes: '${legacy_rows:-none}'"
+    fi
+    legacy_saved=$(echo "SELECT CONCAT(theme_id, ' ', items_per_page) FROM maia_users WHERE id = $admin_id;" | sql | tr -d '\n')
+    echo "UPDATE maia_users SET items_per_page = 50 WHERE id = $admin_id;" | sql
+    # legacy_post URL FIELD...: posts the fields (and the session's form token)
+    # to the page; prints the status and where it leads
+    legacy_post() {
+        local url=$1 args=() field
+        shift
+        for field in "$@"; do args+=(--data-urlencode "$field"); done
+        curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
+            --data-urlencode "ufid=$legacy_ufid" "${args[@]}" "$base/hosted-mail/$url" || true
+    }
+    for legacy_theme in ocean_surf_legacy desert_sand_legacy; do
+        echo "UPDATE maia_users SET theme_id = (SELECT id FROM maia_themes WHERE path = '$legacy_theme')
+              WHERE id = $admin_id;" | sql
+        legacy_a=$(put_item "Maia regression legacy $legacy_theme a" legacy@example.net 300 9 x S "$admin_id")
+        legacy_b=$(put_item "Maia regression legacy $legacy_theme b" legacy@example.net 300 9 x S "$admin_id")
+        legacy_ufid=$({ curl -s -b "$list_jar" "$base/hosted-mail/settings.php" | grep -o 'name="ufid" value="[^"]*"' \
+                          | head -n 1 | sed 's/.*value="//; s/"$//'; } || true)
+
+        # Each page answers with the theme's own, old page.
+        legacy_pages=""
+        for legacy_page in welcome.php 'list-cache.php?cache_type=spam' "view.php?id=$legacy_a&cache_type=spam" \
+                           settings.php wblist.php stats.php help.php admindex.php; do
+            legacy_html=$(curl -s -w '\n%{http_code}' -b "$list_jar" "$base/hosted-mail/$legacy_page" || true)
+            code=$(tail -n 1 <<<"$legacy_html")
+            if [ "$code" != 200 ] || ! grep -q -F "themes/$legacy_theme/" <<<"$legacy_html" \
+                    || grep -q '<main class="page' <<<"$legacy_html"; then
+                legacy_pages="$legacy_pages ${legacy_page%%\?*} (HTTP $code);"
+            fi
+        done
+        if [ -z "$legacy_pages" ]; then
+            ok "$legacy_theme: the Welcome page, a mail list, the viewer, Settings, the allow/block list, statistics, Help and Admin are the theme's old pages"
+        else
+            fail "$legacy_theme: pages that are not the theme's old page:$legacy_pages"
+        fi
+
+        # The viewer's action leads back to the list, not on to the next message.
+        legacy_view=$(legacy_post "view.php?id=$legacy_a&cache_type=spam" "cache_item[m][$legacy_a]=delete")
+        legacy_left=$(echo "SELECT COUNT(*) FROM maia_mail_recipients WHERE mail_id = $legacy_a;" | sql | tr -d '[:space:]')
+        case "$legacy_view" in
+            "302 "*"list-cache.php"*"cache_type=spam") [ "$legacy_left" = 0 ] && legacy_view_ok=1 || legacy_view_ok="" ;;
+            *) legacy_view_ok="" ;;
+        esac
+
+        # A list with nothing in it goes to the Welcome page (the bad-header
+        # items are set aside meanwhile, as in the paging test).
+        echo "UPDATE maia_mail_recipients SET type = 'Q' WHERE recipient_id = $admin_id AND type = 'B';" | sql
+        legacy_empty=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -b "$list_jar" \
+                           "$base/hosted-mail/list-cache.php?cache_type=header" || true)
+        echo "UPDATE maia_mail_recipients SET type = 'B' WHERE recipient_id = $admin_id AND type = 'Q';" | sql
+
+        # Settings: a tab by its number, and a form that comes back to it.
+        legacy_tab=$(curl -s -b "$list_jar" "$base/hosted-mail/settings.php?tab=1" | grep -c 'selected: 1})' || true)
+        legacy_misc=$(legacy_post xsettings.php "update_misc=1" "items_per_page=50")
+        legacy_misc_tab=$(curl -s -b "$list_jar" "$base/hosted-mail/settings.php?${legacy_misc#*settings.php?}" \
+                              | grep -c 'selected: 1})' || true)
+
+        if [ -n "$legacy_view_ok" ] && [ "${legacy_empty%% *}" = 302 ] && grep -q '/hosted-mail/welcome.php' <<<"$legacy_empty" \
+                && [ "$legacy_tab" -ge 1 ] && [ "$legacy_misc_tab" -ge 1 ]; then
+            ok "$legacy_theme: the viewer's action goes back to the list, an empty list to the Welcome page, and Settings opens its tabs by number"
+        else
+            fail "$legacy_theme: viewer action: $legacy_view (item left: $legacy_left); empty list: $legacy_empty; settings.php?tab=1 on its Misc tab: $legacy_tab; after saving Misc ($legacy_misc): $legacy_misc_tab"
+        fi
+
+        # The allow/block list's in-page requests: adding, then removing.
+        legacy_addr="legacy-$legacy_theme@example.org"
+        legacy_add=$(curl -s -w '\n%{http_code} %{content_type}' -b "$list_jar" --data-urlencode "ufid=$legacy_ufid" \
+                         -d 'ajax=true' --data-urlencode "newaddr=$legacy_addr" \
+                         "$base/hosted-mail/wblist.php?action=addblock" || true)
+        legacy_sid=$(echo "SELECT mailaddr.id FROM mailaddr, wblist WHERE mailaddr.id = wblist.sid AND wblist.rid = $admin_id
+                           AND wblist.wb = 'B' AND mailaddr.email = '$legacy_addr';" | sql | tr -d '[:space:]')
+        legacy_remove=$(curl -s -w '\n%{http_code}' -b "$list_jar" --data-urlencode "ufid=$legacy_ufid" \
+                            "$base/hosted-mail/wblist.php?action=remove&id=${legacy_sid:-0}&ajax=true" || true)
+        legacy_gone=$(echo "SELECT COUNT(*) FROM mailaddr WHERE email = '$legacy_addr';" | sql | tr -d '[:space:]')
+        if grep -q '^200 text/javascript' <<<"$(tail -n 1 <<<"$legacy_add")" && grep -q -F "#viewmessage" <<<"$legacy_add" \
+                && [ -n "$legacy_sid" ] && grep -q -F "#wb$legacy_sid').remove()" <<<"$legacy_remove" && [ "$legacy_gone" = 0 ]; then
+            ok "$legacy_theme: the allow/block list's in-page requests add and remove a rule and answer with the script the old pages run"
+        else
+            fail "$legacy_theme: adding over ajax answered '$(tail -n 1 <<<"$legacy_add")', the rule ${legacy_sid:-was not stored}; removing answered '$(tail -n 1 <<<"$legacy_remove")', addresses left: $legacy_gone"
+            echo "DELETE FROM wblist WHERE rid = $admin_id AND sid IN (SELECT id FROM mailaddr WHERE email = '$legacy_addr');
+                  DELETE FROM mailaddr WHERE email = '$legacy_addr';" | sql
+        fi
+        echo "DELETE FROM maia_mail_recipients WHERE mail_id IN ($legacy_a, $legacy_b);
+              DELETE FROM maia_mail WHERE id IN ($legacy_a, $legacy_b);" | sql
+    done
+    # Back as it was.
+    echo "UPDATE maia_users SET theme_id = ${legacy_saved%% *}, items_per_page = ${legacy_saved##* } WHERE id = $admin_id;" | sql
+else
+    skipped "this Maia source has no legacy themes"
+fi
 rm -f "$list_jar"
 
 # --- the web interface's PHP files, compiled with every notice on ------------------------

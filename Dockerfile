@@ -31,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # released, with what has been added for 1.1.0 since, such as Bayes data for
 # each account. einheit/maia_mailguard, where Maia comes from, has 1.0.6.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=a7682651ec5dfe888403c73328e771c291daa356
+ARG MAIA_REF=4b766577ac6f1c0c78883c6b500413b2e49816b0
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its

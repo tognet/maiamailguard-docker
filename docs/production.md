@@ -148,6 +148,10 @@ what changed; without `--build` the old images would keep running. `.env` and
 your files in `/opt/maia` stay as they are. Run `./maia-setup` again only to
 change an answer. With several hosts, update each of them.
 
+An installation from before January 2027 gets the redesigned web interface this
+way. The pages as they were can be had as well: see
+[Themes, and the pages as they were](web.md#themes-and-the-pages-as-they-were).
+
 Give the containers a minute or two, and then see that all is well, with an
 address of yours for the test messages:
 

@@ -324,7 +324,10 @@ podman rm -f -v web2 >/dev/null 2>&1
 
 # --- 5 ------------------------------------------------------------------------------------
 note "5. What is never served; admin/configtest.php"
-for denied in config.php.dist themes/ocean_surf/templates/login.tpl locale/en/smtp.php; do
+# (a template of the redesigned pages, or of the old ones in a source without them)
+login_tpl=themes/common/templates/login.tpl
+podman exec web test -e "/var/www/maia/$login_tpl" || login_tpl=themes/ocean_surf/templates/login.tpl
+for denied in config.php.dist "$login_tpl" locale/en/smtp.php; do
     got=$(status "$base/mail/$denied")
     case "$got" in
         403*) ok "/mail/$denied is not served" ;;

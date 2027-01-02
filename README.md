@@ -6,7 +6,8 @@ quarantine and a web interface where people look after their own mail. That
 repository has Maia Mailguard 1.0.6, the current release. The images are built
 from the `1.1.0-dev` branch of
 [tognet/maia_mailguard](https://github.com/tognet/maia_mailguard): 1.0.6 with
-what has been added for 1.1.0 since, such as Bayes data for each account; see
+what has been added for 1.1.0 since, such as the redesigned web interface and
+Bayes data for each account; see
 [Building from a fork or another commit](docs/building.md#building-from-a-fork-or-another-commit).
 
 **Status: work in progress.** The five images build from this repository and
@@ -226,7 +227,7 @@ Files of your own go into `/opt/maia`. Neither is touched by an update.
 | [Making it production-ready](docs/production.md) | The steps above in full: reverse proxy, updates, logs, ports and firewalls, backups |
 | [Mail](docs/mail.md) | Domains and where their mail goes, message size, DNS resolvers, blocklists, storing mail encrypted, the mail Maia writes itself |
 | [SpamAssassin](docs/spamassassin.md) | Rules of your own, KAM and other channels, Bayes for each account |
-| [The web interface](docs/web.md) | Its ports, logging in with a mailbox's password or otherwise, the names of the accounts |
+| [The web interface](docs/web.md) | Its ports, logging in with a mailbox's password or otherwise, the names of the accounts, themes |
 | [Several hosts, and a database of your own](docs/several-hosts.md) | Mail servers, filters and the database on hosts of their own; adding one more |
 | [Moving from an earlier Maia](docs/moving.md) | What `--import` and `--import-db` bring over, and what is looked at in an old database |
 | [Docker on Linux](docs/linux.md) | What `maia-setup` installs, and where |
