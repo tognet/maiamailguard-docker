@@ -228,6 +228,6 @@ of the run, so that any Maia commit can be tested by hand (Actions, "build",
 everything, a test left out counts as a failure (`MAIA_TESTS_STRICT=1`).
 
 The Maia fork runs the same build and tests on its own pull requests into
-`maiad-hardening`, and once a day on that branch, by calling this repository's
+`1.1.0-dev`, and once a day on that branch, by calling this repository's
 workflow with its commit. Strictly, too: a Maia change that loses something a
 test looks for fails there.
