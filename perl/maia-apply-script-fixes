@@ -6,8 +6,12 @@
 #
 # The three scripts that send mail Maia writes itself open their connection with
 #   Net::SMTP->new($smtp_server, Port => $smtp_port)
+# or, where they greet the mail server with the host's name,
+#   Net::SMTP->new($smtp_server, Port => $smtp_port, Hello => smtp_hello())
 # That line becomes
 #   MaiaMail::connect($smtp_server, $smtp_port)
+# or
+#   MaiaMail::connect($smtp_server, $smtp_port, smtp_hello())
 # so the mail can go through the server set with MAIA_SMTP_* (STARTTLS or SSL,
 # optional login). Without MAIA_SMTP_HOST, MaiaMail::connect does exactly what
 # the original line did. resend.pl, which re-delivers quarantined mail, is left
@@ -25,10 +29,10 @@ for script in send-quarantine-digests.pl send-quarantine-reminders.pl maiadbtool
     # Perl and not sed -i: the same on Linux and FreeBSD, whose sed has a
     # different -i and no \n in a replacement.
     MAIA_FIX_LIB=$lib perl -pi -e '
-        s/Net::SMTP->new\(\$smtp_server, Port => \$smtp_port\)/MaiaMail::connect(\$smtp_server, \$smtp_port)/;
+        s/Net::SMTP->new\(\$smtp_server, Port => \$smtp_port(, Hello => smtp_hello\(\))?\)/"MaiaMail::connect(\$smtp_server, \$smtp_port" . (defined $1 ? ", smtp_hello()" : "") . ")"/e;
         s/^[[:space:]]*use Net::SMTP;$/$&\nuse lib \x27$ENV{MAIA_FIX_LIB}\x27; use MaiaMail;/;
     ' "$file"
-    connects=$(grep -c 'MaiaMail::connect(\$smtp_server, \$smtp_port)' "$file" || true)
+    connects=$(grep -c -E 'MaiaMail::connect\(\$smtp_server, \$smtp_port(, smtp_hello\(\))?\)' "$file" || true)
     uses=$(grep -c 'use MaiaMail;' "$file" || true)
     if [ "$connects" != 1 ] || [ "$uses" != 1 ] || grep -q 'Net::SMTP->new' "$file"; then
         echo "maia-fix: $script: upstream's mail code is not what this image expects (connect lines: $connects, use lines: $uses)" >&2

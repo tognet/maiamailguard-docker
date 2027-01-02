@@ -1,0 +1,314 @@
+# What ./maia-setup --help prints: the part "main"; with a TOPIC, the part of
+# that name; with "all", every part. A part begins with "= NAME". Lines are of
+# 79 columns at most.
+= main
+Sets up Maia Mailguard on this host, and changes the setup later. It asks its
+questions first; nothing is changed before the last one is answered.
+
+  ./maia-setup                  set up this host, or change an answer
+  ./maia-setup --check          look over the Maia on this host (read-only)
+  ./maia-setup --check --mail=you@example.com
+                                the same, and follow three test messages
+
+Starting from what you have:
+  ./maia-setup --import you@old-host...
+                                import the configuration of an earlier Maia,
+                                over ssh; or from the files that ./maia-export
+                                writes on the old hosts, or from a folder
+  ./maia-setup --import-db      then: copy what the old Maia's database holds
+                                into the one of these containers
+  ./maia-setup --join           join this host to an existing Maia container
+                                deployment
+
+Several hosts with the same settings:
+  ./maia-setup --share          share the settings of this host with the others
+  ./maia-setup --sync           on a host that joined: fetch what has changed
+
+Options for a setup:
+  --yes NAME=value ...          ask nothing: these answers, then the current
+                                ones, then the defaults
+  --plain                       ask as plain text, without menus
+  --print                       show the .env it would write; write nothing
+  --up, --no-up                 build and start the containers without asking,
+                                or do not offer it
+  --dir DIR                     where compose.yaml is (default: beside this
+                                script)
+
+More, and the options that go with it: ./maia-setup --help TOPIC
+  settings                      .env, your answers, running without questions
+  import                        the configuration of an earlier Maia
+  join                          one more host for an existing deployment
+  share                         letting other hosts join
+  sync                          keeping a host that joined up to date
+  check                         what --check looks at
+  database                      a database that Maia uses already
+  host                          preparing this host: Docker or Podman
+  all                           all of these
+= settings
+Settings: .env, your answers, and running without questions
+
+Every answer is a setting of .env.example, and is written to .env. It can be
+given on the command line instead, as NAME=value; that question is then not
+asked.
+
+  ./maia-setup --yes --up MAIA_MX_HOSTNAME=mx.example.com \
+      MAIA_BASE_URL=https://mailcp.example.com/maia
+
+  --yes         ask nothing. What has no answer and no default is named.
+  --plain       ask as plain text, one question after the other. Otherwise
+                there are menus, with several answers on a screen: whiptail on
+                Linux, if it is installed, and bsddialog on FreeBSD.
+  --print       show the .env that would be written, and write nothing
+  --up          build and start the containers afterwards without asking
+  --no-up       do not offer to build and start them
+
+Run it again to change an answer. Your current ones are offered, and what you
+added to .env yourself stays. The old file is kept beside the new one.
+
+.env is kept with your own files, in /opt/maia. The .env beside compose.yaml,
+where Docker Compose looks for it, is a link to it. A new checkout on a host
+that was set up before finds the file there and offers your answers again.
+A plain .env beside compose.yaml stays one unless you say otherwise.
+
+It holds the database password, so it is written for its owner only. One that
+other accounts on this host could read is closed, and a line says so.
+= import
+Import: the configuration of an earlier Maia
+
+  ./maia-setup --import you@old-host...
+  ./maia-setup --import FILE...
+
+Reads the configuration of an earlier Maia installation, 1.0.2 or later, and
+offers what it says as the answers. It works on copies: nothing is done to the
+old installation, which goes on running until you stop it.
+
+Name every old host that has a part of Maia, with an account that you log in
+with there: you@web1, ssh://you@web1:2222, or ssh://web1 for a name from your
+~/.ssh/config. A FreeBSD jail is named behind its host, by its name, number or
+host name: you@bsdhost/JAIL. maia-setup logs in, runs maia-export there as
+root (with sudo, doas or su, which ask for their passwords themselves), and
+fetches what it packs. With --yes that needs a key, and root without a
+password. If the server only knows methods that are too weak for ssh today, it
+asks whether to allow them this once (with --yes: MAIA_IMPORT_OLD_SSH=1 in the
+environment).
+
+Or run maia-export, beside this script, on each of them yourself. It finds out
+what that host does, asks whether that is right, and packs the configuration
+into one file, for root only:
+
+  scp maia-export root@old-host:
+  ssh -t root@old-host sh maia-export
+  scp 'root@old-host:maia-export-*.tar.gz' .
+
+Then name all the files, or the folder they are in. (maia-export --help has
+its options.) Where two old hosts have the same part of Maia, set up
+differently, you are asked which counts; with --yes, the first one named does.
+What the others have otherwise is listed.
+
+A folder with copies of these does as well. Any of them will do:
+  maiad.conf (amavisd.conf in Maia 1.0), from the host with the mail filter
+  maia.conf, from the host with the maintenance scripts
+  config.php, from the web interface
+  the key of mail stored encrypted, if there is one
+
+They are read as text; nothing in them is run.
+
+  - Answers: what the files say is offered ahead of the current .env. What the
+    command line says still comes first.
+  - .env: settings that these containers have there without asking are added.
+  - Your own files: what the site had changed from Maia's own values goes to
+    scan/maiad.local.conf, cron/maia.local.conf and web/config.local.php in
+    /opt/maia, for the parts that run here. A file that has settings of yours
+    already is left alone, and the old ones go beside it, as .imported.
+  - The mail server: Postfix's own files are not copied, as maia-mx writes
+    current ones. Taken from the old ones: the server's name, where mail goes,
+    the size limit, the blocklists that still exist. Settings that maia-mx can
+    have too go to mx/main.local.cf.imported, switched off. The list says what
+    became of the rest.
+  - Domains: maia-mx has them, and where each one's mail goes, from Maia's
+    database, not from Postfix's maps. Setup compares the old ones with it, and
+    offers to add what is missing.
+  - The maintenance scripts: reminders go out when they did, and reminders and
+    digests only if the old host sent them. The upkeep has its own times.
+  - Mail templates that the site had changed are used on.
+  - SpamAssassin's files are made ready by maia-sa-clean once the images are
+    built, and used if there are none of yours yet.
+  - A list of what was taken, and of what was left out and why, is shown at
+    the end and kept as /opt/maia/import-report.txt.
+  - What maia-export packed is kept, unpacked, in /opt/maia/import, for root
+    only. It holds passwords: delete that folder once the move is done.
+
+With --print, all of it is shown and nothing is written.
+
+The old database is not part of this. Either name it in the answers, and Maia
+goes on using it (./maia-setup --help database), or have a new one here and
+copy the old one into it, once this Maia runs:
+
+  ./maia-setup --import-db
+
+copies the accounts, addresses, domains, filter settings, lists, statistics,
+the mail in quarantine and what SpamAssassin has learned. The old server can be
+MySQL 5.0 or PostgreSQL 8.1 or later, and is only read from; how to reach it
+comes from maia-export's file, which also says what that server needs to let
+this host in. From a dump in the file it works without the server. This host's
+containers are stopped meanwhile, but for the database.
+
+What the old Maia does after the copy is not in it. So copy when this host is
+about to take over, or do it again then: a second run takes the place of the
+first, after a backup.
+
+  --replace                    with --yes: this database has accounts or mail
+                               already, which go
+  --keep-routes                domains here that have a route already (Domain
+                               Transport) keep it; without --yes it is asked
+  --dump-from you@old-host     where the old server does not let this host in:
+                               have a dump made on an old host that reaches it,
+                               over ssh, and copy that
+  --take-over                  the old hosts are stopped: digests and reminders
+                               are sent from here. Otherwise they wait, so that
+                               nobody gets two of each; without --yes it is
+                               asked
+  MAIA_OLD_DB_HOST=...         another way to reach the old one than the file
+                               says; also _TYPE (mysql, pgsql), _PORT, _NAME,
+                               _USER and _PASSWORD
+= join
+Join: join this host to an existing Maia container deployment
+
+  ./maia-setup --join
+  ./maia-setup --join --from-file FILE
+
+For one more mail server, mail filter or web interface. The host that runs
+maia-cron has to share its settings first (./maia-setup --help share).
+
+It asks which parts run here, for the database, and for the passphrase. It then
+fetches the shared settings and files from the database and offers them as the
+answers. The maintenance scripts and Maia's own database are not among the
+parts: one host has them.
+
+  - Shared files go into /opt/maia, for the parts that run here. One of yours
+    that differs stays, and the shared one goes beside it, as .shared.
+  - The addresses of the other hosts are offered as MAIA_TRUSTED_HOSTS, and
+    this host goes into the list of hosts.
+  - The passphrase is kept in /opt/maia/keys/maia-share.conf, for root only.
+
+  --from-file FILE        take what is shared from a file that
+                          ./maia-setup --share --to FILE wrote, instead of
+                          from the database
+  --passphrase-file FILE  the passphrase is in FILE; do not ask
+= share
+Share: share the settings of this host with the others
+
+  ./maia-setup --share
+  ./maia-setup --share --to FILE
+
+Run it on the host that runs maia-cron. It publishes the settings and files
+that all of Maia's hosts have in common in Maia's database, encrypted with a
+passphrase. New hosts take them from there (./maia-setup --help join).
+
+  - It asks for the passphrase, or makes one up, and keeps it in
+    /opt/maia/keys/maia-share.conf, for root only. Run again, it sets a new
+    one.
+  - From then on, maia-cron publishes what has changed at its start and every
+    night (compose.share.yaml, in COMPOSE_FILE).
+  - Where Maia's own database runs on this host too, it asks for the address
+    the other hosts reach it on, opens port 3306 there
+    (compose.multihost.yaml), and starts the containers again.
+  - It ends with the list of hosts.
+
+  --to FILE               write the same to FILE, encrypted with the same
+                          passphrase, and change nothing: for a host that
+                          joins without the database
+  --passphrase-file FILE  the passphrase is in FILE; do not ask
+= sync
+Sync: on a host that joined, fetch what has changed
+
+  ./maia-setup --sync
+  ./maia-setup --sync --from-file FILE
+
+Fetches what is shared again and shows how it differs from the settings and
+files here. Take all of it, choose one by one, or change nothing.
+
+What it replaces is kept in /opt/maia/backups/sync-DATE first. The containers
+concerned are started again. If the passphrase has changed, it asks for the new
+one.
+
+  --yes                   take all of it
+  --print                 only show the differences
+  --from-file FILE        take it from a newer file of
+                          ./maia-setup --share --to FILE
+  --passphrase-file FILE  the passphrase is in FILE; do not ask
+= check
+Check: look over the Maia on this host
+
+  ./maia-setup --check
+  ./maia-setup --check --mail=you@example.com
+
+It is read-only. It looks at .env and your files in /opt/maia, the containers
+and their images, the database, the mail server's settings and the way mail
+takes, the filter's settings and your SpamAssassin files, the maintenance jobs,
+the web interface, and the room on the disks. It says what is right, what is
+not, and what helps.
+
+  --mail=ADDRESS   send three messages through the mail server on this host,
+                   and say what became of each: a clean one, which arrives, and
+                   the samples of spam (GTUBE) and of a virus (EICAR), which
+                   belong in the quarantine. ADDRESS is one of yours, in a
+                   domain that Maia filters.
+
+Run it after every change of the configuration and after every upgrade, once
+the containers have had a minute to start.
+
+It ends with the status 0 when all is well, 1 with a warning, 2 with a problem,
+and 3 when there was nothing to check, as Nagios expects it.
+= database
+Database: a database that Maia uses already
+
+With the database on another server, setup asks whether Maia uses it already.
+If so, it is examined before the containers start, on a host that runs the
+filter or the maintenance scripts (maia-db-check, read-only). Setup may then
+offer:
+
+  - to upgrade the layout of its tables, where it is an older one;
+  - to go on with the names that SpamAssassin's data is filed under, or to
+    move the data to the name "maia";
+  - to name accounts by their full address, where they are named by the part
+    before the @, and to have people log in with it. It says first who will
+    log in with another name. maia-db-check --restore-accounts goes back.
+
+A change to the database comes after a backup of it, in /opt/maia/backups.
+These are the only questions that come after something was done.
+
+  --database-in-use, --database-new
+                               Maia uses it already, or does not; do not ask
+                               (with --yes: in use)
+  --db-layout keep|upgrade     leave an older layout, or upgrade it
+  --db-names keep|migrate      go on with other names of SpamAssassin's data,
+                               or move the data to "maia"
+  --db-accounts keep|rename    leave accounts named by the part before the @,
+                               or name them by their full address
+  --db-domains keep|add        with --import: leave Maia's domains as they are,
+                               or add those of the old mail server that are
+                               missing, and the routes of their mail
+  --db-own-backup              where no backup can be made from here, go on:
+                               you have one of your own
+  --no-db-check                do not examine it before the start
+
+With --yes, the layout, the names and the accounts are kept unless one of these
+says otherwise.
+= host
+Host: preparing this host for the containers
+
+Run as root, setup also offers to prepare the host, if that is not done yet:
+Docker with its Compose plugin on Linux (linux/host-setup.sh), Podman on
+FreeBSD (freebsd/host-setup.sh). It can do it, once .env is written; or print
+the commands for this host and change nothing; or skip it. Where pf or ipfw
+runs on FreeBSD, printing the commands is offered first.
+
+  --host-setup      as root: prepare the host without asking
+  --no-host-setup   do not offer it, and do not look at the host
+
+--yes alone never changes the host.
+
+  MAIA_FREEBSD_RELEASE=15.1
+                    on FreeBSD: the release that the images are of, if not the
+                    host's own. It is never newer than the host's.

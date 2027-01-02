@@ -1,0 +1,217 @@
+#!/usr/bin/perl
+# maia-cron-check: what the maintenance container can say of its set-up, for
+# maia-setup --check. It changes nothing. Its lines are a word (ok, warn, bad,
+# note, or do: what helps with the line before) and a text.
+#
+#   - maia.local.conf: whether Maia's scripts can read it, settings none of
+#     them has, those that .env sets as well, and the thresholds for learning
+#     by itself, against what SpamAssassin's Bayes tests score
+#   - the schedule: that it has every job of the stock one, names scripts that
+#     are there, and has none that still wait since --import-db
+#   - whether either has changed since the container started
+#   - what the database says of the jobs: that they did run, and whether Maia
+#     has an administrator
+#   - your SpamAssassin files: whether SpamAssassin reads them
+#   - the mail server Maia's own mail goes through (maia-mail-check)
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem shared_check);
+
+$| = 1;
+sub line { my ($word, $text) = @_; $text =~ s/[\x00-\x1f\x7f]+/ /g; $text =~ s/ +\z//; print "$word $text\n"; }
+sub slurp { my ($f) = @_; open(my $fh, '<', $f) or return undef; local $/; my $t = <$fh>; return $t // ''; }
+my $scripts = '/var/lib/maia/scripts';
+my $restart = 'docker compose restart maia-cron';
+
+# --- maia.local.conf --------------------------------------------------------------------
+# What .env says of the settings that maia-write-conf writes.
+my %env_name = (
+    dsn => 'MAIA_DB_HOST and the other MAIA_DB_ settings', username => 'MAIA_DB_USER', password => 'MAIA_DB_PASSWORD',
+    auth_method => 'MAIA_AUTH_METHOD', address_rewriting_type => 'MAIA_ADDRESS_REWRITING_TYPE',
+    routing_domain => 'MAIA_ROUTING_DOMAIN', pq_log_level => 'MAIA_PQ_LOG_LEVEL', key_file => 'MAIA_KEY_FILE',
+    base_url => 'MAIA_BASE_URL', sa_per_user_bayes => 'MAIA_PER_USER_BAYES',
+    pid_dir => '', log_dir => '', template_dir => '',
+);
+my $local = local_file('cron', 'maia.local.conf', 'maia.local.conf');
+my $yours = defined $local ? slurp($local) : undef;
+my $name  = defined $local ? host_path($local) : '';
+my $conf  = slurp('/etc/maia/maia.conf') // '';
+if (defined $yours && $yours =~ /^\s*[^#\s]/m) {
+    my $fine = 1;
+    if (defined(my $why = perl_problem($yours, $name))) {
+        $fine = 0;
+        line('bad', "$name cannot be read, and would stop maia-cron at its next start: " . (split /\n/, $why)[0]);
+        line('do', 'correct that line; maia-cron keeps running with what it started with until then');
+    }
+    my $known = join("\n", map { slurp($_) // '' } '/usr/share/maia/maia.conf.tmpl', glob("$scripts/*.pl"), glob("$scripts/*.pm"), glob("$scripts/Maia/*.pm"));
+    my %seen;
+    while ($yours =~ /^[ \t]*[\$\@%](\w+)\s*(?:\[|\{|[-+.*\/|&]?=(?![=~>]))/mg) {
+        my $n = $1;
+        next if $seen{$n}++;
+        if (exists $env_name{$n}) {
+            line('warn', "$name sets \$$n, " . ($env_name{$n} ne '' ? "so $env_name{$n} in .env " . ($env_name{$n} =~ / and / ? 'do' : 'does') . ' not count' : 'which the image sets itself'));
+            line('do', 'take it out of the file, unless you mean it');
+        } elsif ($known !~ /[\$\@%\{]\Q$n\E\b/ && $yours !~ /\b(?:my|our|local)\b[^;]*[\$\@%]\Q$n\E\b/) {
+            line('warn', "$name sets \$$n, which none of Maia's scripts reads: it does nothing");
+            line('do', 'see how it is spelled (docs/reference/maia.conf.dist in Maia\'s source has them all), or take the line out');
+        }
+    }
+    if ($fine) {
+        if (index($conf, $yours) < 0) {
+            line('warn', "$name has changed since maia-cron started, which goes by the old one");
+            line('do', $restart);
+        } else {
+            line('ok', "$name is in use as it is now");
+        }
+    }
+}
+
+# --- learning by itself -------------------------------------------------------------------
+# process-quarantine.pl --learn also learns from mail nobody has confirmed,
+# where the message's score is at or beyond these. It is the whole score, with
+# SpamAssassin's Bayes tests in it: where they alone reach a threshold, Bayes
+# learns from its own opinion, and what it once got wrong gets stronger with
+# every message.
+my %set;
+{
+    # As the file is now, not as maia-cron read it. Run in a process of its own.
+    my $text = $conf;
+    $text =~ s/^# --- from [^\n]* ---\n.*\z//ms;
+    $text .= "\n" . ($yours // '') . "\n;1;\n";
+    my $pid = open(my $out, '-|');
+    if (defined $pid && !$pid) {
+        no strict; no warnings;
+        package MaiaCronCheck;
+        our ($autolearn_ham_threshold, $autolearn_spam_threshold, $autoreport_spam_threshold, $report_options);
+        open(STDERR, '>', '/dev/null');
+        eval $text;
+        print "ham=$autolearn_ham_threshold\nspam=$autolearn_spam_threshold\nreport=$autoreport_spam_threshold\noptions=$report_options\n";
+        exit 0;
+    }
+    if (defined $pid) {
+        while (<$out>) { $set{$1} = $2 if /^(\w+)=(-?[\d.]+)$/ }
+        close($out);
+    }
+}
+if (defined $set{ham} || defined $set{spam} || defined $set{report}) {
+    my $score = bayes_scores();
+    my $where = $name ne '' ? $name : 'maia.conf';
+    if (!$score) {
+        line('note', "learning by itself is on; SpamAssassin's scores could not be read, so its thresholds are not checked");
+    } else {
+        my $low = $score->{BAYES_00};
+        if (defined $set{ham} && defined $low && $set{ham} >= $low) {
+            line('warn', sprintf('$autolearn_ham_threshold is %g, and BAYES_00 alone scores %g: mail that Bayes takes for ham by itself is learned as ham again, and its mistakes grow', $set{ham}, $low));
+            line('do', sprintf('set it well below %g, for example -5, in %s; or take it out, and only mail that people confirm is learned', $low, $where));
+        } elsif (defined $set{ham}) {
+            line('ok', sprintf('$autolearn_ham_threshold is %g, beyond what Bayes alone scores (%g)', $set{ham}, $low // 0));
+        }
+        my $high = ($score->{BAYES_99} // 0) + ($score->{BAYES_999} // 0);
+        for my $w ([ 'spam', '$autolearn_spam_threshold', 'mail that Bayes takes for spam by itself is learned as spam again, and its mistakes grow' ],
+                   [ 'report', '$autoreport_spam_threshold', 'mail that only Bayes takes for spam is reported to Razor, Pyzor and the like as spam' ]) {
+            my ($k, $var, $then) = @$w;
+            next unless defined $set{$k};
+            if ($set{$k} <= $high) {
+                line('warn', sprintf('%s is %g, and BAYES_99 with BAYES_999 scores %g: %s', $var, $set{$k}, $high, $then));
+                line('do', sprintf('set it well above %g, for example %d, in %s', $high, $high + 6, $where));
+            } else {
+                line('ok', sprintf('%s is %g, beyond what Bayes alone scores (%g)', $var, $set{$k}, $high));
+            }
+        }
+    }
+}
+# The scores of SpamAssassin's Bayes tests, as they are here: with Bayes and
+# the network tests, your own scores included.
+sub bayes_scores {
+    my %s;
+    my $pid = open(my $out, '-|');
+    if (defined $pid && !$pid) {
+        open(STDERR, '>', '/dev/null');
+        require Mail::SpamAssassin;
+        my $sa = Mail::SpamAssassin->new({ dont_copy_prefs => 1, local_tests_only => 0, userprefs_filename => '/nonexistent' });
+        $sa->init(0);
+        my $set = ($sa->{conf}{scoreset} || [])->[3] || {};
+        print map { "$_ $set->{$_}\n" } grep { defined $set->{$_} } qw(BAYES_00 BAYES_99 BAYES_999);
+        exit 0;
+    }
+    return undef unless defined $pid;
+    while (<$out>) { $s{$1} = $2 if /^(\w+) (\S+)$/ }
+    close($out);
+    return %s ? \%s : undef;
+}
+
+# --- the schedule ----------------------------------------------------------------------------
+my $tab_file = local_file('cron', 'crontab', 'crontab') // '/usr/share/maia/local/cron/crontab';
+my $tab_name = host_path($tab_file);
+my $tab = slurp($tab_file) // '';
+# job LINE: the script a line of a schedule runs, with its options.
+sub jobs { return map { /maia-cron-run\s+(\S+\.pl)\s*(--expire-\w+)?/ ? "$1" . (defined $2 ? " $2" : '') : () } grep { !/^\s*#/ } split /\n/, $_[0]; }
+my %yours = map { $_ => 1 } jobs($tab);
+# (maia-setup --import-db has digests and reminders wait while an old Maia sends them)
+my @held = map { my $l = $_; $l =~ s/^#held: // ? jobs($l) : () } split /\n/, $tab;
+my %held = map { $_ => 1 } @held;
+my @missing = grep { !$yours{$_} && !$held{$_} } jobs(slurp('/usr/share/maia/local/cron/crontab') // '');
+my @no_such = grep { my ($s) = split / /; !-f "$scripts/$s" } sort keys %yours;
+if (@no_such) {
+    line('bad', "$tab_name runs what is not there: " . join(', ', @no_such));
+    line('do', 'ls /var/lib/maia/scripts in maia-cron has the names');
+}
+if (@held) {
+    line('warn', 'digests and reminders of the quarantine are not sent: they wait until this host takes over from the old Maia (' . join(', ', @held) . ')');
+    line('do', "./maia-setup --import-db asks whether it does, and copies once more; or take \"#held: \" off these lines in $tab_name, then: $restart");
+}
+if (@missing) {
+    line('warn', "$tab_name lacks jobs that the stock schedule has: " . join(', ', @missing));
+    line('do', 'the stock one is /usr/share/maia/local/cron/crontab in maia-cron; delete yours and restart maia-cron to have it');
+}
+my $installed = `crontab -u root -l 2>/dev/null` // '';
+# (what crontab itself puts on top, on some systems)
+$installed =~ s/\A(?:# DO NOT EDIT THIS FILE[^\n]*\n(?:# \([^\n]*\n)*)//;
+if ($installed =~ s/\s+\z//r ne $tab =~ s/\s+\z//r) {
+    line('warn', "$tab_name has changed since maia-cron started, which goes by the old one");
+    line('do', $restart);
+} elsif (!@missing && !@no_such) {
+    line('ok', "the schedule has all of Maia's jobs" . (@held ? ', but for those' : '') . ', and is in use as it is now');
+}
+
+# --- whether the jobs ran, by what they leave in the database --------------------------------------
+my $last = '';
+for my $l (shared_check('db', '/etc/maia/maia.conf', 1)) {
+    my ($word, $text) = @$l;
+    if ($word eq 'do') {
+        if ($last =~ /\(([\w-]+\.pl)\)/) {
+            $text = "docker compose exec maia-cron maia-cron-run $1 runs it now and shows what it says; docker compose logs maia-cron has its last runs";
+        } elsif ($last =~ /no administrator/ && lc env_value('MAIA_AUTH_METHOD', 'internal') eq 'internal') {
+            $text = 'docker compose exec maia-web maia-create-admin you@example.com makes one';
+        }
+    }
+    line($word, $text);
+    $last = $text;
+}
+
+# --- your SpamAssassin files, where the learning reads them --------------------------------------
+my $own = env_value('MAIA_ETC_DIR', '/etc/maia') . '/spamassassin';
+if (grep { -f && (slurp($_) // '') =~ /^\s*[^#\s]/m } glob("$own/*.cf"), glob("$own/*.pre")) {
+    my $said = `maia-as-maia spamassassin --lint 2>&1`;
+    if ($? != 0) {
+        my @why = grep { /\S/ && !/issues? detected/ } split /\n/, $said // '';
+        s/^\w{3} +\d+ [\d:.]+ \[\d+\] (?:warn|info|error): // for @why;
+        line('warn', 'SpamAssassin complains of its settings, with your files: ' . ($why[0] // 'it did not say why'));
+        line('do', 'docker compose exec maia-cron maia-as-maia spamassassin --lint shows all of it');
+    }
+}
+
+# --- the way out for Maia's own mail -----------------------------------------------------------------
+my $said = `maia-mail-check 2>&1`;
+if ($? == 0) {
+    line('ok', 'the mail server for digests and reminders answers: ' . env_value('MAIA_SMTP_HOST', '(System Configuration)'));
+} else {
+    my ($why) = ($said // '') =~ /^\s*PROBLEM: (.*)/m;
+    $why //= 'maia-mail-check failed';
+    # (There, the reason is on a line of its own.)
+    my ($reason) = ($said // '') =~ /^maia: outgoing mail through \S+ port \d+: (.*)/m;
+    $why =~ s/ \(the reason is on the line above\)/defined $reason ? ": $reason" : ''/e;
+    line('bad', "Maia cannot send its own mail, digests and reminders: $why");
+    line('do', 'docker compose exec maia-cron maia-mail-check shows the settings and each step');
+}

@@ -16,46 +16,26 @@ name: freebsd
 # requests (workflow_call, below), with the Maia commit to test; a run
 # started by hand can name one too.
 #
+# A pull request here runs the groundwork and the suite with maia-database.
+# The suites with a MariaDB and a PostgreSQL server of their own run once a
+# day on main (daily.yml), and in runs started by hand: they take as long
+# again, and the Linux tests, which are quicker, have all three on every pull
+# request. A merge into main starts nothing.
+#
+# Release: every run is on FreeBSD 15.2, with images of 15.2. 15.1 has the
+# same packages and ports, so it is tested only by a run started by hand
+# (release: 15.1), as when a site on 15.1 reports a problem.
+#
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
 # amd64 only for now; arm64 once the images are done.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'Containerfile.freebsd'
-      - 'compose.freebsd.yaml'
-      - 'compose.yaml'
-      - 'freebsd/**'
-      - 'common/**'
-      - 'database/**'
-      - 'cron/**'
-      - 'web/**'
-      - 'scan/**'
-      - 'mx/**'
-      - 'maia-setup'
-      - 'tests/setup-menus.py'
-      - 'tests/stand-ins.sh'
-      - 'perl/**'
-      - 'tests/smtp-sink.py'
-      - 'tests/send-mail.py'
-      - 'tests/make-mail.py'
-      - 'tests/dns-stub.pl'
-      - 'tests/seed-bayes.pl'
-      - 'tests/run.sh'
-      - 'tests/platform.sh'
-      - 'tests/regressions.sh'
-      - 'tests/regression-filter/**'
-      - 'opt-maia/**'
-      - 'tests/freebsd/**'
-      - '.github/workflows/freebsd.yml'
-      # The pin to Maia's source: it must match Containerfile.freebsd's.
-      - 'Dockerfile'
   pull_request:
     paths:
       - 'Containerfile.freebsd'
       - 'compose.freebsd.yaml'
       - 'compose.yaml'
+      - 'compose.share.yaml'
       - 'freebsd/**'
       - 'common/**'
       - 'database/**'
@@ -71,7 +51,16 @@ on:
       - 'tests/send-mail.py'
       - 'tests/make-mail.py'
       - 'tests/dns-stub.pl'
+      - 'tests/sa-channel-fixtures.sh'
+      - 'tests/sa-names-seed.sh'
+      - 'tests/sa-old-fixture.sh'
+      - 'tests/import-fixture.sh'
+      - 'maia-export'
+      - 'tests/old-host.sh'
+      - 'setup/**'
       - 'tests/seed-bayes.pl'
+      - 'tests/templates-update.sh'
+      - 'tests/txrep-count.pl'
       - 'tests/run.sh'
       - 'tests/platform.sh'
       - 'tests/regressions.sh'
@@ -89,19 +78,24 @@ on:
       maia_repo:
         description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
         default: ""
+      release:
+        description: "FreeBSD release of the virtual machines and the images"
+        type: choice
+        options: ['15.2', '15.1']
+        default: '15.2'
   # Maia's own repository runs the test suite on FreeBSD for its pull
   # requests, as it runs build.yml's on Linux: with its commit, and the tests
   # from a branch of this repository.
   workflow_call:
     inputs:
       maia_ref:
-        description: "Maia commit to build the images from"
+        description: "Maia commit to build the images from. Empty: the pinned source; the groundwork job runs then too."
         type: string
-        required: true
+        default: ""
       maia_repo:
-        description: "Repository that commit is in, as https://github.com/OWNER/NAME"
+        description: "Repository that commit is in, as https://github.com/OWNER/NAME. Empty: the pinned repository."
         type: string
-        required: true
+        default: ""
       docker_ref:
         description: "Branch of maiamailguard-docker whose Containerfile and tests to use"
         type: string
@@ -110,6 +104,10 @@ on:
         description: "A test left out because the Maia source lacks what it tests fails the run"
         type: boolean
         default: true
+      release:
+        description: "FreeBSD release of the virtual machines and the images"
+        type: string
+        default: '15.2'
 
 permissions:
   contents: read
@@ -117,9 +115,11 @@ permissions:
 # Called from the Maia repository (its docker.yml), the group is named in
 # that repository, where its own FreeBSD installer workflow has the group
 # freebsd-<ref>: under that name, each cancelled the other on the same pull
-# request or push.
+# request or push. It is named for the workflow that runs it too: called from
+# daily.yml or einheit.yml, the github context is that workflow's, and with
+# the branch alone two of them on main would cancel each other.
 concurrency:
-  group: freebsd-images-${{ github.ref }}
+  group: freebsd-images-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -135,7 +135,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1']
+        # 15.2, or the release named for a run started by hand (see the top)
+        release: ["${{ inputs.release || '15.2' }}"]
     steps:
       - uses: actions/checkout@v5
 
@@ -196,7 +197,22 @@ jobs:
           # a test leaves running (Podman's API service, maia_healthchecks,
           # each container's conmon), waits for all of it, and kills it at
           # the limit.
+          #
+          # First the package mirror every image here is built with: the
+          # fastest from this machine (freebsd/pkg-mirrors.sh, which logs how
+          # fast each was), or pkg.FreeBSD.org when it is as fast or no mirror
+          # answers. pkg.FreeBSD.org picks by place, not speed, and from
+          # GitHub's machines that has been a slow one.
           run: |
+            MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
+            export MAIA_FREEBSD_PKG_MIRROR
+            echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
+            # Every image is built for this machine's own release, as
+            # maia-setup has it on a host.
+            FREEBSD_RELEASE=$(uname -r | sed 's/-.*//')
+            export FREEBSD_RELEASE
+            echo "=== FreeBSD $(uname -r); the images are of $FREEBSD_RELEASE"
+            [ "$FREEBSD_RELEASE" = "${{ matrix.release }}" ] || { echo "this machine is not FreeBSD ${{ matrix.release }}"; exit 1; }
             failed=""
             for test in groundwork:20 menus:10 database:15 cron:15 web:20 scan:20 mx:20 libraries:15 pgsql:25 setup:25; do
               name=${test%%:*}; minutes=${test#*:}
@@ -222,8 +238,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1']
-        kind: [maia-database, mariadb, postgres, postgres-text]
+        # 15.2, or the release named for a run started by hand (see the top)
+        release: ["${{ inputs.release || '15.2' }}"]
+        # Not postgres-text: a database of the PostgreSQL layout from many
+        # years back is not worth most of an hour of a runner on every run
+        # (build.yml leaves it out too). tests/freebsd/suite.sh postgres-text
+        # runs it here by hand.
+        # A pull request here: maia-database alone (see the top). A call with
+        # a Maia commit, as from the Maia repository, has all three.
+        kind: ${{ fromJSON(github.event_name == 'pull_request' && !inputs.maia_ref && '["maia-database"]' || '["maia-database", "mariadb", "postgres"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -301,6 +324,16 @@ jobs:
             zpool create -O mountpoint=none -O compression=lz4 maiaci /var/tmp/maia-ci.zpool
             zfs create -o mountpoint=/var/db/containers maiaci/containers
           # A time limit for the whole: a hang ends the suite, and its output
-          # so far is in the log. --foreground, as in the groundwork job.
+          # so far is in the log. --foreground, as in the groundwork job. The
+          # package mirror first, as in the groundwork job.
           run: |
+            MAIA_FREEBSD_PKG_MIRROR=$(sh freebsd/pkg-mirrors.sh --best) || MAIA_FREEBSD_PKG_MIRROR=""
+            export MAIA_FREEBSD_PKG_MIRROR
+            echo "=== packages from: ${MAIA_FREEBSD_PKG_MIRROR:-pkg.FreeBSD.org}"
+            # Every image is built for this machine's own release, as
+            # maia-setup has it on a host.
+            FREEBSD_RELEASE=$(uname -r | sed 's/-.*//')
+            export FREEBSD_RELEASE
+            echo "=== FreeBSD $(uname -r); the images are of $FREEBSD_RELEASE"
+            [ "$FREEBSD_RELEASE" = "${{ matrix.release }}" ] || { echo "this machine is not FreeBSD ${{ matrix.release }}"; exit 1; }
             timeout --foreground -k 60 11400 sh tests/freebsd/suite.sh ${{ matrix.kind }}

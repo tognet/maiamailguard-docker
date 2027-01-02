@@ -109,7 +109,7 @@ note "1. Building maia-web (and maia-database, for the database)"
 pkg install -y curl python3 >/dev/null 2>&1 || true
 t=$(now)
 for target in maia-database maia-web; do
-    if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 2400 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             --target "$target" -t "localhost/$target" .) >"$work/build-$target.log" 2>&1; then
         ok "$target builds"
     else
@@ -348,6 +348,45 @@ if page=$(curl -fsS "$base/mail/admin/configtest.php"); then
 else
     fail "admin/configtest.php could not be fetched"
 fi
+
+# The PEAR modules Maia loads: installed by Composer from the lock file in
+# Maia's source (files/composer), the same as in the Linux image, with no
+# PEAR installer in the image.
+if modules=$(podman exec web maia-web-modules 2>&1); then
+    ok "maia-web-modules: the image has the modules of its lock file, and every file Maia loads is found"
+    echo "$modules" | grep '^module ' | show
+else
+    echo "$modules" | show
+    fail "maia-web-modules reports a problem with the PEAR modules (above)"
+fi
+# Nothing of PHP's settings loads them: Maia does, in core.php.
+prepend=$(podman exec web php -r 'echo ini_get("auto_prepend_file");' 2>&1)
+if [ -z "$prepend" ]; then
+    ok "PHP's auto_prepend_file is not set: Maia loads the modules itself"
+else
+    fail "PHP's auto_prepend_file is set: $prepend"
+fi
+if podman exec web sh -c 'command -v pear || command -v pecl' >/dev/null 2>&1; then
+    fail "the image has a PEAR installer: $(podman exec web sh -c 'command -v pear; command -v pecl' | tr '\n' ' ')"
+else
+    ok "the image has no PEAR installer (pear, pecl)"
+fi
+if podman exec web sh -c 'pkg query %n | grep -i pear' >/dev/null 2>&1; then
+    fail "the image has PEAR packages of FreeBSD's: $(podman exec web sh -c 'pkg query %n | grep -i pear' | tr '\n' ' ')"
+else
+    ok "the image has none of FreeBSD's PEAR packages"
+fi
+# Under Apache: the page says where it finds the modules, and names versions
+# that only Composer's loader knows.
+rows=$(printf '%s\n' "${page:-}" | tr '\n' ' ' | awk '{ gsub(/<tr/, "\n<tr"); gsub(/<[^>]*>/, " "); gsub(/[ \t]+/, " "); print }')
+log_version=$(echo "$modules" | awk '$1 == "module" && $2 == "pear/log" { print $3 }')
+if echo "$rows" | grep -q '^ *PEAR modules from OK : Composer, in /usr/share/maia/vendor *$' \
+        && [ -n "$log_version" ] && echo "$rows" | grep -q "^ *PEAR::Log OK : $log_version *\$"; then
+    ok "admin/configtest.php, run by Apache, finds the modules in Composer's folder and names PEAR Log $log_version and the others' versions"
+else
+    fail "admin/configtest.php, run by Apache, does not find the modules in /usr/share/maia/vendor, or does not name PEAR Log ${log_version:-(version unknown)}"
+fi
+echo "$rows" | grep '^ *PEAR' | show
 
 # --- 6 ------------------------------------------------------------------------------------
 note "6. Logins"

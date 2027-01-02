@@ -12,6 +12,11 @@ package MaiaMail;
 #   Net::SMTP->new($smtp_server, Port => $smtp_port)
 # it now says
 #   MaiaMail::connect($smtp_server, $smtp_port)
+# and where it said (a Maia source whose scripts greet the mail server with
+# the host's name)
+#   Net::SMTP->new($smtp_server, Port => $smtp_port, Hello => smtp_hello())
+# it now says
+#   MaiaMail::connect($smtp_server, $smtp_port, smtp_hello())
 # With no MAIA_SMTP_HOST, connect() does exactly what the original line did.
 #
 # The settings arrive as $maia_smtp_* variables in /etc/maia/maia.conf, written
@@ -68,13 +73,15 @@ sub _fail {
     return undef;
 }
 
-# connect(SERVER, PORT): a Net::SMTP connection ready for MAIL FROM, or undef.
-# SERVER and PORT are the values from System Configuration; they are used only
-# when MAIA_SMTP_HOST is not set.
+# connect(SERVER, PORT[, HELLO]): a Net::SMTP connection ready for MAIL FROM,
+# or undef. SERVER and PORT are the values from System Configuration; they are
+# used only when MAIA_SMTP_HOST is not set. HELLO is the name the script greets
+# the mail server with, where it gives one; MAIA_SMTP_HELO comes first.
 sub connect {
-    my ($config_server, $config_port) = @_;
+    my ($config_server, $config_port, $hello) = @_;
+    my @hello = defined $hello && $hello ne '' ? (Hello => $hello) : ();
     my $s = settings();
-    return Net::SMTP->new($config_server, Port => $config_port) unless $s;
+    return Net::SMTP->new($config_server, Port => $config_port, @hello) unless $s;
 
     if ($s->{security} !~ /^(?:none|starttls|ssl)$/) {
         return _fail($s, undef, "MAIA_SMTP_SECURITY must be none, starttls or ssl, not '$s->{security}'");
@@ -91,7 +98,7 @@ sub connect {
         }
     }
 
-    my %options = (Port => $s->{port}, Timeout => $s->{timeout});
+    my %options = (Port => $s->{port}, Timeout => $s->{timeout}, @hello);
     $options{Hello} = $s->{helo} if defined $s->{helo} && $s->{helo} ne '';
     %options = (%options, SSL => 1, %tls) if $s->{security} eq 'ssl';
 

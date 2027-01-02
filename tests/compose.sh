@@ -202,6 +202,58 @@ setup_host "$dir" COMPOSE_PROFILES=mx,scan MAIA_DB_HOST=10.0.0.1 MAIA_DB_PASSWOR
     || fail "maia-setup for a mail host"
 check_services "$dir" "maia-setup, a mail server and filter of several," "maia-mx maia-scan"
 
+# maia-setup reads .env as Docker Compose does, and what it writes means the
+# same: every setting has the value it had, however its line was written.
+dir=$(make_host check-same)
+mkdir -p "$dir/opt-maia"
+cat >"$dir/opt-maia/.env" <<'ENV'
+# Written by maia-setup.
+COMPOSE_PROFILES=web,cron
+MAIA_DB_TYPE=pgsql
+export MAIA_DB_HOST=sql1.example.com
+MAIA_DB_NAME: maiadb
+MAIA_DB_USER = "maia"
+MAIA_DB_PASSWORD=pa$$word#1 # as on sql1
+MAIA_MAIL_DOMAIN=example.com
+MAIA_BASE_URL="https://mailcp.${MAIA_MAIL_DOMAIN}"
+MAIA_URL_PATH=/
+MAIA_AUTH_METHOD=imap
+MAIA_IMAP_HOST=ssl://imap.${NOT_SET:-example.org}
+MAIA_ADDRESS_REWRITING_TYPE=4
+MAIA_SMTP_HOST=smtp.example.com
+MAIA_SMTP_SECURITY=ssl
+MAIA_SMTP_PORT=4650
+MY_NAME=joe
+MAIA_SMTP_USER="${MY_NAME}\$x"
+MAIA_SMTP_PASSWORD="it's \"5\" \\ and $$6"
+MAIA_ADMIN_EMAIL='postmaster@example.com'
+MAIA_WEB_HTTPS_LISTEN=127.0.0.1:7443
+TZ=Europe/Berlin
+MY_LINES="one
+two"
+MY-OWN.x=3
+ENV
+ln -s "$dir/opt-maia/.env" "$dir/.env"
+values() { compose "$dir" config --environment 2>&1 | grep -e '^MAIA_' -e '^MY' -e '^two' -e '^TZ=' | grep -v '^MAIA_DIR=' | LC_ALL=C sort; }
+before=$(values)
+# Once as it is, and once with every line written anew: an answer that comes
+# from the command line does not keep its old line.
+setup_host "$dir" --database-in-use >/dev/null 2>&1 || fail "maia-setup over an .env written by hand"
+after=$(values)
+if grep -q '^MAIA_DB_PASSWORD=pa$word#1$' <<<"$before" && [ "$before" = "$after" ]; then
+    ok "Docker Compose reads the same from .env after maia-setup as before it"
+else
+    fail "what Docker Compose reads from .env has changed: $(diff <(echo "$before") <(echo "$after"))"
+fi
+setup_host "$dir" --database-in-use 'MAIA_DB_PASSWORD=pa$word#1' MAIA_BASE_URL=https://mailcp.example.com MAIA_IMAP_HOST=ssl://imap.example.org \
+    'MAIA_SMTP_USER=joe$x' "MAIA_SMTP_PASSWORD=it's \"5\" \\ and \$6" >/dev/null 2>&1 || fail "maia-setup with the same values given anew"
+after=$(values)
+if [ "$before" = "$after" ]; then
+    ok "and the same again from the lines maia-setup writes itself, \$, quotes and backslash included"
+else
+    fail "maia-setup's own lines read differently: $(diff <(echo "$before") <(echo "$after"))"
+fi
+
 # Resolvers of your own: maia-setup's compose.dns.yaml, named in COMPOSE_FILE
 # by its full path, gives both containers the same "dns:" list.
 dir=$(make_host check-dns)
@@ -270,6 +322,28 @@ else
     fail "on FreeBSD, Docker Compose's configuration: $got"
 fi
 
+# The package mirror for the FreeBSD images: MAIA_FREEBSD_PKG_MIRROR in .env
+# reaches the build of every image, beside maia-mx's MAIA_DB_TYPE; without
+# it, each is built with it empty (pkg.FreeBSD.org).
+mirror_args() { compose "$1" config --format json 2>/dev/null | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+print(" ".join("%s=%s" % (n, (services[n].get("build", {}).get("args") or {}).get("MAIA_FREEBSD_PKG_MIRROR"))
+               for n in sorted(services)))'; }
+got_empty=$(mirror_args "$dir")
+echo "MAIA_FREEBSD_PKG_MIRROR=pkg0.your.freebsd.org" >>"$dir/.env"
+got_set=$(mirror_args "$dir")
+mx_db=$(compose "$dir" config --format json 2>/dev/null | python3 -c '
+import json, sys; print(json.load(sys.stdin)["services"]["maia-mx"]["build"]["args"].get("MAIA_DB_TYPE"))')
+names="maia-cron maia-database maia-mx maia-scan maia-web"
+want_empty=$(for n in $names; do printf '%s= ' "$n"; done | sed 's/ $//')
+want_set=$(for n in $names; do printf '%s=pkg0.your.freebsd.org ' "$n"; done | sed 's/ $//')
+if [ "$got_empty" = "$want_empty" ] && [ "$got_set" = "$want_set" ] && [ "$mx_db" = mysql ]; then
+    ok "on FreeBSD, MAIA_FREEBSD_PKG_MIRROR in .env reaches the build of every image, and maia-mx keeps MAIA_DB_TYPE"
+else
+    fail "on FreeBSD, the package mirror in the builds: without it '$got_empty', with it '$got_set', maia-mx's MAIA_DB_TYPE '$mx_db'"
+fi
+
 dir=$(make_host check-override "$root/.env.example")
 cp "$root/examples/compose.override.yaml" "$dir/compose.override.yaml"
 if compose "$dir" config --quiet; then
@@ -331,7 +405,7 @@ sed -i --follow-symlinks -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=database,mx
 # Port 25 of the test machine is left alone.
 echo "MAIA_MX_LISTEN=127.0.0.1:2025" >>"$one/.env"
 
-# A network shared with a reverse proxy, set up the way the README describes.
+# A network shared with a reverse proxy, set up the way docs/production.md describes.
 docker network rm maia-test-proxy >/dev/null 2>&1 || true
 docker network create maia-test-proxy >/dev/null
 cat >"$one/compose.override.yaml" <<'YAML'
@@ -474,6 +548,75 @@ else
     echo "$created" | tail -n 10
 fi
 
+# --- maia-setup --check ------------------------------------------------------------
+# On this host as it is: no filter, and a mail server to deliver to that does
+# not exist, so those two are problems. The checkout's folders are linked in,
+# as a host has them beside compose.yaml.
+for f in common cron database mx perl web Dockerfile Containerfile.freebsd; do ln -s "$root/$f" "$one/$f"; done
+chmod 0600 "$one/.env"
+# look [OPTION...]: runs it; its report without its line breaks is in $looked, its status in $look_status.
+look() {
+    look_status=0
+    looked=$("$root/maia-setup" --check "$@" --dir "$one" 2>&1 </dev/null) || look_status=$?
+    looked_at=$looked
+    looked=$(sed 's/^ *//' <<<"$looked" | tr -s ' \n' ' ')
+}
+# saw TEXT PATTERN...: the report has each of them (one that begins with !: not).
+saw() {
+    local text=$1 pattern
+    shift
+    for pattern in "$@"; do
+        case "$pattern" in
+            !*) if grep -q -e "${pattern#!}" <<<"$looked"; then fail "$text: the report has '${pattern#!}'"; sed 's/^/     /' <<<"$looked_at"; return; fi ;;
+            *) if ! grep -q -e "$pattern" <<<"$looked"; then fail "$text: the report lacks '$pattern'"; sed 's/^/     /' <<<"$looked_at"; return; fi ;;
+        esac
+    done
+    ok "$text"
+}
+# (The mail server and the web interface were started again just now.)
+both_healthy() {
+    local service
+    for service in maia-mx maia-web; do
+        [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose "$one" ps -q "$service")" 2>/dev/null)" = healthy ] || return 1
+    done
+}
+wait_until 120 both_healthy || fail "maia-mx and maia-web are not healthy"
+# What is in the quarantine past its time, and the three messages of --mail, are
+# for Maia's own maia-check.pl to say. The source this checkout names has it; one
+# that was given to the run may not, and --check then leaves both out.
+from_maia=('the quarantine has nothing that is past its')
+if [ "${MAIA_TESTS_STRICT:-1}" != 1 ] && ! compose "$one" exec -T maia-cron test -s /usr/local/lib/maia/maia-check.pl; then
+    from_maia=()
+    # (In these words for the summary of einheit.yml.)
+    echo "left out, because this Maia source lacks what they test:"
+    echo "  - maia-setup --check: mail past its time in the quarantine, and the messages of --mail (there is no maia-check.pl)"
+fi
+look
+if [ "$look_status" = 2 ]; then ok "maia-setup --check ends with 2 where something does not work"; else fail "maia-setup --check ended with $look_status"; fi
+saw "it finds the containers, the database, the login page and the schedule as they should be" \
+    'maia-database runs and is healthy' 'maia-web runs and is healthy' 'ok maia-cron runs' 'it answers: MariaDB' 'its layout is this version' \
+    'the login page answers at /maia' "the schedule has all of Maia's jobs, and is in use as it is now" "the mail templates are Maia's current ones" \
+    "${from_maia[@]}" 'mail that comes in goes to the filter, \[maia-scan\]:10024' 'ok Postfix answers at 127.0.0.1:25' 'no mail waits in the queue'
+saw "it says that the filter and the mail server to deliver to do not answer" \
+    'problem the filter does not answer at maia-scan:10024' 'problem the mail server that filtered mail goes to does not answer'
+# A run that was given another Maia source (MAIA_SOURCE, in build.yml: every
+# pull request of Maia's own repository) has images that are not of the source
+# this checkout names, and the report rightly says so.
+not_so=('!going by the old values' '!built before the last change' '!older than this check' '!could not be checked' '!has changed since' '!have changed since'
+    '!spamassassin/local.cf' '!on the line above')
+[ -n "${MAIA_SOURCE:-}" ] || not_so+=('!another Maia source')
+saw "and nothing that is not so: these images are of this checkout, and were started with this .env" "${not_so[@]}"
+
+# --mail, for an address that is not this Maia's: refused, as from outside.
+look --mail=joe@elsewhere.example
+if [ "${#from_maia[@]}" -gt 0 ]; then
+    saw "--check --mail sends its messages to the mail server, and says why it does not take them" \
+        'three messages are sent to joe@elsewhere.example' 'problem the clean message was not taken at port 25: .*Relay access denied' \
+        'this host has to take mail for that address'
+else
+    saw "--check --mail says that it cannot send its messages with this Maia source" 'not sent: the image is older than this check .*, or its Maia source is'
+fi
+
 # Now the files are edited, one is deleted, and the containers restarted. The
 # folder is root's, so a container does the editing.
 docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "editing the files"
@@ -489,22 +632,32 @@ echo 'required_score 4.2' >>spamassassin/local.cf
 echo 'smtpd_banner = $myhostname ESMTP maia-test-marker' >>mx/main.local.cf
 echo '2526 inet n - n - - smtpd' >>mx/master.local.cf
 EDIT
+look
+saw "before the restart, --check says which of your files the containers have not read yet" \
+    'your files have changed since maia-mx started' 'cron/maia.local.conf has changed since maia-cron started' 'cron/crontab has changed since maia-cron started' \
+    'web/config.local.php has changed since maia-web started' 'web/php.ini has changed since maia-web started' 'mail templates have changed since maia-web started, which goes by the old ones: digest.tpl'
 if compose "$one" restart maia-web maia-cron maia-mx >/dev/null 2>&1 && wait_until 60 web_answers; then
     ok "the containers restart with the edited files"
 else
     fail "restart after editing the files"
     compose "$one" logs --no-color --tail 30 maia-web maia-cron maia-mx
 fi
-all_logs=$(compose "$one" logs --no-color 2>&1)
 
 # in_container SERVICE COMMAND...
 in_container() { local service=$1; shift; compose "$one" exec -T "$service" "$@" 2>&1; }
+# (maia-cron starts beside maia-web, and may be later with its templates)
+wait_until 60 in_container maia-cron grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl || true
+all_logs=$(compose "$one" logs --no-color 2>&1)
+
 if in_container maia-cron grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
         && in_container maia-web grep -q 'maia-test-marker' /var/lib/maia/templates/digest.tpl \
         && grep -q "maia: using your $maia_dir/templates/digest.tpl" <<<"$all_logs"; then
     ok "an edited template is the one Maia uses, in both containers, and the log says so"
 else
     fail "the edited digest.tpl is not in use in maia-web and maia-cron"
+    in_container maia-cron ls -l /var/lib/maia/templates
+    in_container maia-web ls -l /var/lib/maia/templates
+    grep 'templates' <<<"$all_logs"
 fi
 if grep -q 'maia-test-marker' "$maia_dir/templates/digest.tpl" && [ -s "$maia_dir/templates/reminder.tpl" ]; then
     ok "the edited template was left as it is, and the deleted one was put back"
@@ -554,6 +707,62 @@ if grep -q smtpd <<<"$(in_container maia-mx postconf -M 2526/inet || true)"; the
 else
     fail "the entry from mx/master.local.cf is not in master.cf"
 fi
+
+# --check on files with mistakes in them, which the containers have not read:
+# what each would do, told before it does. (As they are now, they are in use.)
+look
+saw "after it, they are in use as they are, and a template of yours is named" '!changed since' 'web/config.local.php is in use as it is now' \
+    'cron/maia.local.conf is in use as it is now' 'mx/main.local.cf is in use as it is now' 'mail templates of yours, which an update leaves as they are: digest.tpl'
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "putting mistakes into the files"
+set -e
+cd /opt/maia
+mkdir /opt/maia/kept
+cp -p mx/main.local.cf mx/master.local.cf cron/maia.local.conf cron/crontab web/config.local.php web/php.ini kept/
+printf '%s\n' 'content_filter =' 'mynetworks = 0.0.0.0/0' 'smtpd_client_restrictions = permit_mynetworks' 'message_size_limit = 1000' 'smtpd_baner = x' >>mx/main.local.cf
+printf '%s\n' '2527 inet n - n - - smtpd' '  -o content_filter=' >>mx/master.local.cf
+printf '%s\n' '$autolearn_ham_threshold = -1;' '$autolearn_spam_treshold = 3;' '$base_url = "x";' >>cron/maia.local.conf
+sed -e '/expire-quarantine-cache/d' -e 's/^\(.*send-quarantine-digests.pl\)/#held: \1/' cron/crontab >cron/new; echo '1 1 * * * maia-cron-run no-such-script.pl' >>cron/new; cat cron/new >cron/crontab; rm cron/new
+printf '%s\n' '$auth_method = "internal";' '$auth_ldap_srver = "x";' >>web/config.local.php
+echo 'x' >cron/maia.local.conf.imported
+EDIT
+look
+saw "settings of yours that let mail past the filter, or anyone send through this host" \
+    'content_filter is empty: mail goes on without being filtered' 'mynetworks has 0.0.0.0/0 in it' 'mail that comes in at port 2527 goes past the filter' \
+    'Postfix has no setting smtpd_baner' 'sets message_size_limit, so MAIA_MESSAGE_SIZE_LIMIT in .env does not count'
+saw "a threshold for learning that Bayes reaches alone, a misspelled one, and one that .env has" \
+    '$autolearn_ham_threshold is -1, and BAYES_00 alone scores -1.9' 'sets $autolearn_spam_treshold, which none of Maia.s scripts reads' 'sets $base_url, so MAIA_BASE_URL in .env does not count'
+saw "a schedule without one of the jobs, and with a script that is not there" \
+    'lacks jobs that the stock schedule has: expire-quarantine-cache.pl' 'runs what is not there: no-such-script.pl'
+saw "digests that wait since --import-db" 'digests and reminders of the quarantine are not sent: they wait until this host takes over from the old Maia (send-quarantine-digests.pl)'
+saw "settings of the web interface that nothing reads, or that .env has" \
+    'sets $auth_ldap_srver, which nothing in Maia reads' 'sets $auth_method, so MAIA_AUTH_METHOD in .env does not count' 'wait beside your own files, to be merged'
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "making the files unreadable"
+set -e
+cd /opt/maia
+cp -p kept/main.local.cf kept/master.local.cf mx/
+echo 'this line is no setting' >>mx/main.local.cf
+echo '$x = ;' >>cron/maia.local.conf
+echo '$x = ;' >>web/config.local.php
+echo 'user_agent = "no closing quote' >>web/php.ini
+EDIT
+look
+saw "files that would stop a container at its next start, with the line" \
+    "maia-mx would stop at its next start with your files as they are now: .*/mx/main.local.cf, line [0-9]*: missing '='" \
+    'cron/maia.local.conf cannot be read, and would stop maia-cron at its next start: syntax error at .*/cron/maia.local.conf line' \
+    'web/config.local.php cannot be read, and would stop maia-web at its next start: .*/web/config.local.php on line' \
+    'web/php.ini cannot be read, and would stop maia-web at its next start: .*/web/php.ini on line'
+sed -i --follow-symlinks 's/^MAIA_MX_HOSTNAME=.*/MAIA_MX_HOSTNAME=mx2.example.com/' "$one/.env"
+look
+saw "a change to .env that the containers do not have yet" 'going by the old values: .*maia-mx.*Changed since: MAIA_MX_HOSTNAME'
+sed -i --follow-symlinks 's/^MAIA_MX_HOSTNAME=.*/MAIA_MX_HOSTNAME=mx.example.com/' "$one/.env"
+docker run --rm -i --entrypoint sh -v "$maia_dir:/opt/maia" "$MAIA_WEB_IMAGE" <<'EDIT' || fail "putting the files back"
+set -e
+cd /opt/maia
+cp -p kept/main.local.cf kept/master.local.cf mx/
+cp -p kept/maia.local.conf kept/crontab cron/
+cp -p kept/config.local.php kept/php.ini web/
+rm -r kept cron/maia.local.conf.imported
+EDIT
 
 if compose "$one" exec -T maia-cron maia-cron-run stats-snapshot.pl; then
     ok "a maintenance script runs in maia-cron"
@@ -721,7 +930,7 @@ else
     fail "port 10025 on $address answered: '$(banner "$address" 10025)'"
 fi
 
-# --- the firewall rules from the README ---------------------------------------
+# --- the firewall rules from docs/production.md ------------------------------
 # The block in "Ports: public and internal" is run here as it is printed, with
 # this runner's address and one allowed subnet. Two network namespaces stand
 # in for other servers: each is joined to this machine by a veth pair, so its
@@ -730,14 +939,14 @@ fi
 # through its proxy, not past DOCKER-USER.) The allowed one must still get
 # through, the other must not, and the host's own containers, which reach
 # each other by name, must not notice.
-note "the README's firewall rules for the published ports"
+note "docs/production.md's firewall rules for the published ports"
 if ! as_root iptables -S DOCKER-USER >/dev/null 2>&1 || ! as_root ip netns list >/dev/null 2>&1; then
-    echo "skip - no root iptables with a DOCKER-USER chain, or no ip netns, here; the README's rules are not tested"
+    echo "skip - no root iptables with a DOCKER-USER chain, or no ip netns, here; the documentation's rules are not tested"
 else
     block=$(awk '/<!-- firewall-example/ { found = 1; next } found && /^```sh/ { inside = 1; next }
-                 inside && /^```/ { exit } inside { print }' "$root/README.md")
+                 inside && /^```/ { exit } inside { print }' "$root/docs/production.md")
     if ! grep -q 'iptables -I DOCKER-USER' <<<"$block"; then
-        fail "the firewall block was not found in the README"
+        fail "the firewall block was not found in docs/production.md"
     else
         # stand_in NAME N: namespace maia-fw-NAME at 192.168.N.2, routed
         # through 192.168.N.1 on this machine.
@@ -767,7 +976,7 @@ else
         fi
         firewall_address=$address
         script=$(sed -e "s|^address=.*|address=$address|" -e 's|^subnets=.*|subnets="192.168.251.0/24"|' <<<"$block")
-        as_root bash -e <<<"$script" || fail "the README's firewall block failed"
+        as_root bash -e <<<"$script" || fail "docs/production.md's firewall block failed"
         echo "     DOCKER-USER now holds:"
         as_root iptables -S DOCKER-USER | sed 's/^/       /'
         for port in 3306 10025; do

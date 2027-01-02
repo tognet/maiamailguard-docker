@@ -68,6 +68,8 @@ maia_host_path() {
 # maia_populate FOLDER NAME [SOURCE]
 #   Puts the starter file NAME into the mounted folder /etc/maia/FOLDER if the
 #   folder has no file by that name. A file that is there is never touched.
+#   NAME may be in a folder below it (channel.d/KAM_channel.conf.example),
+#   which is made when it is not there, owned as FOLDER is.
 #   SOURCE defaults to the image's copy, /usr/share/maia/local/FOLDER/NAME.
 #   Does nothing when the folder is not mounted or cannot be written to.
 maia_populate() {
@@ -77,10 +79,27 @@ maia_populate() {
     if [ -e "$_maia_dir/$2" ] || [ -L "$_maia_dir/$2" ]; then
         return 0
     fi
+    case "$2" in
+        */*)
+            if [ ! -d "$_maia_dir/${2%/*}" ]; then
+                mkdir "$_maia_dir/${2%/*}" 2>/dev/null || return 0
+                chmod 0755 "$_maia_dir/${2%/*}"
+                # Owned as the folder it is in, so that whoever can add
+                # files there can add them here too (stat -c on Linux, -f
+                # on FreeBSD).
+                if _maia_owner=$(stat -c '%u:%g' "$_maia_dir" 2>/dev/null || stat -f '%u:%g' "$_maia_dir" 2>/dev/null); then
+                    chown "$_maia_owner" "$_maia_dir/${2%/*}" 2>/dev/null || true
+                fi
+            fi
+            ;;
+    esac
     # Written under another name first and then renamed without replacing, so
     # two containers that share a folder never see half a file or overwrite
     # each other.
-    _maia_tmp=$_maia_dir/.$2.$$
+    case "$2" in
+        */*) _maia_tmp=$_maia_dir/${2%/*}/.${2##*/}.$$ ;;
+        *) _maia_tmp=$_maia_dir/.$2.$$ ;;
+    esac
     if cp "$_maia_src" "$_maia_tmp" 2>/dev/null; then
         chmod 0644 "$_maia_tmp"
         mv -n "$_maia_tmp" "$_maia_dir/$2" 2>/dev/null || true
@@ -262,5 +281,71 @@ maia_smtp_env() {
     echo "maia: outgoing mail: digests, reminders and new-account mail through ${MAIA_SMTP_HOST} port ${MAIA_SMTP_PORT} (${MAIA_SMTP_SECURITY}${MAIA_SMTP_USER:+, login as ${MAIA_SMTP_USER}}); mail released from the quarantine through the server in System Configuration" >&2
     if [ "$MAIA_SMTP_SECURITY" = none ] && [ -n "${MAIA_SMTP_USER:-}" ]; then
         echo "maia: warning: MAIA_SMTP_SECURITY=none sends the mail login without encryption" >&2
+    fi
+}
+
+# maia_check_image
+#   What this container can say of its image and its memory, for maia-setup
+#   --check: lines of a word (ok, warn, bad, note, or do: what helps) and a
+#   text, as the images' own maia-...-check programs print them.
+maia_check_image() {
+    # When packages were last installed: the image is built from them, and
+    # nothing updates them inside a container.
+    _maia_pkgs=/var/lib/dpkg/status
+    [ -e "$_maia_pkgs" ] || _maia_pkgs=/var/db/pkg/local.sqlite
+    _maia_when=$(stat -c %Y "$_maia_pkgs" 2>/dev/null || stat -f %m "$_maia_pkgs" 2>/dev/null) || _maia_when=""
+    if [ -n "$_maia_when" ]; then
+        _maia_days=$((($(date +%s) - _maia_when) / 86400))
+        if [ "$_maia_days" -gt 45 ]; then
+            echo "warn its system packages are of $_maia_days days ago: security updates since then are not in it"
+            echo "do docker compose build --pull --no-cache, then docker compose up -d (docs/production.md, \"Updating\")"
+        else
+            echo "ok its system packages are of $([ "$_maia_days" -lt 1 ] && echo today || echo "$_maia_days days ago")"
+        fi
+    fi
+    # Processes the kernel stopped at the container's memory ceiling (Linux).
+    _maia_oom=$(sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events 2>/dev/null) || _maia_oom=""
+    case "$_maia_oom" in
+        "" | 0 | *[!0-9]*) ;;
+        *)
+            echo "warn at its memory ceiling, $_maia_oom of its processes were stopped since it started"
+            [ "$1" = maia-scan ] && echo "do raise MAIA_SCAN_MEMORY, or lower MAIA_SCAN_PROCESSES: ./maia-setup proposes both"
+            ;;
+    esac
+    return 0
+}
+
+# maia_check_certificate CERT KEY WHAT WITHOUT
+#   For the maia-...-check programs: whether a certificate of yours is there,
+#   goes with its key, and how long it is good for. WITHOUT says what follows
+#   from having none.
+maia_check_certificate() {
+    _maia_cert=$(maia_host_path "$1")
+    if [ ! -e "$1" ] && [ ! -e "$2" ]; then
+        echo "note there is no $_maia_cert: $4"
+        return 0
+    fi
+    command -v openssl >/dev/null 2>&1 || { echo "note $3 is not looked at: this image has no openssl"; return 0; }
+    if ! _maia_end=$(openssl x509 -in "$1" -noout -enddate 2>/dev/null); then
+        echo "bad $3, $_maia_cert, cannot be read"
+        echo "do it has to be a real file in PEM form, not a link that leads out of the folder"
+        return 0
+    fi
+    _maia_ck=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null)
+    _maia_kk=$(openssl pkey -in "$2" -passin pass: -pubout 2>/dev/null)
+    if [ -z "$_maia_kk" ] || [ "$_maia_ck" != "$_maia_kk" ]; then
+        echo "bad $3, $_maia_cert, and the key $(maia_host_path "$2") do not go together"
+        echo "do copy both from the same place, at the same time; the key must have no passphrase"
+        return 0
+    fi
+    _maia_end=${_maia_end#*=}
+    if ! openssl x509 -in "$1" -noout -checkend 0 >/dev/null 2>&1; then
+        echo "bad $3 has run out: $_maia_end ($_maia_cert)"
+        echo "do renew it, copy it there, and restart the container"
+    elif ! openssl x509 -in "$1" -noout -checkend 1296000 >/dev/null 2>&1; then
+        echo "warn $3 runs out within 15 days: $_maia_end ($_maia_cert)"
+        echo "do renew it, copy it there, and restart the container; see that this happens by itself from now on"
+    else
+        echo "ok $3 is good until $_maia_end"
     fi
 }

@@ -111,5 +111,5 @@ else
     postgres_server_opts=()
     unrar_program=/usr/bin/unrar-nonfree
     unrar_license=/usr/share/doc/unrar/copyright
-    clamav_rar_license='/usr/share/doc/libclamunrar*/copyright'
+    clamav_rar_license=/usr/share/doc/clamav/COPYING/COPYING.unrar
 fi

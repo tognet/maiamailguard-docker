@@ -1,0 +1,316 @@
+#!/bin/bash
+# maia-sa-update: fetches SpamAssassin's rule updates, for maia-scan.
+#
+#   1. SpamAssassin's own channel, updates.spamassassin.org, as sa-update
+#      does by itself.
+#   2. Then each channel of your own: a file ending in .conf in channel.d of
+#      the shared spamassassin folder (/opt/maia/spamassassin/channel.d on the
+#      host), in the form rule publishers give for Red Hat's channel.d, such
+#      as KAM's KAM_channel.conf:
+#
+#        CHANNELURL=kam.sa-channels.mcgrail.com
+#        KEYID=24C063D8
+#        ... then the channel's public key, from
+#        -----BEGIN PGP PUBLIC KEY BLOCK----- to its END line
+#
+#      The file is read, never run: only those three things are taken from
+#      it. Its key goes into a keyring of the channel's own, and must be the
+#      key KEYID names; sa-update then installs the channel's updates only
+#      when that key has signed them. Nothing is fetched to get the key.
+#
+# Each channel is a run of sa-update of its own, so one that fails stops none
+# of the others: the log names it and says why. sa-update checks each update's
+# signature and has SpamAssassin read it (lint) before installing it; an
+# update that fails either is not installed, and the channel's rules stay as
+# they were.
+#
+# Your channels wait until SpamAssassin's own rules are in the update folder
+# (/var/lib/spamassassin/VERSION). SpamAssassin reads only that folder once it
+# exists, so a channel's rules there by themselves would take the place of all
+# of SpamAssassin's own. For the same reason an update folder that a failed
+# first download left empty is removed again.
+#
+# A channel whose file is gone from channel.d has its rules removed.
+#
+# A rules file of yours in the spamassassin folder that has the name of one a
+# channel brings (a copy of KAM.cf, say) is read after the channel's, so it
+# wins where both define a rule: the log says so.
+#
+#   maia-sa-update                 update. Exit status 0 when rules were
+#                                  installed or removed (maiad must load them),
+#                                  1 when nothing changed, also when channels
+#                                  failed.
+#   maia-sa-update --check FILE... read channel files and say what each holds,
+#                                  without fetching anything. Exit status 1
+#                                  when any of them cannot be used.
+set -u
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+
+log() { echo "maia-scan: $*" >&2; }
+
+sa_dir=${MAIA_ETC_DIR:-/etc/maia}/spamassassin
+channel_dir=$sa_dir/channel.d
+work_dir=${MAIA_SA_CHANNEL_WORK:-/run/maia/sa-channels}
+default_channel=updates.spamassassin.org
+default_nice=updates_spamassassin_org
+# How long one channel's update may take.
+channel_timeout=900
+
+# nice_name CHANNEL: the name sa-update gives the channel's folder and files.
+nice_name() { printf '%s' "$1" | tr -cs 'A-Za-z0-9-' '_'; }
+
+# show_reasons OUTPUT: why sa-update failed, from what it printed.
+show_reasons() {
+    local reasons
+    reasons=$(printf '%s\n' "$1" | grep -E 'channel failed|^error:|^gpg: (fatal|error)|lint|cannot' | head -n 6)
+    [ -n "$reasons" ] || reasons=$(printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | tail -n 3)
+    [ -n "$reasons" ] && printf '%s\n' "$reasons" | sed 's/^/maia-scan:     /' >&2
+    return 0
+}
+
+# read_channel FILE KEYFILE
+#   Reads a channel file: ch_name (CHANNELURL) and ch_keyid (KEYID), and the
+#   key block into KEYFILE. On a problem, ch_error says what, and the status
+#   is 1.
+read_channel() {
+    local file=$1 keyfile=$2 text
+    ch_name="" ch_keyid="" ch_error=""
+    if ! text=$(tr -d '\r' <"$file" 2>/dev/null); then
+        ch_error="it cannot be read"
+        return 1
+    fi
+    ch_name=$(printf '%s\n' "$text" | sed -n 's/^[[:space:]]*CHANNELURL[[:space:]]*=//p' | head -n 1 | tr -d "\"' \t")
+    ch_keyid=$(printf '%s\n' "$text" | sed -n 's/^[[:space:]]*KEYID[[:space:]]*=//p' | head -n 1 | tr -d "\"' \t" | tr 'a-f' 'A-F')
+    case "$ch_name" in
+        "") ch_error="it has no CHANNELURL= line"; return 1 ;;
+        *[!A-Za-z0-9.-]* | .* | *. | -* | *..* | *.-* | *-.*)
+            ch_error="its CHANNELURL ($ch_name) is not a host name such as kam.sa-channels.mcgrail.com"; return 1 ;;
+        *.*) ;;
+        *) ch_error="its CHANNELURL ($ch_name) is not a host name such as kam.sa-channels.mcgrail.com"; return 1 ;;
+    esac
+    if [ "${#ch_name}" -gt 200 ]; then
+        ch_error="its CHANNELURL is too long"; return 1
+    fi
+    ch_name=$(printf '%s' "$ch_name" | tr 'A-Z' 'a-z')
+    if [ "$ch_name" = "$default_channel" ]; then
+        ch_error="it names SpamAssassin's own channel, $default_channel, which is always fetched"; return 1
+    fi
+    case "$ch_keyid" in
+        "") ch_error="it has no KEYID= line"; return 1 ;;
+        *[!0-9A-F]*) ch_error="its KEYID ($ch_keyid) is not a key ID such as 24C063D8"; return 1 ;;
+    esac
+    case "${#ch_keyid}" in
+        8 | 16 | 40) ;;
+        *) ch_error="its KEYID ($ch_keyid) is not a key ID such as 24C063D8: 8, 16 or 40 hexadecimal digits"; return 1 ;;
+    esac
+    printf '%s\n' "$text" | awk '
+        /^-----BEGIN PGP PUBLIC KEY BLOCK-----/ { inside = 1 }
+        inside { print }
+        inside && /^-----END PGP PUBLIC KEY BLOCK-----/ { exit }' >"$keyfile"
+    if ! grep -q '^-----END PGP PUBLIC KEY BLOCK-----' "$keyfile"; then
+        ch_error="it holds no public key (from -----BEGIN PGP PUBLIC KEY BLOCK----- to its END line)"; return 1
+    fi
+    return 0
+}
+
+# channel_key KEYFILE HOME
+#   Puts the key into a keyring of its own in HOME (made anew) and sets
+#   ch_fpr to the fingerprint of the key ch_keyid names. On a problem,
+#   ch_error says what, and the status is 1.
+channel_key() {
+    local keyfile=$1 home=$2 fprs fpr
+    ch_fpr=""
+    rm -rf "$home"
+    mkdir -p "$(dirname "$home")" && mkdir -m 0700 "$home" || { ch_error="no keyring could be made for it"; return 1; }
+    gpg --homedir "$home" --batch --quiet --import "$keyfile" >/dev/null 2>&1 || true
+    fprs=$(gpg --homedir "$home" --batch --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "fpr" { print toupper($10) }')
+    gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+    if [ -z "$fprs" ]; then
+        ch_error="gpg reads no key from its key block"; return 1
+    fi
+    for fpr in $fprs; do
+        case "$fpr" in
+            *"$ch_keyid") ch_fpr=$fpr; break ;;
+        esac
+    done
+    if [ -z "$ch_fpr" ]; then
+        ch_error="its key is $(printf '%s\n' "$fprs" | head -n 1 | tr '\n' ' ')and not KEYID $ch_keyid"; return 1
+    fi
+    if [ "${#ch_fpr}" != 40 ]; then
+        ch_error="its key is not one sa-update can check signatures with (a 40-digit fingerprint)"; return 1
+    fi
+    return 0
+}
+
+# --- maia-sa-update --check FILE... ---------------------------------------------
+if [ "${1:-}" = --check ]; then
+    shift
+    [ "$#" -gt 0 ] || { echo "usage: maia-sa-update --check FILE..." >&2; exit 2; }
+    check_dir=$(mktemp -d "${TMPDIR:-/tmp}/maia-sa-check.XXXXXX") || exit 1
+    trap 'rm -rf "$check_dir"' EXIT
+    status=0
+    for file in "$@"; do
+        if read_channel "$file" "$check_dir/key.asc" && channel_key "$check_dir/key.asc" "$check_dir/gnupg"; then
+            echo "$file: channel $ch_name, whose updates must be signed with key $ch_fpr"
+        else
+            echo "$file: cannot be used: $ch_error"
+            status=1
+        fi
+    done
+    exit "$status"
+fi
+
+# --- one run at a time ------------------------------------------------------------
+lock=/run/maia/sa-update.lock
+mkdir -p /run/maia
+if ! mkdir "$lock" 2>/dev/null; then
+    other=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+        log "SpamAssassin's rules are being updated already (process $other)"
+        exit 1
+    fi
+    # left behind by a run that did not finish
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || { log "cannot take $lock"; exit 1; }
+fi
+echo "$$" >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+# Where sa-update puts the updates, which SpamAssassin reads in place of its
+# own rules once it exists: /var/lib/spamassassin/VERSION (FreeBSD:
+# /var/db/spamassassin/VERSION, which leads to the same volume).
+update_dir=$(perl -MMail::SpamAssassin -e '
+    print Mail::SpamAssassin->new({ dont_copy_prefs => 1 })->sed_path("__local_state_dir__/__version__");' 2>/dev/null)
+if [ -z "$update_dir" ]; then
+    log "cannot tell where SpamAssassin keeps its rule updates; no update this time"
+    exit 1
+fi
+# which file installed which channel: "FILE CHANNEL" per line
+record=$(dirname "$update_dir")/.maia-channels
+
+# --- your channels: read and checked ---------------------------------------------
+names=() files=() fprs=() homes=()
+declare -A configured=()
+if [ -d "$channel_dir" ]; then
+    for file in "$channel_dir"/*.conf; do
+        [ -f "$file" ] || continue
+        base=${file##*/}
+        case "$base" in
+            *[!A-Za-z0-9._-]* | .*)
+                log "$(maia_host_path "$file") is not used: file names in channel.d may hold letters, digits and . _ - only"
+                continue ;;
+        esac
+        home=$work_dir/$(nice_name "$base")
+        mkdir -p "$work_dir"
+        if ! read_channel "$file" "$home.key" || ! channel_key "$home.key" "$home"; then
+            log "$(maia_host_path "$file") is not used: $ch_error"
+            continue
+        fi
+        if [ -n "${configured[$ch_name]:-}" ]; then
+            log "$(maia_host_path "$file") is not used: channel $ch_name is in $(maia_host_path "${configured[$ch_name]}") already"
+            continue
+        fi
+        configured[$ch_name]=$file
+        names+=("$ch_name") files+=("$file") fprs+=("$ch_fpr") homes+=("$home")
+    done
+fi
+
+changed=0
+log "checking for SpamAssassin rule updates"
+
+# --- SpamAssassin's own channel ------------------------------------------------------
+status=0
+out=$(sa-update 2>&1) || status=$?
+case "$status" in
+    0) log "new rules from SpamAssassin's own channel ($default_channel)"; changed=1 ;;
+    1) ;;
+    *)
+        log "SpamAssassin's own channel ($default_channel) could not be checked (sa-update status $status); its rules stay as they are"
+        show_reasons "$out"
+        ;;
+esac
+
+# --- channels whose file is gone ---------------------------------------------------------
+# A file that is still there but cannot be used now keeps its channel's rules.
+keep=()
+if [ -f "$record" ]; then
+    while read -r rec_file rec_name; do
+        [ -n "${rec_name:-}" ] || continue
+        if [ "${configured[$rec_name]:-}" = "$rec_file" ]; then
+            continue
+        fi
+        if [ -f "$rec_file" ] && [ -z "${configured[$rec_name]:-}" ] && ! printf '%s\n' "${files[@]}" | grep -qxF "$rec_file"; then
+            keep+=("$rec_file $rec_name")
+            continue
+        fi
+        [ -z "${configured[$rec_name]:-}" ] || continue
+        nice=$(nice_name "$rec_name")
+        [ -n "$nice" ] && [ "$nice" != "$default_nice" ] || continue
+        if [ -e "$update_dir/$nice.cf" ] || [ -e "$update_dir/$nice" ]; then
+            rm -rf "${update_dir:?}/$nice" "$update_dir/$nice.cf" "$update_dir/$nice.pre"
+            log "removed the rules of channel $rec_name: its file $(maia_host_path "$rec_file") is gone from channel.d"
+            changed=1
+        fi
+    done <"$record"
+fi
+if [ -d "$(dirname "$record")" ]; then
+    {
+        for i in "${!names[@]}"; do printf '%s %s\n' "${files[$i]}" "${names[$i]}"; done
+        if [ "${#keep[@]}" -gt 0 ]; then printf '%s\n' "${keep[@]}"; fi
+    } >"$record.new" && mv -f "$record.new" "$record"
+fi
+
+# --- your channels: updated --------------------------------------------------------------
+if [ ! -f "$update_dir/$default_nice.cf" ]; then
+    # A download that failed leaves the folders it made, with its mirror list
+    # and part of a download in them, but no rules: a channel's rules are in
+    # place only once its .cf file is. While the update folder exists,
+    # SpamAssassin reads no other rules, so what holds none goes.
+    if [ -d "$update_dir" ]; then
+        for dir in "$update_dir"/*/; do
+            dir=${dir%/}
+            [ -d "$dir" ] && [ ! -f "$dir.cf" ] || continue
+            rm -rf "$dir" "$dir.pre"
+        done
+        rmdir "$update_dir" 2>/dev/null
+    fi
+    if [ -d "$update_dir" ]; then
+        log "warning: $update_dir lacks SpamAssassin's own rules ($default_nice.cf), and SpamAssassin reads its rules from there alone"
+    fi
+    if [ "${#names[@]}" -gt 0 ]; then
+        list=$(printf '%s, ' "${names[@]}")
+        log "your channels (${list%, }) wait until SpamAssassin's own rules have arrived: SpamAssassin would read theirs in place of its own"
+    fi
+else
+    for i in "${!names[@]}"; do
+        name=${names[$i]} file=${files[$i]}
+        status=0
+        out=$(timeout -k 10 "$channel_timeout" sa-update --gpghomedir "${homes[$i]}" --gpgkey "${fprs[$i]}" --channel "$name" 2>&1) || status=$?
+        gpgconf --homedir "${homes[$i]}" --kill all >/dev/null 2>&1 || true
+        case "$status" in
+            0) log "new rules from channel $name ($(maia_host_path "$file"))"; changed=1 ;;
+            1) log "channel $name ($(maia_host_path "$file")): its rules are current" ;;
+            124 | 137)
+                log "channel $name ($(maia_host_path "$file")): sa-update did not finish within $((channel_timeout / 60)) minutes; its rules stay as they are" ;;
+            *)
+                log "channel $name ($(maia_host_path "$file")) could not be updated (sa-update status $status); its rules stay as they are:"
+                show_reasons "$out"
+                ;;
+        esac
+    done
+fi
+
+# --- your files that hide a channel's ----------------------------------------------------
+for name in "${names[@]}"; do
+    nice=$(nice_name "$name")
+    [ -d "$update_dir/$nice" ] || continue
+    for rules in "$update_dir/$nice"/*.cf; do
+        [ -f "$rules" ] || continue
+        if [ -f "$sa_dir/${rules##*/}" ]; then
+            log "warning: your $(maia_host_path "$sa_dir/${rules##*/}") has the name of a file channel $name brings, and SpamAssassin reads yours after the channel's: where both define a rule, yours wins. Remove yours to use the channel's."
+        fi
+    done
+done
+
+[ "$changed" = 1 ]

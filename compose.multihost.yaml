@@ -6,8 +6,8 @@
 # host, MAIA_INTERNAL_ADDRESS. It may be the host's public address. None of
 # these connections is encrypted, which is fine between servers on a network
 # you run yourself. Docker's published ports are not held back by a host
-# firewall such as ufw: "Ports: public and internal" in the README has rules
-# for Docker's DOCKER-USER chain that let only your server subnets through.
+# firewall such as ufw: "Ports: public and internal" in docs/production.md has
+# rules for Docker's DOCKER-USER chain that let only your server subnets through.
 #
 #   3306   the database, for every other Maia container
 #   10024  the mail filter, for the mail servers

@@ -4,7 +4,7 @@
  *
  * Settings are layered:
  *   1. config.php.dist             upstream defaults (protection levels, auth_* ...)
- *   2. environment variables       MAIA_* (see the README)
+ *   2. environment variables       MAIA_* (see docs/settings.md)
  *   3. config.local.php            your own file, for anything else (e.g.
  *                                  LDAP settings, protection levels):
  *                                  /opt/maia/web/config.local.php on the host
@@ -96,20 +96,29 @@ $purifier_cache = '/var/www/cache';
 
 // --- Authentication --------------------------------------------------------
 // internal (Maia's own passwords, upstream's default) | imap | pop3 | ldap |
-// exchange | sql | external. Anything beyond imap and pop3 needs its settings
-// in config.local.php.
+// sql | external. Anything beyond imap and pop3 needs its settings in
+// config.local.php. (Microsoft Exchange Server: imap.)
 $auth_method = $maia_env('MAIA_AUTH_METHOD', $auth_method);
+
+// What the login page asks for where Maia keeps the passwords (internal):
+// "username" ("Username:") or "email" ("E-mail Address:"), for accounts named
+// after their addresses. It takes either from whoever logs in.
+$auth_internal_login = strtolower($maia_env('MAIA_INTERNAL_LOGIN', $auth_internal_login ?? 'username'));
 
 // How the e-mail address typed at the login page becomes the mail server login:
 // 0 = local part ("joe"), 4 = full address ("joe@example.com"). See config.php.dist
-// for 1-3. This also decides Maia's user names, so keep the value an existing
-// installation already used.
+// for 1-3. With 4 a login finds the account by its address, whatever it is
+// named; with 0 one password is good for the same name in every domain.
 $address_rewriting_type = (int) $maia_env('MAIA_ADDRESS_REWRITING_TYPE', (string) $address_rewriting_type);
 $routing_domain         = $maia_env('MAIA_ROUTING_DOMAIN', $routing_domain);
 
 // IMAP ("ssl://host" = IMAPS on 993, plain "host" = STARTTLS on 143).
-// The $auth_imap_tls_* / allow_plaintext / timeout settings are read by the
-// image's Net/IMAP.php.
+// The $auth_imap_tls_* / allow_plaintext / timeout settings are read by
+// Net/IMAP.php, Maia's own client (files/composer/net-imap in its source).
+// A server that offers STARTTLS gets the password encrypted; one that offers
+// none gets it as it is, as with PEAR's Net_IMAP, unless
+// MAIA_IMAP_ALLOW_PLAINTEXT=0 refuses that. The server's certificate is
+// checked unless MAIA_IMAP_TLS_VERIFY=0, for a server on this host too.
 if ($maia_env('MAIA_IMAP_HOST') !== null) {
     $auth_imap_host = $maia_env('MAIA_IMAP_HOST');
     $auth_imap_port = (int) $maia_env(
@@ -120,7 +129,7 @@ if ($maia_env('MAIA_IMAP_HOST') !== null) {
 $auth_imap_tls_ca_file     = $maia_env('MAIA_IMAP_CA_FILE', '');
 $auth_imap_tls_peer_name   = $maia_env('MAIA_IMAP_TLS_PEER_NAME', '');
 $auth_imap_tls_verify      = $maia_env_bool('MAIA_IMAP_TLS_VERIFY', true);
-$auth_imap_allow_plaintext = $maia_env_bool('MAIA_IMAP_ALLOW_PLAINTEXT', false);
+$auth_imap_allow_plaintext = $maia_env_bool('MAIA_IMAP_ALLOW_PLAINTEXT', true);
 $auth_imap_timeout         = (int) $maia_env('MAIA_IMAP_TIMEOUT', '30');
 
 // POP3, through PEAR's Net_POP3 ("ssl://host" = POP3S on 995).

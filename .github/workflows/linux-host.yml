@@ -7,15 +7,16 @@ name: linux-host
 # something already: the system's own Docker without Compose, which gets the
 # system's own Compose; and what it must stop at, changing nothing.
 on:
-  push:
-    branches: [main]
-    paths: ['linux/**', 'tests/linux/**', '.github/workflows/linux-host.yml']
   pull_request:
     paths: ['linux/**', 'tests/linux/**', '.github/workflows/linux-host.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: linux-host-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   host-setup:

@@ -1,0 +1,196 @@
+#!/usr/bin/perl
+# maia-scan-check: what the mail filter's container can say of its set-up, for
+# maia-setup --check. It changes nothing. Its lines are a word (ok, warn, bad,
+# note, or do: what helps with the line before) and a text.
+#
+#   - maiad.local.conf: whether maiad would start with it, settings that have
+#     no effect any more, and those that .env sets as well
+#   - your SpamAssassin files, by maia-sa-clean on a copy of them: rule files
+#     SpamAssassin has itself by now, old .pre files, KAM's rules by hand,
+#     settings the image makes itself, and lines SpamAssassin cannot read
+#   - whether either has changed since the filter started
+#   - the DNS blocklists (maia-scan-dns-check)
+#   - clamd: whether it answers maiad, and how old its signatures are
+use strict;
+use warnings;
+use lib '/usr/local/lib/maia';
+use MaiaDocker qw(env_value local_file host_path spamassassin_etc perl_problem shared_check);
+use File::Basename qw(basename);
+use File::Copy qw(copy);
+use File::Temp qw(tempdir);
+
+$| = 1;
+sub line { my ($word, $text) = @_; $text =~ s/[\x00-\x1f\x7f]+/ /g; $text =~ s/ +\z//; print "$word $text\n"; }
+sub slurp { my ($f) = @_; open(my $fh, '<', $f) or return undef; local $/; my $t = <$fh>; return $t // ''; }
+my $restart = 'docker compose restart maia-scan';
+
+# --- maiad.local.conf -----------------------------------------------------------------
+# What .env says of the settings that maia-write-maiad-conf writes.
+my %env_name = (
+    max_servers => 'MAIA_SCAN_PROCESSES', mydomain => 'MAIA_MAIL_DOMAIN', myhostname => 'MAIA_HOSTNAME',
+    inet_acl => 'MAIA_TRUSTED_HOSTS', lookup_sql_dsn => 'MAIA_DB_HOST and the other MAIA_DB_ settings',
+    log_level => 'MAIA_SCAN_LOG_LEVEL', forward_method => 'MAIA_SCAN_REINJECT_HOST',
+    sa_local_tests_only => 'MAIA_SA_LOCAL_TESTS_ONLY', sa_per_user_bayes => 'MAIA_PER_USER_BAYES',
+    key_file => 'MAIA_KEY_FILE', local_domains_acl => 'MAIA_LOCAL_DOMAINS',
+);
+my %no_effect = (
+    enable_global_cache => 'maiad checks every message on its own, and keeps no results',
+    enable_db           => 'maiad keeps no BerkeleyDB files any more',
+    db_home             => 'maiad keeps no BerkeleyDB files any more',
+);
+my $local = local_file('scan', 'maiad.local.conf', 'maiad.local.conf');
+my $yours = defined $local ? slurp($local) : undef;
+if (defined $yours && $yours =~ /^\s*[^#\s]/m) {
+    my $name = host_path($local);
+    my $fine = 1;
+    my $why = perl_problem($yours, $name, 'no strict; no warnings; sub new_RE; sub read_hash; sub read_array;');
+    if (defined $why) {
+        $fine = 0;
+        line('bad', "$name cannot be read, and would stop the filter at its next start: " . (split /\n/, $why)[0]);
+        line('do', 'correct that line; the filter keeps running with what it started with until then');
+    }
+    my $maiad = slurp('/usr/local/sbin/maiad') // '';
+    my $conf  = slurp('/etc/maia/maiad.conf') // '';
+    my ($made) = $conf =~ /^# Settings from the container \(maia-write-maiad-conf\)(.*?)(?:^# --- from |\z)/ms;
+    my %made = map { $_ => 1 } ($made // '') =~ /^[\$\@%](\w+)\s*=/mg;
+    my %seen;
+    while ($yours =~ /^[ \t]*([\$\@%])(\w+)\s*(\[|\{|[-+.*\/|&]?=(?![=~>]))/mg) {
+        my ($sigil, $n, $next) = ($1, $2, $3);
+        next if $seen{$n}++;
+        $sigil = $next eq '[' ? '@' : $next eq '{' ? '%' : $sigil if $sigil eq '$';
+        if ($no_effect{$n}) {
+            line('warn', "$name sets \$$n, which has no effect any more: $no_effect{$n}");
+            line('do', 'take the line out');
+        } elsif ($maiad ne '' && $maiad !~ /[\$\@%\{]\Q$n\E\b/) {
+            next if $yours =~ /\b(?:my|our|local)\b[^;]*[\$\@%]\Q$n\E\b/ || $yours =~ /^\s*use\s+vars\b[^;]*\b\Q$n\E\b/m;
+            $fine = 0;
+            line('bad', "$name sets $sigil$n, which maiad does not have: the filter does not start with it");
+            line('do', 'see how it is spelled, or take the line out');
+        } elsif ($made{$n}) {
+            my $what = $env_name{$n};
+            line('warn', "$name sets $sigil$n, " . ($what ? "so $what in .env " . ($what =~ / and / ? 'do' : 'does') . ' not count' : 'which the image sets itself'));
+            line('do', $what ? 'one place is enough: take it out of the file, unless you mean it'
+                             : 'take it out, unless you know that this container needs it');
+        }
+    }
+    if ($fine) {
+        if (index($conf, $yours) < 0) {
+            line('warn', "$name has changed since the filter started, which goes by the old one");
+            line('do', $restart);
+        } else {
+            line('ok', "$name is in use as it is now");
+        }
+    }
+}
+
+# --- your SpamAssassin files -------------------------------------------------------------
+my $own = env_value('MAIA_ETC_DIR', '/etc/maia') . '/spamassassin';
+my $etc = spamassassin_etc();
+my @own = grep { -f && basename($_) !~ /^\./ && basename($_) =~ /\.(?:cf|pre|pm)\z/ } glob("$own/*");
+if (@own) {
+    my @changed;
+    for my $f (@own) {
+        my $n = basename($f);
+        next if $n =~ /^(?:10_maia_.*\.cf|maia\.pre|maia-.*\.pre)\z/ || $n =~ /[^A-Za-z0-9._-]/;
+        push @changed, $n if (slurp($f) // '') ne (slurp("$etc/$n") // '');
+    }
+    my %now = map { basename($_) => 1 } @own;
+    push @changed, map { "$_ (gone)" } grep { length && !$now{$_} } split /\n/, slurp("$etc/.maia-yours") // '';
+    if (@changed) {
+        line('warn', host_path($own) . ' has changed since the filter started, which goes by the old files: ' . join(', ', @changed));
+        line('do', 'docker compose restart maia-scan maia-cron');
+    }
+
+}
+# From here on, those with something in them: the starter local.cf has only
+# comments.
+@own = grep { (slurp($_) // '') =~ /^\s*[^#\s]/m } @own;
+if (@own) {
+    my %now = map { basename($_) => 1 } @own;
+    # maia-sa-clean says what an old file does here; it is given a copy.
+    my $tmp = tempdir(CLEANUP => 1);
+    mkdir "$tmp/in";
+    copy($_, "$tmp/in/" . basename($_)) for @own;
+    my $pid = open(my $out, '-|');
+    if (defined $pid && !$pid) {
+        open(STDERR, '>&', \*STDOUT);
+        exec('maia-sa-clean', '--out', "$tmp/out", "$tmp/in") or exit 127;
+    }
+    my @said = defined $pid ? <$out> : ();
+    close($out) if defined $pid;
+    my $status = $? >> 8;
+    if (!defined $pid || ($status != 0 && $status != 2)) {
+        line('note', 'your SpamAssassin files were not looked at: ' . ($said[-1] // 'maia-sa-clean did not run'));
+    } else {
+        # A few lines of each file will do: the rest are like them.
+        my ($file, $n, %told, @files) = ('', 0);
+        for (@said) {
+            chomp;
+            if (/^(\S+)(?: \(written\))?\z/ && $now{$1}) { $file = $1; next; }
+            if (/^\S/ || !length) { $file = ''; next; }
+            next if $file eq '';
+            s/^\s+//;
+            next if $_ eq 'as it was' || /^copied as it is: a plugin of your own/ || /^left out: nothing is left in it/;
+            $n++;
+            push @files, $file unless $told{$file};
+            next if ++$told{$file} > 4;
+            my $kind = /^kept: / ? 'note' : 'warn';
+            s/^copied as it is: //;
+            # In place of what was done to the copy: what is so.
+            s/^(line \d+: )left out: /$1/ or s/^left out: //;
+            s/^(line \d+: )changed: (.*?) -- to /$1$2 -- now: /;
+            s/went to local\.cf/belong in local.cf/;
+            # A password is nobody's to read here.
+            s/(\S*password)\s+\S.*? -- /$1 -- /i;
+            line($kind, host_path("$own/$file") . ": $_");
+        }
+        line('note', host_path("$own/$_") . ': and ' . ($told{$_} - 4) . ' more lines like these') for grep { $told{$_} > 4 } @files;
+        my @left = grep { /^  / } @said[ (grep { $said[$_] =~ /still says this about the result/ } 0 .. $#said)[0] // @said .. $#said ];
+        line('warn', 'SpamAssassin complains of your files: ' . join('; ', map { s/^\s+//r } @left[ 0 .. ($#left > 2 ? 2 : $#left) ])) if @left;
+        if ($n || @left) {
+            my $host = host_path($own);
+            line('do', "maia-sa-clean writes cleaned copies, and says of each line why: cp -a $host /root/my-spamassassin; "
+                     . 'docker compose run --rm --no-deps -v /root/my-spamassassin:/old maia-scan maia-sa-clean /old');
+        } else {
+            line('ok', 'your SpamAssassin files fit this SpamAssassin: ' . join(', ', sort keys %now));
+        }
+    }
+    # A channel's file by the name of yours: SpamAssassin reads yours after it.
+    # (SpamAssassin's own channel has a local.cf too, of no consequence: yours
+    # is where your settings belong.)
+    my %theirs = map { basename($_) => $_ } grep { -f } glob('/var/lib/spamassassin/*/*/*.cf'), glob('/var/db/spamassassin/*/*/*.cf');
+    for my $n (sort grep { $theirs{$_} && $_ ne 'local.cf' } keys %now) {
+        my ($channel) = $theirs{$n} =~ m{([^/]+)/[^/]+\z};
+        line('warn', host_path("$own/$n") . " has the name of a file that the update channel $channel brings, and is read after it: where both have a rule, yours counts, and the newer one does not");
+        line('do', 'take yours out; your own rules and scores are better kept in local.cf');
+    }
+}
+
+# --- the DNS blocklists -----------------------------------------------------------------------
+if (env_value('MAIA_SA_LOCAL_TESTS_ONLY', '0') =~ /^(?:1|yes|true|on)\z/i) {
+    line('note', 'SpamAssassin is set not to use the network (MAIA_SA_LOCAL_TESTS_ONLY): the DNS blocklists are not asked');
+} else {
+    my $said = `maia-scan-dns-check 2>&1` // '';
+    for (split /\nmaia: DNS: /, "\n$said") {
+        s/\s+/ /g;
+        s/^ | \z//g;
+        next unless length;
+        line(/ as it should\z/ ? 'ok' : 'warn', "DNS: $_");
+    }
+}
+
+# --- the virus scanner ------------------------------------------------------------------------
+my $last = '';
+for my $l (shared_check('clamd', '/etc/maia/maiad.conf')) {
+    my ($word, $text) = @$l;
+    # (Here there is no second scanner: maiad puts the mail off instead.)
+    if ($text =~ s/ (?:Every message is scanned by the backup scanner|Mail is not scanned for viruses).*/ Mail is put off meanwhile, and the mail server tries again/) {
+        $word = 'bad';
+    }
+    if ($word eq 'do') {
+        $text = $last =~ /signatures/ ? 'docker compose logs maia-scan | grep -i freshclam says why no newer ones came (MAIA_CLAMAV_UPDATE)'
+                                      : 'docker compose logs --tail 100 maia-scan says why; docker compose restart maia-scan starts it again';
+    }
+    line($word, $text);
+    $last = $text;
+}

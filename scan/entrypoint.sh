@@ -6,6 +6,7 @@
 set -e
 
 . /usr/local/lib/maia/common.sh
+maia_kernel_check
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env
@@ -22,6 +23,10 @@ install -d -o maia -g maia -m 0755 /run/maia /run/lock/maia /var/log/maia /var/l
 install -d -o maia -g clamav -m 2775 /var/lib/maia/tmp
 install -d -o clamav -g clamav -m 0755 /run/clamav /var/lib/clamav
 chown clamav:clamav /var/lib/clamav
+# Signatures that another clamav account left in the volume become this
+# one's, so that freshclam can replace them: the images had Debian's ClamAV
+# before, whose account had another number than the one they make now.
+find /var/lib/clamav -xdev ! -user clamav -exec chown -h clamav:clamav {} +
 
 # clamd.conf has clamd keep one copy of the signatures in memory while it
 # loads new ones; MAIA_CLAMAV_CONCURRENT_RELOAD=1 lets it keep two.
@@ -45,6 +50,9 @@ maia-write-conf --filter
 maia-write-maiad-conf
 
 maia_spamassassin_files
+# SpamAssassin update channels of your own (maia-sa-update): KAM's, ready to
+# be turned on by taking .example off its name.
+maia_populate spamassassin channel.d/KAM_channel.conf.example
 
 if [ "${1:-scan}" != "scan" ]; then
     exec "$@"

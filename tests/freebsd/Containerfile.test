@@ -1,8 +1,8 @@
 # The helper images of the test suite (tests/run.sh) on FreeBSD, from
 # FreeBSD's own image and packages, where the suite on Linux takes images
 # from Docker Hub. tests/freebsd/suite.sh builds them, with a context of its
-# own that holds freebsd/pkg-repos.conf and tests/freebsd/helpers (the
-# repository's .dockerignore leaves tests out):
+# own that holds freebsd/pkg-repos.conf, freebsd/pkg-mirror.sh and
+# tests/freebsd/helpers (the repository's .dockerignore leaves tests out):
 #
 #   maia-test-python   Python 3, for the test mail server (tests/smtp-sink.py),
 #                      the messages sent to the filter (tests/send-mail.py,
@@ -24,12 +24,20 @@
 # Only for the tests: nothing here is part of Maia's images.
 
 ARG FREEBSD_RELEASE=15.1
+# The package mirror, as for Maia's images (Containerfile.freebsd).
+ARG MAIA_FREEBSD_PKG_MIRROR=
 
 FROM ghcr.io/freebsd/freebsd-notoolchain:${FREEBSD_RELEASE} AS freebsd-pkg
 
-# Packages from FreeBSD's latest branch, as in Maia's images.
+ARG MAIA_FREEBSD_PKG_MIRROR
+
+# Packages from FreeBSD's latest branch, as in Maia's images, and from the
+# same mirror.
 COPY pkg-repos.conf /usr/local/etc/pkg/repos/FreeBSD.conf
+COPY pkg-mirror.sh /tmp/pkg-mirror.sh
 RUN set -eux; \
+    sh /tmp/pkg-mirror.sh "${MAIA_FREEBSD_PKG_MIRROR}"; \
+    rm /tmp/pkg-mirror.sh; \
     env ASSUME_ALWAYS_YES=yes pkg bootstrap -f; \
     pkg update -q
 

@@ -1,0 +1,59 @@
+name: old-hosts
+
+# maia-export on hosts of the kind it is for: Debian releases of about 2010,
+# with their own shell, tools, Perl, Postfix and database servers, in the
+# images Debian keeps of its retired releases. And maia-db-import from their
+# servers and dumps. tests/old-hosts.sh does it.
+#
+# On pull requests that change what it tests, and once a day on main with the
+# rest (daily.yml).
+on:
+  pull_request:
+    paths:
+      - 'maia-export'
+      - 'tests/old-host.sh'
+      - 'tests/old-hosts.sh'
+      - 'tests/import-fixture.sh'
+      - 'tests/old-database.pl'
+      - 'tests/old-schema/**'
+      - 'perl/maia-db-import'
+      - '.github/workflows/old-hosts.yml'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      docker_ref:
+        description: "Commit or branch of maiamailguard-docker to test"
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: old-hosts-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  old:
+    name: ${{ matrix.release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 5, 6 and 7: MySQL 5.0, 5.1 and 5.5, PostgreSQL 8.3, 8.4 and 9.1
+        release: [lenny, squeeze, wheezy]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.docker_ref && 'tognet/maiamailguard-docker' || '' }}
+          ref: ${{ inputs.docker_ref || '' }}
+      # The packages of a retired release do not change; kept, a run does not
+      # depend on archive.debian.org being quick.
+      - uses: actions/cache@v4
+        with:
+          path: debs
+          key: old-debs-${{ matrix.release }}-${{ hashFiles('tests/old-hosts.sh') }}
+          restore-keys: old-debs-${{ matrix.release }}-
+      - name: Test maia-export
+        run: sh tests/old-hosts.sh "${{ matrix.release }}" "$PWD/debs"

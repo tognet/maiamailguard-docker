@@ -17,7 +17,7 @@ services:
 
   # DNS resolvers of your own for the blocklists are MAIA_DNS_RESOLVERS in
   # .env, which maia-setup turns into compose.dns.yaml; see "DNS resolvers for
-  # the blocklists" in the README.
+  # the blocklists" in docs/mail.md.
 
 networks:
   proxy:

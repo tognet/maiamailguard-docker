@@ -9,7 +9,7 @@
 #   docker compose up -d --build
 #
 # then log in at https://your-server:6141/maia/login.php?super=register; the
-# README's first part has the rest.
+# README has the rest.
 #
 # The containers talk to each other on a private network. Three ports are
 # published: 25, for mail from the Internet; the web interface on
@@ -23,15 +23,16 @@
 # Running only some of it on a host, or spreading it over several hosts:
 #   - COMPOSE_PROFILES in .env lists what runs on this host
 #   - compose.multihost.yaml publishes the ports the other hosts need
-# maia-setup writes both from its first question; the README explains them.
+# maia-setup writes both from its first question; docs/several-hosts.md explains
+# them.
 #
-# Every line of .env is also handed to the containers, so any setting from the
-# README can go there.
+# Every line of .env is also handed to the containers, so any setting from
+# docs/settings.md can go there.
 #
 # Files of your own live in /opt/maia on this host (MAIA_DIR in .env moves
 # it): mail templates, extra settings for each container, the mail server's
 # certificate. Each container fills its folder with starter files the first
-# time and never touches a file that is there. README, "Your own files".
+# time and never touches a file that is there. docs/setup.md, "Your own files".
 #
 # The images are built from this repository for now (the "build" sections);
 # once images are published, those sections go away.
@@ -47,7 +48,8 @@ x-maia-common: &maia-common
       required: false
   # What "docker compose logs" shows is kept by Docker in files that grow
   # without end unless told otherwise: here at most three files of 100 MB for
-  # each container. README, "Logs and health", has how to choose something else.
+  # each container. docs/production.md, "Logs and health", has how to choose
+  # something else.
   logging:
     driver: json-file
     options:
@@ -57,12 +59,12 @@ x-maia-common: &maia-common
 # Where Maia's source is downloaded from when the images are built. MAIA_REPO
 # and MAIA_REF in .env are handed to the build; left out of .env, as they
 # normally are, the Dockerfile's own pinned defaults apply. See "Building from
-# a fork or another commit" in the README.
+# a fork or another commit" in docs/building.md.
 x-maia-build-args: &maia-build-args
   - MAIA_REPO
   - MAIA_REF
   # MAIA_BUILD_DCC=1 in .env builds DCC into the mail filter; see "DCC" in
-  # the README.
+  # docs/building.md.
   - MAIA_BUILD_DCC
   - MAIA_DCC_SOURCE
   # MAIA_CLAMAV_RAR=0 in .env leaves ClamAV's RAR support out of the mail
@@ -146,6 +148,9 @@ services:
       context: .
       target: maia-scan
       args: *maia-build-args
+    # It finishes the messages it works on first; more than half a minute for
+    # one, and that one is cut off and sent again by the mail server.
+    stop_grace_period: 1m
     environment:
       <<: *maia-environment
       # Who may hand mail to the filter: Maia's own containers and hosts.

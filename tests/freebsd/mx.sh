@@ -114,7 +114,7 @@ note "1. Building maia-mx (maia-database and maia-scan too, from the cache)"
 pkg install -y python3 >/dev/null 2>&1 || true
 t=$(now)
 for target in maia-database maia-scan maia-mx; do
-    if (cd "$root" && timeout -k 10 1500 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 1500 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             --target "$target" -t "localhost/$target" .) >"$work/build-$target.log" 2>&1; then
         ok "$target builds"
     else
@@ -210,6 +210,28 @@ podman logs mx 2>&1 | grep '^maia' | show
 podman logs mx 2>&1 | grep -q 'using your main.cf settings, /opt/maia/mx/main.local.cf' \
     && ok "your main.local.cf is applied, and the log names it by its path on the host" \
     || fail "your main.local.cf is not applied"
+# outside NAME: the container finds the IPv4 address of a name outside.
+# "route get" looks the name up over UDP, as Postfix does, and only says which
+# way its address would go. Not "getent hosts": on FreeBSD that always asks
+# over TCP, which the resolver of some of GitHub's machines refuses.
+outside() { podman exec mx route -n get "$1" >/dev/null 2>&1; }
+# why_not NAME: what is known of a name the container did not find: the same
+# resolver's answers to the host, whether it takes TCP, the container's route
+# to it, and dnsmasq's own count of what it asked and what failed (it logs
+# that on SIGUSR1; lookups over TCP are not in it).
+why_not() {
+    echo "     the container did not find $1. From the host, through $resolver:"
+    for _type in A AAAA; do
+        host -W 5 -t "$_type" "$1" "$resolver" 2>&1 | sed "s/^/$_type: /" | show
+    done
+    nc -z -v -w 3 "$resolver" 53 2>&1 | sed 's/^/TCP: /' | show
+    echo "     In the container:"
+    podman exec mx route -n get "$1" 2>&1 | show
+    podman exec mx route -n get "$resolver" 2>&1 | show
+    podman exec mx sh -c 'kill -USR1 "$(cat /var/run/maia/dnsmasq.pid)"' 2>&1 | show
+    sleep 1
+    podman logs mx 2>&1 | grep -i dnsmasq | tail -n 20 | show
+}
 # names CHECK-NAME: the container's resolvers are dnsmasq on 127.0.0.1 alone,
 # which forwards to $resolver, and both a container's name and a name
 # outside resolve.
@@ -228,7 +250,7 @@ names() {
     fi
     # A few tries: the resolver is the CI machine's, outside these tests.
     _i=0
-    until podman exec mx getent hosts pkg.freebsd.org >/dev/null 2>&1; do
+    until outside pkg.freebsd.org; do
         _i=$((_i + 1))
         [ "$_i" -lt 4 ] || break
         sleep 5
@@ -236,12 +258,7 @@ names() {
     if [ "$_i" -lt 4 ]; then
         ok "$1: a name outside resolves (through $resolver)"
     else
-        # The same name, asked of the same resolver from the host, outside
-        # the container: tells the container from the resolver.
-        echo "     from the host, through $resolver:" \
-            "$(host -W 5 pkg.freebsd.org "$resolver" 2>&1 | tail -n 2 | tr '\n' ' ')"
-        podman exec mx getent hosts pkg.freebsd.org 2>&1 | show
-        podman logs mx 2>&1 | grep -i dnsmasq | tail -n 5 | show
+        why_not pkg.freebsd.org
         fail "$1: pkg.freebsd.org does not resolve"
     fi
 }

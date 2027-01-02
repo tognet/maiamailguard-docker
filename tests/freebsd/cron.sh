@@ -103,7 +103,7 @@ sql() { timeout -k 5 60 podman exec -i db mariadb --batch --skip-column-names ma
 note "1. Building maia-cron (and maia-database, for the database)"
 t=$(now)
 for target in maia-database maia-cron; do
-    if (cd "$root" && timeout -k 10 2400 podman build --format docker -f Containerfile.freebsd \
+    if (cd "$root" && timeout -k 10 2400 podman build --format docker --build-arg "MAIA_FREEBSD_PKG_MIRROR=${MAIA_FREEBSD_PKG_MIRROR:-}" --build-arg "FREEBSD_RELEASE=${FREEBSD_RELEASE:-15.1}" -f Containerfile.freebsd \
             --target "$target" -t "localhost/$target" .) >"$work/build-$target.log" 2>&1; then
         ok "$target builds"
     else

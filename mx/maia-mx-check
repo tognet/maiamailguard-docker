@@ -1,0 +1,239 @@
+#!/bin/bash
+# maia-mx-check: what the mail server's container can say of its set-up, for
+# maia-setup --check. It changes nothing.
+#
+# Prints lines of a word and a text:
+#   ok     it is as it should be
+#   warn   it works, or may, and wants a look
+#   bad    it does not work
+#   note   neither
+#   do     what helps with the line before it
+#
+# What it looks at is the configuration as the next start would make it, from
+# your files as they are now: maia-mx-configure writes it to a folder of its
+# own. (A change to .env reaches a container only when it is made anew; that is
+# setup/check.sh's to see.) So a mistake in main.local.cf shows before it stops the
+# container, and so does a change that has not been taken up yet.
+set -uo pipefail
+
+. "${MAIA_LIB_DIR:-/usr/local/lib/maia}/common.sh"
+
+conf=${MAIA_POSTFIX_DIR:-$MAIA_POSTFIX_ETC}
+etc=${MAIA_ETC_DIR:-/etc/maia}
+line() { printf '%s %s\n' "$1" "$2"; }
+helps() { line 'do' "$1"; }
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+new=$work/conf
+mkdir "$new"
+main_local=$(maia_local mx main.local.cf postfix-main.local.cf)
+master_local=$(maia_local mx master.local.cf postfix-master.local.cf)
+main_name=$(maia_host_path "${main_local:-$etc/mx/main.local.cf}")
+
+# --- the files, as the next start reads them ----------------------------------------
+if ! MAIA_POSTFIX_DIR=$new maia-mx-configure 2>"$work/said"; then
+    # The last line says what stops it, or that the one before does.
+    why=$(sed -n 's/^maia: //p' "$work/said" | tail -n 1)
+    case "$why" in *"(see above)"*) why=$(sed -n 's/^maia: //p' "$work/said" | tail -n 2 | head -n 1) ;; esac
+    line bad "maia-mx would stop at its next start with your files as they are now: $why"
+    helps "correct that; maia-mx keeps running with what it started with until then"
+    exit 0
+fi
+sed -n 's/^maia: //p' "$work/said" | grep -e 'Postfix has no setting' -e 'which is not set$' -e 'overriding earlier entry' \
+    -e 'must not start with whitespace' -e 'is an error and not a listing' | while IFS= read -r said; do
+    line warn "$said"
+    case "$said" in
+        *"is an error and not a listing"*) helps "give the containers a resolver of your own: MAIA_DNS_RESOLVERS (./maia-setup asks for it)" ;;
+        *"Postfix has no setting"*) helps "see how it is spelled: docker compose exec maia-mx postconf | grep -i PART-OF-THE-NAME" ;;
+    esac
+done
+# (config_directory is Postfix's own word for the folder it was told to read)
+everything() { { postconf -c "$1" -n; postconf -c "$1" -M; } 2>/dev/null | sed -e '/^config_directory = /d' -e "s|$1|CONF|g"; }
+if [ "$(everything "$conf")" != "$(everything "$new")" ]; then
+    line warn "your files have changed since maia-mx started, and it still goes by the old ones"
+    helps "docker compose restart maia-mx"
+elif [ -n "$main_local" ] && maia_has_settings "$main_local"; then
+    line ok "$main_name is in use as it is now"
+fi
+
+# --- settings of yours that let mail past the filter, or past the door ---------------
+# value NAME: as Postfix takes it, with what it refers to put in.
+value() { postconf -c "$new" -x -h "$1" 2>/dev/null; }
+# wide LIST: a network in it that is everyone's.
+wide() {
+    local net
+    for net in ${1//,/ }; do
+        case "$net" in */0 | 0.0.0.0/[1-7] | *::/[1-7] | *::\]/[1-7]) printf '%s' "$net"; return 0 ;; esac
+    done
+    return 1
+}
+filter=$(value content_filter)
+case "$filter" in
+    "maia:"*)
+        more=$(postconf -c "$new" -P maia/unix/lmtp_fallback_relay 2>/dev/null)
+        more=${more#*= }
+        line ok "mail that comes in goes to the filter, ${filter#maia:}${more:+; when that cannot take it, to ${more//,/, }}" ;;
+    "")
+        line bad "content_filter is empty: mail goes on without being filtered"
+        helps "take it out of $main_name" ;;
+    *)
+        line bad "content_filter is $filter, and not Maia's filter"
+        helps "take it out of $main_name" ;;
+esac
+if net=$(wide "$(value mynetworks)"); then
+    line bad "mynetworks has $net in it: this mail server sends mail on for anyone, and will soon be on blocklists"
+    helps "take it out of $main_name"
+fi
+# The first word that decides about mail for a domain that is not Maia's.
+decides=""
+for word in $(printf '%s %s' "$(value smtpd_relay_restrictions)" "$(value smtpd_recipient_restrictions)" | tr ',' ' '); do
+    case "$word" in
+        reject_unauth_destination | defer_unauth_destination | reject | defer | defer_if_permit) decides=closed; break ;;
+        permit) decides=open; break ;;
+    esac
+done
+case "$decides" in
+    open)
+        line bad "smtpd_relay_restrictions and smtpd_recipient_restrictions permit mail before reject_unauth_destination is reached: this mail server sends mail on for anyone"
+        helps "put reject_unauth_destination in front of permit, or take the line out of $main_name" ;;
+    "")
+        line bad "neither smtpd_relay_restrictions nor smtpd_recipient_restrictions has reject_unauth_destination: Postfix takes no mail without it"
+        helps "put it back, or take the line out of $main_name" ;;
+esac
+if [ -n "${MAIA_MX_RBLS:-}" ]; then
+    case "$(value smtpd_client_restrictions)" in
+        *reject_rbl_client*) ;;
+        *)
+            line warn "your smtpd_client_restrictions leaves out the blocklists of MAIA_MX_RBLS: they are not asked at the door"
+            helps "add \"reject_rbl_client LIST\" to it in $main_name, or take the line out" ;;
+    esac
+fi
+case "$(printf '%s' "${MAIA_MX_VERIFY_RECIPIENTS:-1}" | tr '[:upper:]' '[:lower:]')" in
+    1 | true | yes | on)
+        case "$(value smtpd_recipient_restrictions)" in
+            *reject_unverified_recipient*) ;;
+            *)
+                line warn "your smtpd_recipient_restrictions leaves out reject_unverified_recipient: mail to addresses that do not exist is taken in"
+                helps "add it to the line in $main_name; or set MAIA_MX_VERIFY_RECIPIENTS=0, if that is what you want" ;;
+        esac ;;
+esac
+# What .env or the web interface says, and your file says otherwise.
+if [ -n "$main_local" ]; then
+    while IFS='|' read -r name whose; do
+        grep -q -E "^${name}[[:space:]]*=" "$main_local" || continue
+        line warn "$main_name sets $name, so $whose does not count"
+        helps "one place is enough: take it out of the file, unless you mean it"
+    done <<'NAMES'
+myhostname|MAIA_MX_HOSTNAME in .env
+message_size_limit|MAIA_MESSAGE_SIZE_LIMIT in .env
+relay_transport|MAIA_DELIVER_HOST in .env
+inet_protocols|MAIA_MX_INET_PROTOCOLS in .env
+relay_domains|the list of domains in Maia's web interface
+transport_maps|the Transport of a domain in Maia's web interface
+smtpd_tls_cert_file|the certificate in /opt/maia/tls
+smtpd_tls_security_level|the certificate in /opt/maia/tls
+NAMES
+fi
+# Entries of master.cf that take mail in besides port 25 and the way back.
+if [ -n "$master_local" ] && maia_has_settings "$master_local"; then
+    master_name=$(maia_host_path "$master_local")
+    postconf -c "$new" -M 2>/dev/null | awk '$2 == "inet" && $8 ~ /smtpd$/ { print $1 }' | while IFS= read -r service; do
+        [ "$service" = 10025 ] && continue
+        if over=$(postconf -c "$new" -P "$service/inet/content_filter" 2>/dev/null) && [ -n "$over" ]; then
+            case "${over##*= }" in
+                maia:*) ;;
+                *)
+                    line bad "$master_name: mail that comes in at port $service goes past the filter (content_filter=${over##*=})"
+                    helps "take that option out of the entry" ;;
+            esac
+        fi
+        if over=$(postconf -c "$new" -P "$service/inet/mynetworks" 2>/dev/null) && net=$(wide "${over##*= }"); then
+            line bad "$master_name: at port $service, mynetworks has $net in it: it sends mail on for anyone"
+            helps "take that option out of the entry"
+        fi
+    done
+fi
+
+# --- the certificate ------------------------------------------------------------------
+maia_check_certificate "${MAIA_MX_TLS_CERT:-$etc/tls/fullchain.pem}" "${MAIA_MX_TLS_KEY:-$etc/tls/privkey.pem}" \
+    "the mail server's certificate" "incoming mail is not encrypted on its way here"
+
+# --- the way through --------------------------------------------------------------------
+# greeting HOST PORT: what that server says when it is called.
+greeting() {
+    # shellcheck disable=SC2016 # the inner shell's own
+    timeout -k 2 25 bash -c 'exec 3<>"/dev/tcp/$0/$1" && IFS= read -r -t 20 g <&3 && printf "%s" "$g"; printf "QUIT\r\n" >&3' "$1" "$2" 2>/dev/null | tr -d '\r'
+}
+# greet NAME HOST PORT HELP [WORD]: how that server greets; WORD is for one
+# that does not, "bad" if none is given.
+greet() {
+    local said
+    said=$(greeting "$2" "$3")
+    case "$said" in
+        220*) line ok "$1 answers at $2:$3"; return 0 ;;
+        "") line "${5:-bad}" "$1 does not answer at $2:$3" ;;
+        *) line "${5:-bad}" "$1, at $2:$3, answers: $said" ;;
+    esac
+    helps "$4"
+    return 1
+}
+# addresses HOST: the ones that name has.
+addresses() {
+    case "$1" in
+        *[!0-9.]*)
+            { getent ahosts "$1" || getent hosts "$1"; } 2>/dev/null | awk '{ print $1 }' | sort -u ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+greet "Postfix" 127.0.0.1 25 "docker compose logs --tail 50 maia-mx says why"
+# The filters: MAIA_SCAN_HOST may name several, and the next one takes the mail
+# that the one before it cannot. They answer at the same time, so that several
+# that are away do not add up.
+read -r -a filters <<<"$(printf '%s' "${MAIA_SCAN_HOST:-maia-scan}" | tr ',' ' ')"
+scan_port=${MAIA_SCAN_PORT:-10024}
+see="see that it runs; on another host, that it lets this one in (MAIA_TRUSTED_HOSTS there) and its firewall does."
+if [ "${#filters[@]}" -le 1 ]; then
+    greet "the filter" "${filters[0]:-maia-scan}" "$scan_port" "$see Mail waits in the queue meanwhile"
+else
+    for i in "${!filters[@]}"; do
+        greet "filter $((i + 1)) of ${#filters[@]}" "${filters[i]}" "$scan_port" "$see The others take its mail meanwhile" warn >"$work/filter.$i" &
+    done
+    wait
+    if ! grep -q '^ok ' "$work"/filter.*; then
+        line bad "none of the ${#filters[@]} filters in MAIA_SCAN_HOST answers: mail waits in the queue"
+    fi
+    for i in "${!filters[@]}"; do cat "$work/filter.$i"; done
+fi
+# A filter hands the mail back at port 10025, which lets in only the addresses
+# it knows.
+back=$(postconf -c "$new" -P 10025/inet/mynetworks 2>/dev/null)
+back=${back#*= }
+printf '%s' "$back" | tr -d '[]' | tr -s ', ' '\n' | sed -e '/^$/d' -e 's/$/ yes/' >"$work/trusted"
+if [ -s "$work/trusted" ]; then
+    for filter in "${filters[@]}"; do
+        while IFS= read -r address; do
+            [ -n "$address" ] || continue
+            [ -n "$(postmap -c "$new" -q "$address" "cidr:$work/trusted" 2>/dev/null)" ] && continue
+            line warn "the filter $filter ($address) could not hand filtered mail back: port 10025 here does not let that address in"
+            helps "name it in MAIA_TRUSTED_HOSTS in .env (./maia-setup asks for it), unless its mail comes from another address of that host"
+        done <<<"$(addresses "$filter")"
+    done
+fi
+if [ -n "${MAIA_DELIVER_HOST:-}" ]; then
+    greet "the mail server that filtered mail goes to" "$MAIA_DELIVER_HOST" "${MAIA_DELIVER_PORT:-25}" \
+        "see that it runs, and lets this host in; MAIA_DELIVER_HOST and MAIA_DELIVER_PORT in .env name it"
+fi
+queue=$(postqueue -j 2>/dev/null)
+waiting=$(grep -c . <<<"$queue")
+reasons=(-e ":${scan_port}[]:\" ]")
+for filter in "${filters[@]:-maia-scan}"; do reasons+=(-e "name=$filter " -e "look up host $filter:"); done
+held=$(grep -c "${reasons[@]}" <<<"$queue")
+if [ "$waiting" = 0 ]; then
+    line ok "no mail waits in the queue"
+elif [ "$held" -gt 0 ]; then
+    line warn "mail waits in the queue because no filter took it: $held of $waiting messages"
+    helps "docker compose exec maia-mx postqueue -p shows why; once one answers, postqueue -f there has Postfix try again"
+else
+    line note "$waiting messages wait in the queue (docker compose exec maia-mx postqueue -p shows them, and why)"
+fi

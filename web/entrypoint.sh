@@ -9,6 +9,7 @@ if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
 fi
 
 . /usr/local/lib/maia/common.sh
+maia_kernel_check
 
 maia_file_env MAIA_DB_PASSWORD
 maia_db_env
@@ -38,12 +39,13 @@ if [ -n "$config_local" ]; then
     fi
 fi
 
-# php.ini: PHP settings read after the image's own.
+# php.ini: PHP settings read after the image's own. (Read here in PHP's normal
+# way, as PHP itself does: a mistake would make it ignore the rest of the file.)
 php_copy=/etc/php/maia-local.ini
 : >"$php_copy"
 php_local=$(maia_local web php.ini php.ini)
 if [ -n "$php_local" ] && maia_has_settings "$php_local"; then
-    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_RAW) === false ? 1 : 0);' "$php_local"; then
+    if ! php -n -r 'exit(parse_ini_file($argv[1], false, INI_SCANNER_NORMAL) === false ? 1 : 0);' "$php_local"; then
         echo "maia: $(maia_host_path "$php_local") cannot be read as PHP settings (see above); the web interface is not started" >&2
         exit 1
     fi

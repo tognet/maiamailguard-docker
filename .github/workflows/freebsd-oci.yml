@@ -6,6 +6,9 @@ name: freebsd-oci
 # then looks for a FreeBSD counterpart of each Linux feature Maia uses, and
 # reports what it finds without failing on a "no".
 #
+# It runs on FreeBSD 15.2. 15.1 has the same packages and ports, so it is
+# tried only by a run started by hand (release: 15.1).
+#
 # GitHub has no FreeBSD runners. The vmactions/freebsd-vm action starts a
 # FreeBSD virtual machine on the Linux runner and runs the commands in it.
 on:
@@ -15,6 +18,12 @@ on:
       - 'tests/dns-stub.pl'
       - '.github/workflows/freebsd-oci.yml'
   workflow_dispatch:
+    inputs:
+      release:
+        description: "FreeBSD release of the virtual machine and the images"
+        type: choice
+        options: ['15.2', '15.1']
+        default: '15.2'
 
 permissions:
   contents: read
@@ -31,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['15.1']
+        release: ["${{ inputs.release || '15.2' }}"]
     steps:
       - uses: actions/checkout@v5
 

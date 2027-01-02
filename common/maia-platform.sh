@@ -138,6 +138,21 @@ maia_has_ipv6() {
     fi
 }
 
+# maia_addresses_of NAME
+#   The addresses NAME resolves to, on one line; nothing when there are none.
+#   Up to 5 seconds, on FreeBSD 10. FreeBSD's "getent hosts" asks DNS over TCP
+#   alone, and a resolver, or a firewall on the way to it, may not take that.
+#   When it finds nothing, "route get" there asks over UDP, as programs
+#   usually do, and gives one IPv4 address. (It only looks the address up in
+#   the routing table, so it finds none in a container with no way out.)
+maia_addresses_of() {
+    _maia_found=$(timeout 5 getent hosts "$1" 2>/dev/null | awk '{ print $1 }' | sort -u | tr '\n' ' ') || true
+    if [ -z "$_maia_found" ] && [ "$MAIA_OS" = FreeBSD ]; then
+        _maia_found=$(timeout 5 route -n get "$1" 2>/dev/null | awk '$1 == "route" && $2 == "to:" { print $3 }') || true
+    fi
+    echo "${_maia_found% }"
+}
+
 # maia_container_log_target
 #   Where a process that is not on a terminal writes to reach the container's
 #   log: on Linux the standard output of PID 1, the entrypoint; on FreeBSD,
@@ -164,4 +179,23 @@ maia_container_log_pipe() {
     # Opened for writing here too, so the reader never sees the pipe's end
     # when one writer is done; it runs as long as the container does.
     ( exec 3<>"$_maia_pipe"; exec cat <&3 ) &
+}
+
+# maia_kernel_check
+#   On FreeBSD, at a container's start: a warning when this image's base
+#   system is newer than the host's kernel, which the container runs on.
+#   FreeBSD runs a base system on a kernel of its own release or newer, not
+#   an older one (images of FreeBSD 15.1 run on a 15.2 host, those of 15.2 not
+#   on a 15.1 host). Images made on another host, or kept from before the
+#   host went back to an older kernel, can be such. Nothing is stopped: the
+#   warning says what to do.
+maia_kernel_check() {
+    [ "$MAIA_OS" = FreeBSD ] || return 0
+    _maia_userland=$(uname -U 2>/dev/null)
+    _maia_kernel=$(uname -K 2>/dev/null)
+    case "$_maia_userland:$_maia_kernel" in
+        *[!0-9:]* | :* | *:) return 0 ;;
+    esac
+    [ "$_maia_userland" -gt "$_maia_kernel" ] || return 0
+    echo "maia: warning: this image's base system is FreeBSD $(freebsd-version -u 2>/dev/null), newer than this host's kernel, $(uname -r). FreeBSD does not run a base system on an older kernel than its own, so programs here may fail. Build the images for this host: run ./maia-setup, which sets MAIA_FREEBSD_RELEASE in .env to the host's release, then podman compose up -d --build." >&2
 }

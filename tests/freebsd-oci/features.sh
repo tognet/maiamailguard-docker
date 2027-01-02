@@ -107,8 +107,8 @@ web|PHP 8.5's mcrypt|php85-mcrypt
 web|PHP 8.5 modules for the databases|php85-mysqli php85-pdo_mysql php85-pgsql php85-pdo_pgsql
 web|PHP 8.5 modules Debian's packages hold|php85-mbstring php85-bcmath php85-gd php85-ldap php85-xml php85-dom php85-simplexml php85-xmlreader php85-xmlwriter
 web|PHP 8.5 modules Debian builds into PHP|php85-session php85-ctype php85-iconv php85-filter php85-tokenizer php85-fileinfo php85-zlib php85-openssl
-web|PEAR for PHP 8.5|php85-pear
-web|PEAR modules Maia installs, for PHP 8.5|php85-pear-Mail_Mime php85-pear-Mail_mimeDecode php85-pear-Pager php85-pear-Net_Socket php85-pear-Net_SMTP php85-pear-Net_POP3 php85-pear-Auth_SASL php85-pear-Log
+web|Composer for PHP 8.5, whose package brings the PHP extensions Composer needs to install Maia's PEAR modules at build|php85-composer
+web|Git, which fetches those modules at build|git-tiny
 web|Smarty 3 for PHP 8.5|smarty3-php85
 web|PHP 8.6's mcrypt (not built by FreeBSD's port when last checked)|php86-mcrypt
 web|Smarty 3|*smarty3*
@@ -123,7 +123,7 @@ perl-base|Crypt::Blowfish|p5-Crypt-Blowfish
 perl-base|Encode::HanExtra|p5-Encode-HanExtra
 scan|MIME::Tools, Net::Server, Archive::Zip|p5-MIME-Tools p5-Net-Server p5-Archive-Zip
 scan|Convert::TNEF, Convert::UUlib, Unix::Syslog|p5-Convert-TNEF p5-Convert-UUlib p5-Unix-Syslog
-scan|Mail::SPF, Mail::DKIM, Net::CIDR::Lite|p5-Mail-SPF p5-Mail-DKIM p5-Net-CIDR-Lite
+scan|Mail::SPF, Mail::DKIM, Mail::DMARC, Net::CIDR::Lite|p5-Mail-SPF p5-Mail-DKIM p5-Mail-DMARC p5-Net-CIDR-Lite
 scan|Encode::Detect, LWP, LWP https, Net::DNS|p5-Encode-Detect p5-libwww p5-LWP-Protocol-https p5-Net-DNS
 scan|Razor|razor-agents
 scan|Pyzor|*pyzor*

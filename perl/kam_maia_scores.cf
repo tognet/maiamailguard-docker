@@ -1,0 +1,17 @@
+# kam_maia_scores.cf: lower scores for two of the KAM rules
+# (docs/spamassassin.md, "Update channels: KAM and others")
+#
+# KAM's rules give 7.0 to mail that fails the DMARC policy of a domain that
+# wants such mail rejected, and 4.0 where it wants it quarantined. That is
+# enough to stop a message by itself, and a mailing list that changes what it
+# sends on, or a server that forwards mail, makes good mail fail. These scores
+# are nearer to those of SpamAssassin's own DMARC rules, which KAM's rules
+# turn down to 0.1.
+#
+# Without KAM's rules this file does nothing. SpamAssassin reads it after
+# them, also after a KAM.cf of your own, and before local.cf: scores of your
+# own go into /opt/maia/spamassassin/local.cf, and count. (That is what the
+# file's name is for: files are read in the order of their names, capitals
+# first.) The same file as in Maia's own source, files/kam_maia_scores.cf.
+score KAM_DMARC_REJECT      2.0
+score KAM_DMARC_QUARANTINE  1.5
