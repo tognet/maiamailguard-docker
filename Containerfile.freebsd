@@ -1,4 +1,4 @@
-# Maia Mailguard 1.0.6 container images for FreeBSD, run with Podman.
+# Maia Mailguard container images for FreeBSD, run with Podman.
 #
 # The FreeBSD counterpart of the Dockerfile: the same images, built from the
 # same Maia source and the same start-up scripts, on FreeBSD's own base image
@@ -35,7 +35,7 @@ ARG FREEBSD_RELEASE=15.1
 # Maia's source, pinned to a commit: the same two values as in the
 # Dockerfile, and they are changed together (the FreeBSD workflow checks it).
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=330f60742c6ae7622e03f9c229261c5c3f4dc49a
+ARG MAIA_REF=a7682651ec5dfe888403c73328e771c291daa356
 
 # MariaDB's package series: 12.3, the current long-term release. The Linux
 # image has Debian's MariaDB, 11.8.
