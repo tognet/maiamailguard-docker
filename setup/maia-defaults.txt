@@ -57,6 +57,7 @@ D	maia	$template_dir	'/etc/maia/templates/'
 D	maia	$template_dir	'/usr/local/etc/maia-mailguard/templates/'
 D	maia	$template_dir	'/var/lib/maia/templates/'
 D	maia	$titles	{'spam'=>"Spam Quarantine",'virus'=>"Virus Quarantine",'attachment'=>"Banned File Attachments",'header'=>"Invalid Email Headers",'ham'=>"Delivered Email"}
+D	maia	$titles	{'spam'=>"Held as spam",'virus'=>"Held for a virus",'attachment'=>"Held for a banned attachment",'header'=>"Held for invalid headers",'ham'=>"Delivered to you"}
 D	maia	$user_rules_dir	'/usr/local/share/maia-mailguard/.spamassassin'
 D	maia	$user_rules_dir	'/var/lib/maia/.spamassassin'
 D	maia	$user_rules_dir	'/var/maiad/.spamassassin'
@@ -66,6 +67,7 @@ D	maia	$username	'maia'
 D	maia	$workers	10
 D	maia	%sort	('ham'=>"score DESC",'spam'=>"score ASC",'virus'=>"received_date DESC",'attachment'=>"received_date DESC",'header'=>"received_date DESC",)
 D	maia	@report_order	('spam','ham','virus','attachment','header')
+D	maia	@report_order	('spam','virus','attachment','header','ham')
 D	maiad	$DO_SYSLOG	0
 D	maiad	$DO_SYSLOG	1
 D	maiad	$LOGFILE	"/var/log/maia/maiad.log"

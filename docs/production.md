@@ -151,6 +151,9 @@ change an answer. With several hosts, update each of them.
 An installation from before January 2027 gets the redesigned web interface this
 way. The pages as they were can be had as well: see
 [Themes, and the pages as they were](web.md#themes-and-the-pages-as-they-were).
+The quarantine digest has a new look too, and lists held mail before delivered
+mail. A `digest.tpl` that you edited stays as it is: see
+[Mail templates of your own](setup.md#your-own-files).
 
 Give the containers a minute or two, and then see that all is well, with an
 address of yours for the test messages:
