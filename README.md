@@ -2,11 +2,11 @@
 
 [Maia Mailguard](https://github.com/einheit/maia_mailguard) in containers: a
 mail server that filters spam and viruses in front of your own, with a
-quarantine and a web interface where people look after their own mail. The
-source is the actively maintained einheit fork, at what is to be its release
-1.0.6. For now the images are built from a branch of
-[tognet/maia_mailguard](https://github.com/tognet/maia_mailguard) that carries
-fixes on their way into it; see
+quarantine and a web interface where people look after their own mail. That
+repository has Maia Mailguard 1.0.6, the current release. The images are built
+from the `1.1.0-dev` branch of
+[tognet/maia_mailguard](https://github.com/tognet/maia_mailguard): 1.0.6 with
+what has been added for 1.1.0 since, such as Bayes data for each account; see
 [Building from a fork or another commit](docs/building.md#building-from-a-fork-or-another-commit).
 
 **Status: work in progress.** The five images build from this repository and

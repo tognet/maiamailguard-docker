@@ -1,4 +1,4 @@
-# Maia Mailguard 1.0.6 container images, all built from one shared base.
+# Maia Mailguard container images, all built from one shared base.
 #
 #   base          Debian, Maia's shared data, start-up helpers
 #   ├─ maia-database MariaDB, with Maia's schema loaded into an empty volume
@@ -31,7 +31,7 @@ ARG DEBIAN_TAG=trixie-slim
 # released, with what has been added for 1.1.0 since, such as Bayes data for
 # each account. einheit/maia_mailguard, where Maia comes from, has 1.0.6.
 ARG MAIA_REPO=https://github.com/tognet/maia_mailguard
-ARG MAIA_REF=330f60742c6ae7622e03f9c229261c5c3f4dc49a
+ARG MAIA_REF=a7682651ec5dfe888403c73328e771c291daa356
 
 # DCC, the Distributed Checksum Clearinghouse, is left out unless the build is
 # told MAIA_BUILD_DCC=1 (in .env, when building through Docker Compose). Its
