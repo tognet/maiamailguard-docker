@@ -1,8 +1,8 @@
 # The web interface
 
 One of the pages of [maiamailguard-docker](../README.md).
-How it is reached, how people log in, and what their accounts are called. The
-reverse proxy in front of it is on
+How it is reached, how people log in, what their accounts are called, and its
+themes. The reverse proxy in front of it is on
 [Making it production-ready](production.md#a-reverse-proxy-replacing-temporary-port-6141).
 
 ## The web interface on port 6141
@@ -166,3 +166,21 @@ docker compose up -d
 `docker compose run --rm --no-deps maia-cron maia-db-check --restore-accounts`
 gives them back. Logins by the full address go on working. An account that got
 yet another name since keeps that one.
+
+## Themes, and the pages as they were
+
+The web interface has new pages since January 2027. They come in two themes,
+Ocean Surf and Desert Sand, each light or dark, and work on a phone too. Each
+account chooses its theme under **Settings**.
+
+The pages as they were before are themes of their own, Ocean Surf Legacy and
+Desert Sand Legacy. A new installation has all four to choose from. An
+installation from before gets the new pages with the update, and the old ones
+once an administrator has turned them on:
+
+1. Under **Admin**, **Themes**, install the legacy theme.
+2. Each account can choose it under **Settings** then. To have it on the login
+   page and for new accounts, choose it for the domain `@.`: under **Admin**,
+   **Domains**, open `@.`, and choose it there.
+3. To move every account of a theme to the legacy one, uninstall the theme they
+   have, after step 2. It can be installed again afterwards.
