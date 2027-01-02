@@ -546,6 +546,8 @@ K	web	$debuglevel
 K	web	$default_display_language
 K	web	$default_session_timeout
 K	web	$enable_public_stats
+K	web	$filter_training_stale_days
+K	web	$filter_training_warn_days
 K	web	$html_charset
 K	web	$loglevel
 K	web	$maia_dbuser
@@ -556,4 +558,5 @@ K	web	$protection
 K	web	$purifier_cache
 K	web	$routing_domain
 K	web	$sa_per_user_bayes
+K	web	$show_filter_training
 K	web	$smarty_path
